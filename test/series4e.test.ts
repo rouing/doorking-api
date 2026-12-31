@@ -143,17 +143,6 @@ function testConnection() {
   }
 }
 
-function freePort(): Promise<number> {
-  return new Promise((resolve, reject) => {
-    const srv = net.createServer();
-    srv.on('error', reject);
-    srv.listen(0, '127.0.0.1', () => {
-      const { port } = srv.address() as net.AddressInfo;
-      srv.close(() => resolve(port));
-    });
-  });
-}
-
 interface Reply {
   status: number;
   body: Record<string, unknown>;
@@ -172,24 +161,24 @@ async function withServer(
   await withFakeDks(files, async (dksUrl, soap) => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dk-4e-app-'));
     const schema = `t_${crypto.randomBytes(6).toString('hex')}`;
-    const port = await freePort();
     const file = path.join(dir, 'config.json');
     fs.writeFileSync(
       file,
       JSON.stringify({
-        server: { port, publicHost: 'hub.example.com' },
+        server: { publicHost: 'hub.example.com' },
         dks: { url: dksUrl },
         paths: { media: path.join(dir, 'media'), logs: path.join(dir, 'logs') },
       }),
       { mode: 0o600 },
     );
     const app = new Application({
-      config: dk.loadConfig({ file, env: {}, args: [] }),
+      config: dk.loadConfig({ file, env: {}, args: ['--port', '0'] }),
       cameras: dk.createCameraRunner({}),
       mailer: null,
       storeOptions: { connection: testDb, keyFile: path.join(dir, 'key'), schema },
     });
     await app.start();
+    const port = app.port();
     const store = app.db();
     await dk.createUser(store, {
       username: 'admin',

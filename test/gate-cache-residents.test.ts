@@ -294,7 +294,9 @@ test(
       memPlus: null,
     });
     await assert.rejects(
-      app.modules.jobs.beginLocalSync(record, { user: 'alice', tokenHash: 'test-token' }, 'send'),
+      app.modules.jobs.beginLocalSync(record, { user: 'alice', tokenHash: 'test-token' }, 'send', {
+        expectedDiffHash: '0'.repeat(64),
+      }),
       (err: unknown) => isErr(err) && err.status === 409 && err.message === STALE_SEND_TEXT,
     );
     assert.notStrictEqual(

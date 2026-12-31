@@ -5,7 +5,6 @@ import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
-import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import pg from 'pg';
@@ -55,18 +54,6 @@ const VALID_PNG_1X1 = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
   'base64',
 );
-
-function freePort(): Promise<number> {
-  return new Promise((resolve, reject) => {
-    const srv = net.createServer();
-    srv.on('error', reject);
-    srv.listen(0, '127.0.0.1', () => {
-      const addr = srv.address();
-      const port = typeof addr === 'object' && addr ? addr.port : 0;
-      srv.close(() => resolve(port));
-    });
-  });
-}
 
 function dnsNotFound(code: 'ENODATA' | 'ENOTFOUND' = 'ENODATA'): NodeJS.ErrnoException {
   return Object.assign(new Error(code), { code });
@@ -195,13 +182,11 @@ function withServer(
   return async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dk-dom-app-'));
     const schema = `t_${crypto.randomBytes(6).toString('hex')}`;
-    const port = await freePort();
     const file = path.join(dir, 'config.json');
     fs.writeFileSync(
       file,
       JSON.stringify({
         server: {
-          port,
           publicHost: 'hub.example.com',
           internalHosts: opts.internalHosts ?? ['api:8080'],
           customDomains: {
@@ -216,7 +201,7 @@ function withServer(
       }),
       { mode: 0o600 },
     );
-    const config = dk.loadConfig({ file, env: {}, args: [] });
+    const config = dk.loadConfig({ file, env: {}, args: ['--port', '0'] });
     const mailer: dk.Mailer | null = opts.sentEmails
       ? {
           async sendMail(msg) {
@@ -243,6 +228,7 @@ function withServer(
     } finally {
       console.log = origLog;
     }
+    const port = app.port();
     const store = app.db();
 
     const call = (
@@ -1217,7 +1203,6 @@ describe('Phase 1: Per-Gate Custom Domains', () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dk-dom-killswitch-'));
     const schema = `t_${crypto.randomBytes(6).toString('hex')}`;
     const keyFile = path.join(dir, 'key');
-    const port = await freePort();
     try {
       // Pre-seed a verified custom domain row in DB BEFORE starting the server with customDomains.enabled=false.
       const seedStore = await dk.openStore({ connection: TEST_DB, keyFile, schema });
@@ -1238,7 +1223,6 @@ describe('Phase 1: Per-Gate Custom Domains', () => {
         file,
         JSON.stringify({
           server: {
-            port,
             publicHost: 'hub.example.com',
             internalHosts: ['api:8080'],
             customDomains: {
@@ -1252,7 +1236,7 @@ describe('Phase 1: Per-Gate Custom Domains', () => {
         }),
         { mode: 0o600 },
       );
-      const config = dk.loadConfig({ file, env: {}, args: [] });
+      const config = dk.loadConfig({ file, env: {}, args: ['--port', '0'] });
       assert.strictEqual(config.server.customDomains.enabled, false);
 
       const app = new Application({
@@ -1268,6 +1252,7 @@ describe('Phase 1: Per-Gate Custom Domains', () => {
       } finally {
         console.log = origLog;
       }
+      const port = app.port();
 
       const reqJson = (method: string, reqPath: string, headers: Record<string, string>) =>
         new Promise<{ status: number; body: Record<string, unknown> }>((resolve, reject) => {

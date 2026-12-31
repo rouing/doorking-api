@@ -80,6 +80,8 @@ export interface GateLoginInfo {
   dkCloudEnabled: boolean;
   /** Bound DK Cloud Entry System ID (admin-only; null when disabled). */
   dkCloudEntrySystemId: string | null;
+  /** Opaque keyed HMAC-SHA-256 revision over all writable login/profile/binding fields (including secrets). */
+  revision: string;
   netHost?: string;
   netPort?: number;
   serialDevice?: string;

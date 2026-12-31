@@ -2159,7 +2159,25 @@ test(
       const claim = await customJobs.acquireAccount(gate, { send: true });
       const job = await customJobs.startSend(
         gate,
-        { ...prepared, preparedAt: new Date(), sendBlockers: [], counts: [0, 0], changes: [] },
+        {
+          ...prepared,
+          connType: gate.connType,
+          preparedAt: new Date(),
+          sendBlockers: [],
+          counts: [0, 0],
+          changes: [],
+          sessionConfig: {
+            siteName: '',
+            memorySize: '1000',
+            areaCodes: '255 Area Codes',
+            antiPassBack: 'N',
+            interface1816: 'N',
+            dialDelay: '0',
+            modelNumber: '1835',
+            memPlus: 'Y',
+          },
+          diffHash: '0'.repeat(64),
+        },
         claim,
       );
       assert.equal(job.state, 'failed');

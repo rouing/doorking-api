@@ -3,19 +3,81 @@
  *
  * Shared constants, types and pure helpers for gate job coordination.
  */
+import crypto from 'node:crypto';
 import * as dk from '../../index.ts';
 import type { RecordChange } from '../../src/audit.ts';
 import type { CloudSendMeta } from '../../src/transports/dk-cloud.ts';
-import type { JobErrorCode, SendBlocker } from '../../src/types.ts';
+import type {
+  GateConfig,
+  GatePrefs,
+  JobErrorCode,
+  SendBlocker,
+  SendChange,
+} from '../../src/types.ts';
 
 export const MAX_JOB_LOG = 500;
 
+/** Normalized session options frozen at `prepareGateSend` and reused verbatim by `startSend`. */
+export interface FrozenSessionConfig {
+  siteName: string;
+  memorySize: string;
+  areaCodes: string;
+  antiPassBack: string;
+  interface1816: string;
+  dialDelay: string;
+  modelNumber: string;
+  memPlus: dk.MemPlus;
+}
+
+/**
+ * Computes the exact normalized SOAP session options that `sessionRequest` sends
+ * (`StartSessionSeries30` / `StartSessionSeries4e` / `StartSessionSystem1812`).
+ */
+export function normalizeSessionConfig(
+  gate: Pick<dk.GateRecord, 'connType' | 'boardModel' | 'memPlus'>,
+  prefs: Partial<{ gateConfig?: Partial<GateConfig> }>,
+  defaults: Partial<Record<keyof typeof dk.GATE_DEFAULTS, string>>,
+): FrozenSessionConfig {
+  const cfg = prefs.gateConfig ?? {};
+  const chosen: Record<string, string> = {};
+  for (const key of dk.GATE_CONFIG_KEYS) {
+    const value = cfg[key];
+    if (typeof value === 'string' && value.trim()) chosen[key] = value.trim();
+  }
+  const { dialDelay: defaultDialDelay, ...base } = defaults;
+  const meta = dk.CONN_TYPE_META[gate.connType];
+  const modelNumber = dk.soapModelNumber(gate.boardModel);
+  const merged: Record<string, string> = {
+    ...dk.GATE_DEFAULTS,
+    dialDelay: meta.defaultDialDelay,
+    ...base,
+    ...(defaultDialDelay && defaultDialDelay !== dk.GATE_DEFAULTS.dialDelay
+      ? { dialDelay: defaultDialDelay }
+      : {}),
+    ...chosen,
+    ...(modelNumber && { modelNumber }),
+  };
+  return {
+    siteName: merged.siteName ?? dk.GATE_DEFAULTS.siteName,
+    memorySize: merged.memorySize ?? dk.GATE_DEFAULTS.memorySize,
+    areaCodes: merged.areaCodes ?? dk.GATE_DEFAULTS.areaCodes,
+    antiPassBack: merged.antiPassBack ?? dk.GATE_DEFAULTS.antiPassBack,
+    interface1816: merged.interface1816 ?? dk.GATE_DEFAULTS.interface1816,
+    dialDelay: merged.dialDelay ?? meta.defaultDialDelay,
+    modelNumber: merged.modelNumber ?? dk.GATE_DEFAULTS.modelNumber,
+    memPlus: dk.soapMemPlus(gate.memPlus),
+  };
+}
+
 /** sendBlockers: reasons a send is currently blocked (board profile or DK Cloud; refused while any). */
 export type PreparedSend = Awaited<ReturnType<typeof dk.prepareSend>> & {
+  connType: dk.ConnType;
   counts: number[];
   preparedAt: Date;
   sendBlockers: SendBlocker[];
   changes: RecordChange[];
+  sessionConfig: FrozenSessionConfig;
+  diffHash: string;
   cloud?: CloudSendMeta;
 };
 
@@ -35,6 +97,253 @@ const memoryChipsField = dk.GATE_SETTING_FIELDS.find((field) => field.key === 'm
 if (!memoryChipsField) throw new Error('GATE_SETTING_FIELDS missing memoryChips');
 export const MEMORY_CHIPS_FIELD = memoryChipsField;
 export const LOCAL_SYNC_HEARTBEAT_INTERVAL_MS = 30_000;
+export const SEND_DIFF_HASH_RE = /^[0-9a-f]{64}$/;
+export const REVISION_RE = /^[0-9a-f]{64}$/;
+export const SEND_PREVIEW_CHANGED_CODE = 'SEND_PREVIEW_CHANGED';
+export const SEND_PREVIEW_CHANGED_MESSAGE =
+  'Pending changes changed since preview; re-preview before sending.';
+export const SETTINGS_CHANGED_CODE = 'SETTINGS_CHANGED';
+export const SETTINGS_CHANGED_MESSAGE =
+  'These settings changed since you loaded them; review the latest values and save again.';
+
+/** Validates optional `expectedRevision` from a PUT/POST body (400 if present and malformed). */
+export function parseExpectedRevision(raw: unknown): string | undefined {
+  if (raw === undefined) return undefined;
+  if (typeof raw !== 'string' || !REVISION_RE.test(raw)) {
+    throw dk.httpError('expectedRevision must be a 64-char hex revision string', 400);
+  }
+  return raw;
+}
+
+/** Throws 409 `SETTINGS_CHANGED` when `expected` is provided and differs from `actual`. */
+export function checkExpectedRevision(expected: string | undefined, actual: string): void {
+  if (expected === undefined) return;
+  const expectedBuf = Buffer.from(expected, 'utf8');
+  const actualBuf = Buffer.from(actual, 'utf8');
+  if (expectedBuf.length !== actualBuf.length || !crypto.timingSafeEqual(expectedBuf, actualBuf)) {
+    throw dk.httpError(SETTINGS_CHANGED_MESSAGE, 409, SETTINGS_CHANGED_CODE);
+  }
+}
+
+/** Deterministic canonical JSON serialization with sorted object keys for diff hashing. */
+function canonicalJson(value: unknown): string {
+  if (value === null || value === undefined) return 'null';
+  if (typeof value !== 'object') return JSON.stringify(value);
+  if (value instanceof Date) return JSON.stringify(value.toISOString());
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`;
+  const record = value as Record<string, unknown>;
+  const keys = Object.keys(record)
+    .filter((key) => record[key] !== undefined)
+    .sort();
+  return `{${keys.map((key) => `${JSON.stringify(key)}:${canonicalJson(record[key])}`).join(',')}}`;
+}
+
+export interface SendDiffHashInput {
+  /** Complete prepared working copy bytes keyed by filename (never capped rows or block indices). */
+  files: Record<string, Buffer>;
+  /** Complete base copy bytes keyed by filename. */
+  baseFiles: Record<string, Buffer>;
+  /** Working and base area-code/layout modes. */
+  mode: dk.AreaCodeMode | null;
+  baseMode: dk.AreaCodeMode | null;
+  /** Gate connection identity, profile, and binding read from the same snapshot (no timestamps or live status). */
+  gate: Pick<
+    dk.GateRecord,
+    | 'phoneNumber'
+    | 'systemFamily'
+    | 'connType'
+    | 'dksPhone'
+    | 'dksUser'
+    | 'netHost'
+    | 'netPort'
+    | 'serialDevice'
+    | 'serialBaud'
+    | 'bridgeDevice'
+    | 'masterCode'
+    | 'boardModel'
+    | 'boardRevision'
+    | 'memPlus'
+    | 'dkCloudEnabled'
+  >;
+  /** Normalized session options frozen inside `prepareGateSend` from `prefs.gateConfig`, defaults, and board profile. */
+  sessionConfig: FrozenSessionConfig;
+  /** DK Cloud-only fields (present only for cloud sends). */
+  cloud?: Pick<
+    CloudSendMeta,
+    | 'entrySystemId'
+    | 'pendingRepairOperationId'
+    | 'savedTracker'
+    | 'lastVerifiedTracker'
+    | 'latestWriterStatus'
+  >;
+}
+
+function digestFiles(files: Record<string, Buffer>): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const name of Object.keys(files).sort()) {
+    const buf = files[name];
+    if (buf) out[name] = crypto.createHash('sha256').update(buf).digest('hex');
+  }
+  return out;
+}
+
+/**
+ * Computes a keyed HMAC-SHA-256 send preview hash using a subkey derived from `secretKey`
+ * (`store.key`, matching `src/oauth-mcp.ts`). Covers complete working and base file digests,
+ * modes, gate phone key (covering the default SOAP wire destination), connection identity, board
+ * profile, and (for DK Cloud gates) the bound entry system ID, pending repair operation, and
+ * Tracker intent — independent of masked/capped display rows and never revealing the entry system
+ * ID offline.
+ */
+function computeKeyedHash(secretKey: Buffer, domain: string, payload: unknown): string {
+  const subkey = crypto.createHmac('sha256', secretKey).update(domain).digest();
+  return crypto.createHmac('sha256', subkey).update(canonicalJson(payload)).digest('hex');
+}
+
+/**
+ * Computes an opaque keyed HMAC-SHA-256 revision over every column a login or board-profile save
+ * can write (including secrets, board profile, and DK Cloud binding) and nothing that changes
+ * without a save (no board_info, pull timestamps, profileCheck, relayHolds, or bridge status).
+ */
+export function computeLoginRevision(
+  secretKey: Buffer,
+  gate: Pick<
+    dk.GateRecord,
+    | 'masterCode'
+    | 'dksUser'
+    | 'dksPassword'
+    | 'connType'
+    | 'dksPhone'
+    | 'netHost'
+    | 'netPort'
+    | 'serialDevice'
+    | 'serialBaud'
+    | 'bridgeDevice'
+    | 'boardModel'
+    | 'boardRevision'
+    | 'memPlus'
+    | 'dkCloudEnabled'
+    | 'dkCloudEntrySystemId'
+  >,
+): string {
+  return computeKeyedHash(secretKey, 'login-revision-v1', {
+    masterCode: gate.masterCode,
+    dksUser: gate.dksUser,
+    dksPassword: gate.dksPassword,
+    connType: gate.connType,
+    dksPhone: gate.dksPhone ?? null,
+    netHost: gate.netHost ?? null,
+    netPort: gate.netPort ?? null,
+    serialDevice: gate.serialDevice ?? null,
+    serialBaud: gate.serialBaud ?? null,
+    bridgeDevice: gate.bridgeDevice ?? null,
+    boardModel: gate.boardModel ?? null,
+    boardRevision: gate.boardRevision ?? null,
+    memPlus: gate.memPlus ?? null,
+    dkCloudEnabled: gate.dkCloudEnabled,
+    dkCloudEntrySystemId: gate.dkCloudEntrySystemId ?? null,
+  });
+}
+
+/**
+ * Computes an opaque keyed HMAC-SHA-256 revision over the raw stored `prefs.data` object.
+ * Excludes synthesized read-time defaults (such as 1812 effective relay labels from working files).
+ */
+export function computePrefsRevision(secretKey: Buffer, prefs: GatePrefs): string {
+  return computeKeyedHash(secretKey, 'prefs-revision-v1', prefs);
+}
+
+/**
+ * Computes an opaque keyed HMAC-SHA-256 revision over the decoded settings `{ key, value }` pairs
+ * (including unmasked secrets and Tracker strike times) so unrelated resident, card, code,
+ * schedule, holiday, or board-info changes do not invalidate an open settings form.
+ */
+export function computeSettingsRevision(
+  secretKey: Buffer,
+  systemFamily: dk.SystemFamily,
+  settings: ReadonlyArray<Pick<dk.GateSetting, 'key' | 'value'>>,
+): string {
+  const entries = settings
+    .map((setting) => [setting.key, setting.value] as const)
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+  return computeKeyedHash(secretKey, 'settings-revision-v1', {
+    systemFamily,
+    entries,
+  });
+}
+
+export function computeSendDiffHash(secretKey: Buffer, input: SendDiffHashInput): string {
+  const subkey = crypto.createHmac('sha256', secretKey).update('send-diff-hash-v1').digest();
+  const g = input.gate;
+  const payload = {
+    files: digestFiles(input.files),
+    baseFiles: digestFiles(input.baseFiles),
+    mode: input.mode,
+    baseMode: input.baseMode,
+    connection: {
+      phoneNumber: g.phoneNumber,
+      systemFamily: g.systemFamily,
+      connType: g.connType,
+      dksPhone: g.dksPhone ?? '',
+      dksUser: g.dksUser ?? '',
+      netHost: g.netHost ?? '',
+      netPort: g.netPort ?? null,
+      serialDevice: g.serialDevice ?? '',
+      serialBaud: g.serialBaud ?? null,
+      bridgeDevice: g.bridgeDevice ?? '',
+      masterCode: g.masterCode ?? '',
+    },
+    profile: {
+      boardModel: g.boardModel ?? null,
+      boardRevision: g.boardRevision ?? null,
+      memPlus: g.memPlus ?? null,
+    },
+    sessionConfig: input.sessionConfig,
+    dkCloudEnabled: g.dkCloudEnabled === true,
+    ...(input.cloud
+      ? {
+          cloud: {
+            entrySystemId: input.cloud.entrySystemId,
+            pendingRepairOperationId: input.cloud.pendingRepairOperationId,
+            nonBinaryIntent: input.cloud.savedTracker,
+            lastVerifiedTracker: input.cloud.lastVerifiedTracker,
+            latestWriterStatus: input.cloud.latestWriterStatus,
+          },
+        }
+      : {}),
+  };
+  return crypto.createHmac('sha256', subkey).update(canonicalJson(payload)).digest('hex');
+}
+
+/** Appends the synthetic Tracker expansion preview row when a non-binary Tracker intent is pending. */
+export function appendTrackerPreviewRow(
+  changes: SendChange[],
+  cloud:
+    Pick<CloudSendMeta, 'nonBinaryPending' | 'lastVerifiedTracker' | 'savedTracker'> | undefined,
+): SendChange[] {
+  if (!cloud?.nonBinaryPending || !cloud.savedTracker) return changes;
+  const formatTracker = (
+    t: { enabled: boolean; tracker1: boolean; tracker2: boolean } | null,
+  ): string =>
+    t
+      ? `Enabled: ${t.enabled ? 'On' : 'Off'}, Tracker 1: ${t.tracker1 ? 'On' : 'Off'}, Tracker 2: ${t.tracker2 ? 'On' : 'Off'}`
+      : 'Unverified';
+  return [
+    ...changes,
+    {
+      key: 'tracker',
+      label: 'Tracker expansion switches',
+      change: 'changed',
+      fields: [
+        {
+          field: 'Tracker',
+          from: formatTracker(cloud.lastVerifiedTracker),
+          to: formatTracker(cloud.savedTracker),
+        },
+      ],
+    },
+  ];
+}
 // eslint-disable-next-line security/detect-unsafe-regex -- bounded fixed-count (3+1) hex-byte config mask
 const CONFIG_MASTER_CODE_RE = /(\bconfig\s+)(?:(?:0x)?[0-9a-f]{2}\s+){3}(?:0x)?[0-9a-f]{2}\b/gi;
 

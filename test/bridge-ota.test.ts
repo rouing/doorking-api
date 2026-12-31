@@ -4,7 +4,6 @@ import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
-import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { WebSocket } from 'ws';
@@ -535,32 +534,15 @@ test('G-12: validatePqSig enforces printable ASCII bounds and strict base64 leng
   }
 });
 
-async function freePort(): Promise<number> {
-  return new Promise((resolve, reject) => {
-    const srv = net.createServer();
-    srv.listen(0, '127.0.0.1', () => {
-      const addr = srv.address();
-      if (!addr || typeof addr === 'string') {
-        srv.close(() => reject(new Error('No port')));
-        return;
-      }
-      const { port } = addr;
-      srv.close((err) => (err ? reject(err) : resolve(port)));
-    });
-  });
-}
-
 test('G-1 / G-8: GET /api/bridge/v1/ota/:releaseId accepts Authorization: Bearer <otaToken> and rejects query tokens', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dk-ota-http-'));
   const schema = `test_ota_http_${crypto.randomBytes(6).toString('hex')}`;
   const host = 'ota.example.test';
   const cfgPath = path.join(dir, 'config.json');
-  const listenPort = await freePort();
   fs.writeFileSync(
     cfgPath,
     JSON.stringify({
       server: {
-        port: listenPort,
         host: '127.0.0.1',
         publicHost: host,
         trustProxy: false,
@@ -576,7 +558,7 @@ test('G-1 / G-8: GET /api/bridge/v1/ota/:releaseId accepts Authorization: Bearer
     { mode: 0o600 },
   );
 
-  const config = loadConfig({ file: cfgPath, env: {}, args: [] });
+  const config = loadConfig({ file: cfgPath, env: {}, args: ['--port', '0'] });
   const app = new Application({
     config,
     storeOptions: { connection: TEST_DB, keyFile: path.join(dir, 'key'), schema },
@@ -2032,19 +2014,18 @@ test('W2A1-19 (HTTP): DELETE /api/gates/:gateA/bridges/ota/releases/:id returns 
   const schema = `test_ota_del_${crypto.randomBytes(6).toString('hex')}`;
   const host = 'ota-del.example.test';
   const cfgPath = path.join(dir, 'config.json');
-  const listenPort = await freePort();
   const mediaDir = path.join(dir, 'media');
   fs.writeFileSync(
     cfgPath,
     JSON.stringify({
-      server: { port: listenPort, host: '127.0.0.1', publicHost: host, trustProxy: false },
+      server: { host: '127.0.0.1', publicHost: host, trustProxy: false },
       transports: { bridge: { enabled: true } },
       paths: { media: mediaDir, logs: path.join(dir, 'logs') },
     }),
     { mode: 0o600 },
   );
 
-  const config = loadConfig({ file: cfgPath, env: {}, args: [] });
+  const config = loadConfig({ file: cfgPath, env: {}, args: ['--port', '0'] });
   const app = new Application({
     config,
     storeOptions: { connection: TEST_DB, keyFile: path.join(dir, 'key'), schema },

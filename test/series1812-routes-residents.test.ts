@@ -304,6 +304,14 @@ async function setupHarness(
   const context = {
     store,
     serial,
+    asGate: (rec: dk.GateRecord, role: dk.GateRole, actor: string): Gate => ({
+      ...rec,
+      role,
+      actor,
+      user: rec.dksUser,
+      password: rec.dksPassword,
+      dir: '',
+    }),
     prefsOf: (p: string) => dk.getPrefs(store, p),
     capsOf: (g: Gate) =>
       dk.capabilitiesFor(g, { enable1812Writes: opts.enable1812Writes ?? false }),

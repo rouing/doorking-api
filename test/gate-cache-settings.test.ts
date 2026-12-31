@@ -1760,10 +1760,15 @@ test(
       assert.match(String(portalSse.res.headers['content-type']), /^text\/event-stream/i);
 
       const initGate = await gateSse.waitFor('event: status\n');
+      assert.ok(
+        initGate.indexOf('event: gate\n') === 0,
+        'gate SSE flushes initial gate event first',
+      );
       assert.ok(initGate.includes('event: job\n'), 'gate SSE flushes initial job event');
       assert.ok(initGate.includes('"available":true'), 'gate SSE flushes initial status event');
 
       const initPortal = await portalSse.waitFor('"cooldownSeconds":0');
+      assert.ok(!initPortal.includes('event: gate\n'), 'portal SSE never sends gate event');
       assert.ok(initPortal.includes('event: status\n'), 'portal SSE flushes initial status event');
 
       // Triggering PUT /relays pushes a live relay_changed event to /events.
@@ -3833,6 +3838,101 @@ test(
     assert.strictEqual((await put({ enabled: false, tracker1: true, tracker2: true })).status, 200);
     assert.deepStrictEqual(await relayTimes(), ['7', '12']);
     assert.deepStrictEqual(await stored(), { enabled: false, tracker1: false, tracker2: false });
+  }),
+);
+
+test(
+  'Tracker: partial one-switch PUT /prefs derives enabled and preserves the other switch in both orders',
+  withServer(async ({ store, call }) => {
+    const { relayTimes, put, settings, stored } = await trackerGate(store, call);
+    assert.strictEqual((await settings({ relay1Time: '7', relay2Time: '12' })).status, 200);
+
+    // Order A: turn tracker1 on, then tracker2 on (omitting enabled).
+    const a1 = await put({ tracker1: true });
+    assert.strictEqual(a1.status, 200);
+    assert.deepStrictEqual(a1.body.tracker, { enabled: true, tracker1: true, tracker2: false });
+    assert.deepStrictEqual(await relayTimes(), ['0', '12']);
+    assert.deepStrictEqual(await stored(), {
+      enabled: true,
+      tracker1: true,
+      tracker2: false,
+      prevTime1: '7',
+    });
+
+    const a2 = await put({ tracker2: true });
+    assert.strictEqual(a2.status, 200);
+    assert.deepStrictEqual(a2.body.tracker, { enabled: true, tracker1: true, tracker2: true });
+    assert.deepStrictEqual(await relayTimes(), ['0', '0']);
+    assert.deepStrictEqual(await stored(), {
+      enabled: true,
+      tracker1: true,
+      tracker2: true,
+      prevTime1: '7',
+      prevTime2: '12',
+    });
+
+    // Turn tracker1 off alone: enabled stays true (tracker2 is still on), relay 1 restored, relay 2 untouched.
+    const a3 = await put({ tracker1: false });
+    assert.strictEqual(a3.status, 200);
+    assert.deepStrictEqual(a3.body.tracker, { enabled: true, tracker1: false, tracker2: true });
+    assert.deepStrictEqual(await relayTimes(), ['7', '0']);
+    assert.deepStrictEqual(await stored(), {
+      enabled: true,
+      tracker1: false,
+      tracker2: true,
+      prevTime2: '12',
+    });
+
+    // Turn tracker2 off alone: enabled becomes false because both switches are now off.
+    const a4 = await put({ tracker2: false });
+    assert.strictEqual(a4.status, 200);
+    assert.deepStrictEqual(a4.body.tracker, { enabled: false, tracker1: false, tracker2: false });
+    assert.deepStrictEqual(await relayTimes(), ['7', '12']);
+    assert.deepStrictEqual(await stored(), { enabled: false, tracker1: false, tracker2: false });
+
+    // Order B: turn tracker2 on, then tracker1 on (omitting enabled).
+    const b1 = await put({ tracker2: true });
+    assert.strictEqual(b1.status, 200);
+    assert.deepStrictEqual(b1.body.tracker, { enabled: true, tracker1: false, tracker2: true });
+    assert.deepStrictEqual(await relayTimes(), ['7', '0']);
+    const b2 = await put({ tracker1: true });
+    assert.strictEqual(b2.status, 200);
+    assert.deepStrictEqual(b2.body.tracker, { enabled: true, tracker1: true, tracker2: true });
+    assert.deepStrictEqual(await relayTimes(), ['0', '0']);
+
+    // Turn tracker2 off first, then tracker1 off: enabled stays true until the last switch turns off.
+    const b3 = await put({ tracker2: false });
+    assert.strictEqual(b3.status, 200);
+    assert.deepStrictEqual(b3.body.tracker, { enabled: true, tracker1: true, tracker2: false });
+    assert.deepStrictEqual(await relayTimes(), ['0', '12']);
+    const b4 = await put({ tracker1: false });
+    assert.strictEqual(b4.status, 200);
+    assert.deepStrictEqual(b4.body.tracker, { enabled: false, tracker1: false, tracker2: false });
+    assert.deepStrictEqual(await relayTimes(), ['7', '12']);
+
+    // Explicit enabled: false still overrides a switch sent in the same body.
+    assert.strictEqual((await put({ tracker1: true })).status, 200);
+    const explicitOff = await put({ enabled: false, tracker2: true });
+    assert.strictEqual(explicitOff.status, 200);
+    assert.deepStrictEqual(explicitOff.body.tracker, {
+      enabled: false,
+      tracker1: false,
+      tracker2: false,
+    });
+    assert.deepStrictEqual(await relayTimes(), ['7', '12']);
+
+    // Concurrent single-switch updates both survive.
+    const [c1, c2] = await Promise.all([put({ tracker1: true }), put({ tracker2: true })]);
+    assert.strictEqual(c1.status, 200);
+    assert.strictEqual(c2.status, 200);
+    assert.deepStrictEqual(await stored(), {
+      enabled: true,
+      tracker1: true,
+      tracker2: true,
+      prevTime1: '7',
+      prevTime2: '12',
+    });
+    assert.deepStrictEqual(await relayTimes(), ['0', '0']);
   }),
 );
 

@@ -182,6 +182,7 @@ export function createWsUpgrade(
         const nonce = crypto.randomBytes(32).toString('base64url');
         let welcomed = false;
         let authInFlight = false;
+        let authFailed = false;
         let connHandle: dk.BridgeConnectionHandle | null = null;
         let loggedInvalidMsg = false;
         let loggedPendingId = false;
@@ -207,15 +208,34 @@ export function createWsUpgrade(
           return timer;
         };
 
-        const authTimer = setTimeout(() => {
-          if (!welcomed) {
-            void recordAuthFailure(addrKey);
+        const closeSocket = (code: number, reason?: string): void => {
+          if (ws.readyState === ws.OPEN || ws.readyState === ws.CONNECTING) {
             try {
-              ws.close(dk.BRIDGE_CLOSE_CODES.AUTH_FAILED);
+              ws.close(code, reason);
             } catch {
               ws.terminate();
             }
           }
+        };
+
+        const closePreAuth = (code: number, reason?: string): void => {
+          if (authFailed || welcomed) return;
+          authFailed = true;
+          clearTimeout(authTimer);
+          closeSocket(code, reason);
+        };
+
+        const failAuth = (): void => {
+          if (authFailed || welcomed) return;
+          authFailed = true;
+          clearTimeout(authTimer);
+          void recordAuthFailure(addrKey).finally(() => {
+            closeSocket(dk.BRIDGE_CLOSE_CODES.AUTH_FAILED);
+          });
+        };
+
+        const authTimer = setTimeout(() => {
+          if (!welcomed) failAuth();
         }, AUTH_DEADLINE_MS);
         if (typeof authTimer.unref === 'function') authTimer.unref();
 
@@ -255,21 +275,20 @@ export function createWsUpgrade(
         }
 
         ws.on('message', (data, isBinary) => {
+          if (authFailed) return;
           if (!welcomed) {
             if (isBinary) {
-              void recordAuthFailure(addrKey);
-              ws.close(dk.BRIDGE_CLOSE_CODES.AUTH_FAILED);
+              failAuth();
               return;
             }
             const raw = rawDataToBuffer(data).toString('utf8');
             if (Buffer.byteLength(raw, 'utf8') > dk.BRIDGE_MAX_TEXT_BYTES) {
-              ws.close(dk.BRIDGE_CLOSE_CODES.MESSAGE_TOO_BIG);
+              closePreAuth(dk.BRIDGE_CLOSE_CODES.MESSAGE_TOO_BIG);
               return;
             }
             const parsed = dk.parseDeviceMessage(raw);
             if (parsed.kind !== 'auth' || authInFlight) {
-              void recordAuthFailure(addrKey);
-              ws.close(dk.BRIDGE_CLOSE_CODES.AUTH_FAILED);
+              failAuth();
               return;
             }
             authInFlight = true;
@@ -347,9 +366,12 @@ export function createWsUpgrade(
               headerDeviceId,
             });
             if (!verified.ok) {
+              if (authFailed) return;
+              authFailed = true;
+              clearTimeout(authTimer);
               await recordAuthFailure(addrKey);
               logger('bridge').warn`Bridge ${headerDeviceId} auth failed (${verified.reason})`;
-              ws.close(dk.BRIDGE_CLOSE_CODES.AUTH_FAILED);
+              closeSocket(dk.BRIDGE_CLOSE_CODES.AUTH_FAILED);
               return;
             }
 
@@ -359,27 +381,27 @@ export function createWsUpgrade(
             } catch (err) {
               logger('bridge')
                 .warn`Bridge ${verified.deviceId} DB lookup failed: ${(err as Error).message}`;
-              if (ws.readyState === ws.OPEN) {
-                ws.close(dk.BRIDGE_CLOSE_CODES.TRY_AGAIN_LATER);
-              }
+              closePreAuth(dk.BRIDGE_CLOSE_CODES.TRY_AGAIN_LATER);
               return;
             }
-            if (ws.readyState !== ws.OPEN || state.isStopping()) {
-              if (state.isStopping() && ws.readyState === ws.OPEN)
-                ws.close(dk.BRIDGE_CLOSE_CODES.SERVICE_RESTART);
+            if (authFailed || ws.readyState !== ws.OPEN || state.isStopping()) {
+              if (state.isStopping()) closePreAuth(dk.BRIDGE_CLOSE_CODES.SERVICE_RESTART);
               return;
             }
 
             if (row) {
               if (row.revoked_at !== null) {
-                ws.close(dk.BRIDGE_CLOSE_CODES.REVOKED);
+                closePreAuth(dk.BRIDGE_CLOSE_CODES.REVOKED);
                 return;
               }
               if (verified.spkiBase64 !== row.public_key_spki) {
+                if (authFailed) return;
+                authFailed = true;
+                clearTimeout(authTimer);
                 await recordAuthFailure(addrKey);
                 await maybeRecordAuthFailHistory(verified.deviceId, row.gate_phone);
                 logger('bridge').warn`Bridge ${verified.deviceId} presented wrong public key`;
-                ws.close(dk.BRIDGE_CLOSE_CODES.AUTH_FAILED);
+                closeSocket(dk.BRIDGE_CLOSE_CODES.AUTH_FAILED);
                 return;
               }
 
@@ -394,8 +416,13 @@ export function createWsUpgrade(
                 row = freshRow;
               }
 
+              if (authFailed || ws.readyState !== ws.OPEN) return;
+              if (liveSockets.has(verified.deviceId)) {
+                closePreAuth(dk.BRIDGE_CLOSE_CODES.ALREADY_CONNECTED, 'REPLACED');
+                return;
+              }
               if (bridgeLinks.onlineCount() >= MAX_LIVE_TOTAL) {
-                ws.close(dk.BRIDGE_CLOSE_CODES.TRY_AGAIN_LATER);
+                closePreAuth(dk.BRIDGE_CLOSE_CODES.TRY_AGAIN_LATER);
                 return;
               }
 
@@ -449,9 +476,8 @@ export function createWsUpgrade(
             const existingPending = pendingDevices.get(verified.deviceId);
             if (existingPending && existingPending.ws !== ws) {
               const oldAlive = await pingForDuplicate(existingPending.ws);
-              if (ws.readyState !== ws.OPEN || state.isStopping()) {
-                if (state.isStopping() && ws.readyState === ws.OPEN)
-                  ws.close(dk.BRIDGE_CLOSE_CODES.SERVICE_RESTART);
+              if (authFailed || ws.readyState !== ws.OPEN || state.isStopping()) {
+                if (state.isStopping()) closePreAuth(dk.BRIDGE_CLOSE_CODES.SERVICE_RESTART);
                 return;
               }
               if (
@@ -459,12 +485,12 @@ export function createWsUpgrade(
                 (pendingDevices.has(verified.deviceId) &&
                   pendingDevices.get(verified.deviceId) !== existingPending)
               ) {
-                ws.close(dk.BRIDGE_CLOSE_CODES.ALREADY_CONNECTED);
+                closePreAuth(dk.BRIDGE_CLOSE_CODES.ALREADY_CONNECTED);
                 return;
               }
               if (pendingDevices.get(verified.deviceId) === existingPending) {
                 if (oldAlive) {
-                  ws.close(dk.BRIDGE_CLOSE_CODES.ALREADY_CONNECTED);
+                  closePreAuth(dk.BRIDGE_CLOSE_CODES.ALREADY_CONNECTED);
                   return;
                 }
                 removePending(verified.deviceId, existingPending.ws);
@@ -476,19 +502,20 @@ export function createWsUpgrade(
               }
             }
 
+            if (authFailed || ws.readyState !== ws.OPEN) return;
             let perAddrCount = 0;
             for (const p of pendingDevices.values()) {
               if (p.addrKey === addrKey) perAddrCount += 1;
             }
             if (perAddrCount >= MAX_PENDING_PER_ADDR) {
               if (!evictOldestPending(addrKey)) {
-                ws.close(dk.BRIDGE_CLOSE_CODES.TRY_AGAIN_LATER);
+                closePreAuth(dk.BRIDGE_CLOSE_CODES.TRY_AGAIN_LATER);
                 return;
               }
             }
             if (pendingDevices.size >= MAX_PENDING_TOTAL) {
               if (!evictOldestPending()) {
-                ws.close(dk.BRIDGE_CLOSE_CODES.TRY_AGAIN_LATER);
+                closePreAuth(dk.BRIDGE_CLOSE_CODES.TRY_AGAIN_LATER);
                 return;
               }
             }
@@ -537,11 +564,8 @@ export function createWsUpgrade(
             }
           } catch (err) {
             logger('bridge').warn`Bridge ${headerDeviceId} auth error: ${(err as Error).message}`;
-            try {
-              if (ws.readyState === ws.OPEN) ws.close(1011);
-            } catch {
-              ws.terminate();
-            }
+            if (!welcomed) closePreAuth(1011);
+            else closeSocket(1011);
           }
         }
 
@@ -552,18 +576,17 @@ export function createWsUpgrade(
         ): Promise<dk.BridgeDeviceRow | null> {
           await maybeRecordDupHistory(deviceId, gatePhone);
           const oldAlive = await pingForDuplicate(existingLive);
-          if (ws.readyState !== ws.OPEN || state.isStopping()) {
-            if (state.isStopping() && ws.readyState === ws.OPEN)
-              ws.close(dk.BRIDGE_CLOSE_CODES.SERVICE_RESTART);
+          if (authFailed || ws.readyState !== ws.OPEN || state.isStopping()) {
+            if (state.isStopping()) closePreAuth(dk.BRIDGE_CLOSE_CODES.SERVICE_RESTART);
             return null;
           }
           const currentLive = liveSockets.get(deviceId);
           if (currentLive !== undefined && currentLive !== existingLive) {
-            ws.close(dk.BRIDGE_CLOSE_CODES.ALREADY_CONNECTED, 'REPLACED');
+            closePreAuth(dk.BRIDGE_CLOSE_CODES.ALREADY_CONNECTED, 'REPLACED');
             return null;
           }
           if (oldAlive && currentLive === existingLive) {
-            ws.close(dk.BRIDGE_CLOSE_CODES.ALREADY_CONNECTED);
+            closePreAuth(dk.BRIDGE_CLOSE_CODES.ALREADY_CONNECTED);
             return null;
           }
           if (currentLive === existingLive) {
@@ -578,19 +601,18 @@ export function createWsUpgrade(
           }
           try {
             const freshRow = await dk.getBridgeDevice(store, deviceId);
-            if (ws.readyState !== ws.OPEN || state.isStopping()) {
-              if (state.isStopping() && ws.readyState === ws.OPEN)
-                ws.close(dk.BRIDGE_CLOSE_CODES.SERVICE_RESTART);
+            if (authFailed || ws.readyState !== ws.OPEN || state.isStopping()) {
+              if (state.isStopping()) closePreAuth(dk.BRIDGE_CLOSE_CODES.SERVICE_RESTART);
               return null;
             }
             if (!freshRow || freshRow.revoked_at !== null) {
-              ws.close(dk.BRIDGE_CLOSE_CODES.REVOKED);
+              closePreAuth(dk.BRIDGE_CLOSE_CODES.REVOKED);
               return null;
             }
             return freshRow;
           } catch (err) {
             logger('bridge').warn`Bridge ${deviceId} DB re-check failed: ${(err as Error).message}`;
-            if (ws.readyState === ws.OPEN) ws.close(dk.BRIDGE_CLOSE_CODES.TRY_AGAIN_LATER);
+            closePreAuth(dk.BRIDGE_CLOSE_CODES.TRY_AGAIN_LATER);
             return null;
           }
         }

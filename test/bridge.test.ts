@@ -9,6 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import tls from 'node:tls';
 import { reset as resetLogging } from '@logtape/logtape';
+import { RateLimiterMemory } from 'rate-limiter-flexible';
 import { WebSocket } from 'ws';
 import * as dk from '../index.ts';
 import { Application } from '../web/app.ts';
@@ -100,18 +101,6 @@ function testConnection() {
   }
 }
 const TEST_DB = testConnection();
-
-function freePort(): Promise<number> {
-  return new Promise((resolve, reject) => {
-    const srv = net.createServer();
-    srv.on('error', reject);
-    srv.listen(0, '127.0.0.1', () => {
-      const addr = srv.address();
-      const port = typeof addr === 'object' && addr ? addr.port : 0;
-      srv.close(() => resolve(port));
-    });
-  });
-}
 
 async function createTlsProxy(
   targetPort: number,
@@ -250,13 +239,11 @@ async function withBridgeApp(
   const logsDir = path.join(dir, 'logs');
   fs.mkdirSync(logsDir, { recursive: true });
   const cfgPath = path.join(dir, 'config.json');
-  const listenPort = await freePort();
   fs.writeFileSync(
     cfgPath,
     JSON.stringify({
       server: {
         host: '127.0.0.1',
-        port: listenPort,
         publicHost: opts.publicHost ?? 'bridge.example.test',
         trustProxy: opts.trustProxy ?? false,
       },
@@ -271,7 +258,7 @@ async function withBridgeApp(
     { mode: 0o600 },
   );
 
-  const config = dk.loadConfig({ file: cfgPath, env: {}, args: [] });
+  const config = dk.loadConfig({ file: cfgPath, env: {}, args: ['--port', '0'] });
   if (opts.withLogFile) {
     await configureLogging({ logsDir, toConsole: false, fileLevel: 'debug' });
   }
@@ -1089,57 +1076,67 @@ test('SimDevice claim flow, brute-force lockout, boot_button, identity, DC-8, AC
 // 4. Binary > 64 KiB/min -> 1008, SB-14 IPv6 /64 rate limit, and 75s inactivity termination
 
 test('binary > 64 KiB/min closes 1008, SB-14 IPv6 /64 rate limit, and DC-9 75s inactivity termination', async (t) => {
-  await withBridgeApp({ publicHost: 'bridge.example.test', trustProxy: true }, async ({ port }) => {
-    const keys = generateDeviceKeyPair();
-    const { ws } = await connectRawWs(port, dk.BRIDGE_WS_PATH, {
-      Host: 'bridge.example.test',
-      Authorization: `DKS-Bridge ${keys.deviceId}`,
-    });
-    assert.ok(ws);
-    const ch = await nextTextJson(ws);
-    ws.send(
-      JSON.stringify({
-        type: 'auth',
-        v: 1,
-        deviceId: keys.deviceId,
-        publicKey: keys.publicKeySpkiBase64,
-        signature: signAuthPayload({
-          privateKey: keys.privateKey,
-          host: 'bridge.example.test',
-          deviceId: keys.deviceId,
-          nonce: String(ch.nonce),
-        }),
-      }),
-    );
-    await nextTextJson(ws); // welcome
-
-    // Send > 64 KiB binary outside any session -> 1008
-    const chunk = Buffer.alloc(16 * 1024, 0xaa);
-    for (let i = 0; i < 5; i++) {
-      ws.send(chunk, { binary: true });
-    }
-    assert.equal(await waitForClose(ws), 1008);
-
-    // SB-14: 10 auth failures across two IPv6 addresses in the same /64 -> 11th returns 429
-    for (let i = 0; i < 10; i++) {
-      const ip = i % 2 === 0 ? '2001:db8:1:2::1' : '2001:db8:1:2:ffff::99';
-      const c = await connectRawWs(port, dk.BRIDGE_WS_PATH, {
+  await withBridgeApp(
+    { publicHost: 'bridge.example.test', trustProxy: true },
+    async ({ app, port }) => {
+      const keys = generateDeviceKeyPair();
+      const { ws } = await connectRawWs(port, dk.BRIDGE_WS_PATH, {
         Host: 'bridge.example.test',
         Authorization: `DKS-Bridge ${keys.deviceId}`,
-        'X-Forwarded-For': ip,
       });
-      assert.ok(c.ws);
-      await nextTextJson(c.ws);
-      c.ws.send(JSON.stringify({ type: 'hello', protocol: 1 }));
-      assert.equal(await waitForClose(c.ws), 4001);
-    }
-    const blocked = await connectRawWs(port, dk.BRIDGE_WS_PATH, {
-      Host: 'bridge.example.test',
-      Authorization: `DKS-Bridge ${keys.deviceId}`,
-      'X-Forwarded-For': '2001:db8:1:2:abcd::42',
-    });
-    assert.equal(blocked.httpStatus, 429);
-  });
+      assert.ok(ws);
+      const ch = await nextTextJson(ws);
+      ws.send(
+        JSON.stringify({
+          type: 'auth',
+          v: 1,
+          deviceId: keys.deviceId,
+          publicKey: keys.publicKeySpkiBase64,
+          signature: signAuthPayload({
+            privateKey: keys.privateKey,
+            host: 'bridge.example.test',
+            deviceId: keys.deviceId,
+            nonce: String(ch.nonce),
+          }),
+        }),
+      );
+      await nextTextJson(ws); // welcome
+
+      // Send > 64 KiB binary outside any session -> 1008
+      const chunk = Buffer.alloc(16 * 1024, 0xaa);
+      for (let i = 0; i < 5; i++) {
+        ws.send(chunk, { binary: true });
+      }
+      assert.equal(await waitForClose(ws), 1008);
+
+      // SB-14: 10 auth failures across two IPv6 addresses in the same /64 -> 11th returns 429
+      for (let i = 0; i < 10; i++) {
+        const ip = i % 2 === 0 ? '2001:db8:1:2::1' : '2001:db8:1:2:ffff::99';
+        const c = await connectRawWs(port, dk.BRIDGE_WS_PATH, {
+          Host: 'bridge.example.test',
+          Authorization: `DKS-Bridge ${keys.deviceId}`,
+          'X-Forwarded-For': ip,
+        });
+        assert.ok(c.ws, `iteration ${i}: unexpected HTTP ${c.httpStatus}`);
+        await nextTextJson(c.ws);
+        c.ws.send(JSON.stringify({ type: 'hello', protocol: 1 }));
+        assert.equal(await waitForClose(c.ws), 4001);
+        // Wait for the server's close handler to release the unauthenticated connection slot
+        // so this test exercises authFailLimiter (10/window), not MAX_UNAUTH_PER_ADDR (8).
+        const deadline = Date.now() + 2000;
+        while (app.bridgeUnauthCount() > 0 && Date.now() < deadline) {
+          await new Promise((r) => setTimeout(r, 1));
+        }
+        assert.equal(app.bridgeUnauthCount(), 0);
+      }
+      const blocked = await connectRawWs(port, dk.BRIDGE_WS_PATH, {
+        Host: 'bridge.example.test',
+        Authorization: `DKS-Bridge ${keys.deviceId}`,
+        'X-Forwarded-For': '2001:db8:1:2:abcd::42',
+      });
+      assert.equal(blocked.httpStatus, 429);
+    },
+  );
 
   // DC-9: 75s inactivity termination using mocked timers
   t.mock.timers.enable({ apis: ['setInterval', 'setTimeout', 'Date'] });
@@ -1183,6 +1180,270 @@ test('binary > 64 KiB/min closes 1008, SB-14 IPv6 /64 rate limit, and DC-9 75s i
     const code = await closePromise;
     assert.ok(pingCount >= 1);
     assert.equal(code, 1006);
+  });
+});
+
+test('failed auth ignores further frames and auth timeout waits for recordAuthFailure', async (t) => {
+  await withBridgeApp(
+    { publicHost: 'bridge.example.test', trustProxy: true },
+    async ({ app, port }) => {
+      const keys = generateDeviceKeyPair();
+      const consumeDesc = Object.getOwnPropertyDescriptor(RateLimiterMemory.prototype, 'consume');
+      assert.ok(consumeDesc);
+      const origConsume = consumeDesc.value as typeof RateLimiterMemory.prototype.consume;
+
+      const withHeldAuthFail = async <T>(
+        targetKey: string,
+        fn: (ctl: {
+          getCalls: () => number;
+          waitForCall: Promise<void>;
+          release: () => void;
+        }) => Promise<T>,
+      ): Promise<T> => {
+        let calls = 0;
+        let markCalled = (): void => {};
+        const waitForCall = new Promise<void>((resolve) => {
+          markCalled = resolve;
+        });
+        let release = (): void => {};
+        const gate = new Promise<void>((resolve) => {
+          release = resolve;
+        });
+        Object.defineProperty(RateLimiterMemory.prototype, 'consume', {
+          ...consumeDesc,
+          value: async function (
+            this: RateLimiterMemory,
+            key: string | number,
+            pointsToConsume?: number,
+            options?: Record<string, unknown>,
+          ) {
+            if (this.points === 10 && String(key) === targetKey) {
+              calls += 1;
+              markCalled();
+              await gate;
+            }
+            return origConsume.call(this, key, pointsToConsume, options);
+          },
+        });
+        try {
+          return await fn({ getCalls: () => calls, waitForCall, release });
+        } finally {
+          Object.defineProperty(RateLimiterMemory.prototype, 'consume', consumeDesc);
+        }
+      };
+
+      // (a) Multiple invalid frames while recordAuthFailure is in flight count once and are ignored.
+      const ipA = '2001:db8:9:1::1';
+      await withHeldAuthFail(addressKeyOf(ipA), async ({ getCalls, waitForCall, release }) => {
+        const c = await connectRawWs(port, dk.BRIDGE_WS_PATH, {
+          Host: 'bridge.example.test',
+          Authorization: `DKS-Bridge ${keys.deviceId}`,
+          'X-Forwarded-For': ipA,
+        });
+        assert.ok(c.ws);
+        await nextTextJson(c.ws);
+        let closed = false;
+        const closePromise = waitForClose(c.ws).then((code) => {
+          closed = true;
+          return code;
+        });
+        c.ws.send(JSON.stringify({ type: 'hello', protocol: 1 }));
+        await waitForCall;
+        for (let i = 0; i < 12; i++) {
+          c.ws.send(
+            i % 2 === 0 ? JSON.stringify({ type: 'hello', protocol: 1 }) : Buffer.from([1]),
+          );
+        }
+        await new Promise((r) => setTimeout(r, 25));
+        assert.equal(getCalls(), 1);
+        assert.equal(closed, false);
+        release();
+        assert.equal(await closePromise, 4001);
+      });
+      const deadline = Date.now() + 2000;
+      while (app.bridgeUnauthCount() > 0 && Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 1));
+      }
+      assert.equal(app.bridgeUnauthCount(), 0);
+      const followUp = await connectRawWs(port, dk.BRIDGE_WS_PATH, {
+        Host: 'bridge.example.test',
+        Authorization: `DKS-Bridge ${keys.deviceId}`,
+        'X-Forwarded-For': ipA,
+      });
+      assert.ok(followUp.ws);
+      followUp.ws.close();
+      await waitForClose(followUp.ws);
+
+      // (b) Auth deadline timeout waits for recordAuthFailure before closing with 4001.
+      const ipB = '2001:db8:9:2::1';
+      t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+      await withHeldAuthFail(addressKeyOf(ipB), async ({ getCalls, waitForCall, release }) => {
+        const c = await connectRawWs(port, dk.BRIDGE_WS_PATH, {
+          Host: 'bridge.example.test',
+          Authorization: `DKS-Bridge ${keys.deviceId}`,
+          'X-Forwarded-For': ipB,
+        });
+        assert.ok(c.ws);
+        await nextTextJson(c.ws);
+        let closed = false;
+        const closePromise = waitForClose(c.ws, 20_000).then((code) => {
+          closed = true;
+          return code;
+        });
+        t.mock.timers.tick(10_000);
+        await waitForCall;
+        // Let any eager close frame arrive if the server did not wait for recordAuthFailure.
+        for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r));
+        assert.equal(getCalls(), 1);
+        assert.equal(closed, false);
+        release();
+        assert.equal(await closePromise, 4001);
+      });
+    },
+  );
+});
+
+test('concurrent replacements of a dead live bridge keep the winner and close the loser with 4002', async () => {
+  await withBridgeApp({ publicHost: 'bridge.example.test' }, async ({ port, store }) => {
+    const keys = generateDeviceKeyPair();
+    const phone = '5550002222';
+    await dk.createUser(store, {
+      username: 'admin',
+      password: 'correct horse battery staple',
+      email: 'admin@example.org',
+      createdBy: 'setup',
+      mustChangePassword: false,
+    });
+    await dk.registerGate(
+      store,
+      {
+        phoneNumber: phone,
+        masterCode: '1234',
+        dksUser: 'u',
+        dksPassword: 'p',
+        systemFamily: 'series30',
+        connType: 'im_server_modem',
+      },
+      'admin',
+    );
+    await dk.registerBridgeDevice(store, {
+      id: keys.deviceId,
+      spkiBase64: keys.publicKeySpkiBase64,
+      name: 'Main Gate Bridge',
+      owner: 'admin',
+      gatePhone: phone,
+    });
+
+    const connectAndAuth = async (autoPong = true) => {
+      const c = await connectRawWs(
+        port,
+        dk.BRIDGE_WS_PATH,
+        {
+          Host: 'bridge.example.test',
+          Authorization: `DKS-Bridge ${keys.deviceId}`,
+        },
+        { autoPong },
+      );
+      assert.ok(c.ws);
+      const ch = await nextTextJson(c.ws);
+      c.ws.send(
+        JSON.stringify({
+          type: 'auth',
+          v: 1,
+          deviceId: keys.deviceId,
+          publicKey: keys.publicKeySpkiBase64,
+          signature: signAuthPayload({
+            privateKey: keys.privateKey,
+            host: 'bridge.example.test',
+            deviceId: keys.deviceId,
+            nonce: String(ch.nonce),
+          }),
+        }),
+      );
+      return c.ws;
+    };
+
+    // Dead existing live socket: does not answer duplicate-connection pings.
+    const ws0 = await connectAndAuth(false);
+    const welcome0 = await nextTextJson(ws0);
+    assert.equal(welcome0.state, 'assigned');
+    const ws0Closed = waitForClose(ws0, 15_000);
+
+    // Hold the first replacement's DB re-check so the second completes its own replacement first.
+    const origQuery = store.db.query.bind(store.db);
+    let bridgeLookups = 0;
+    let releaseFirstRecheck = (): void => {};
+    let markFirstRecheckHeld = (): void => {};
+    const firstRecheckHeld = new Promise<void>((resolve) => {
+      markFirstRecheckHeld = resolve;
+    });
+    const recheckGate = new Promise<void>((resolve) => {
+      releaseFirstRecheck = resolve;
+    });
+    store.db.query = (async (sql: string, params?: unknown[]) => {
+      if (sql.includes('FROM bridge_devices b') && sql.includes('WHERE b.id = $1')) {
+        bridgeLookups += 1;
+        // 1 & 2 are the initial auth lookups for ws1 and ws2; 3 is the first replacer's re-check.
+        if (bridgeLookups === 3) {
+          markFirstRecheckHeld();
+          await recheckGate;
+        }
+      }
+      return origQuery(sql, params);
+    }) as typeof store.db.query;
+
+    const outcomes: Array<{ idx: number; welcome?: Record<string, unknown>; closeCode?: number }> =
+      [];
+    const observe = (idx: number, ws: WebSocket): Promise<void> =>
+      new Promise((resolve) => {
+        ws.once('message', (data: Buffer) => {
+          outcomes.push({
+            idx,
+            welcome: JSON.parse(data.toString('utf8')) as Record<string, unknown>,
+          });
+          resolve();
+        });
+        ws.once('close', (code) => {
+          outcomes.push({ idx, closeCode: code });
+          resolve();
+        });
+      });
+
+    try {
+      const ws1 = await connectAndAuth(true);
+      const ws2 = await connectAndAuth(true);
+      const done1 = observe(1, ws1);
+      const done2 = observe(2, ws2);
+
+      // First replacer closes dead ws0 and pauses in its DB re-check.
+      assert.equal(await ws0Closed, dk.BRIDGE_CLOSE_CODES.REPLACED);
+      await firstRecheckHeld;
+
+      // Let the second replacer win welcome while the first is still paused.
+      const winnerDone = await Promise.race([
+        done1.then(() => ({ winner: 1, loserDone: done2 })),
+        done2.then(() => ({ winner: 2, loserDone: done1 })),
+      ]);
+      assert.equal(outcomes.length, 1);
+      assert.equal(outcomes[0]?.welcome?.state, 'assigned');
+
+      // Release the paused first replacer: it must close with ALREADY_CONNECTED (4002), not welcome.
+      releaseFirstRecheck();
+      await winnerDone.loserDone;
+
+      const loser = outcomes[1];
+      assert.ok(loser);
+      assert.equal(loser.welcome, undefined);
+      assert.equal(loser.closeCode, dk.BRIDGE_CLOSE_CODES.ALREADY_CONNECTED);
+
+      const winnerWs = winnerDone.winner === 1 ? ws1 : ws2;
+      assert.equal(winnerWs.readyState, WebSocket.OPEN);
+      winnerWs.close();
+      await waitForClose(winnerWs);
+    } finally {
+      releaseFirstRecheck();
+      store.db.query = origQuery;
+    }
   });
 });
 

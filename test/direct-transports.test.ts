@@ -686,17 +686,6 @@ class Board {
   };
 }
 
-function freePort(): Promise<number> {
-  return new Promise((resolve, reject) => {
-    const srv = net.createServer();
-    srv.on('error', reject);
-    srv.listen(0, '127.0.0.1', () => {
-      const addr = srv.address() as net.AddressInfo;
-      srv.close(() => resolve(addr.port));
-    });
-  });
-}
-
 function testConnection() {
   if (process.env.TEST_DATABASE_URL) return { connectionString: process.env.TEST_DATABASE_URL };
   try {
@@ -803,12 +792,11 @@ async function withServer(
     });
   });
   await new Promise<void>((r) => fakeDks.listen(0, '127.0.0.1', r));
-  const port = await freePort();
   const file = path.join(dir, 'config.json');
   fs.writeFileSync(
     file,
     JSON.stringify({
-      server: { port, publicHost: 'hub.example.com' },
+      server: { publicHost: 'hub.example.com' },
       dks: {
         url: `http://127.0.0.1:${(fakeDks.address() as net.AddressInfo).port}/DkWebService.asmx`,
       },
@@ -822,12 +810,13 @@ async function withServer(
   );
   const app = new Application({
     transportHooks: { openStream: board.open, timing: FAST, realpath: async (p) => p },
-    config: dk.loadConfig({ file, env: {}, args: [] }),
+    config: dk.loadConfig({ file, env: {}, args: ['--port', '0'] }),
     cameras: dk.createCameraRunner({}),
     mailer: null,
     storeOptions: { connection: TEST_DB, keyFile: path.join(dir, 'key'), schema },
   });
   await app.start();
+  const port = app.port();
   const store = app.db();
   await dk.createUser(store, {
     username: 'admin',
@@ -977,7 +966,10 @@ test(
       assert.equal(must(await dk.getGate(store, serPhone)).dksUser, '');
 
       // The target is shown to gate admins only.
-      assert.deepEqual((await call('GET', `/api/gates/${tcpPhone}/login`)).body, {
+      const tcpLoginBody = (await call('GET', `/api/gates/${tcpPhone}/login`)).body;
+      assert.match(String(tcpLoginBody.revision), /^[0-9a-f]{64}$/);
+      const { revision: _tcpRev, ...tcpLoginRest } = tcpLoginBody;
+      assert.deepEqual(tcpLoginRest, {
         dksUser: '',
         dksPasswordSet: false,
         connType: 'network_tcp',
@@ -1046,7 +1038,10 @@ test(
         403,
       );
       const move = await call('PUT', `/api/gates/${tcpPhone}/login`, { netHost: '192.168.1.51' });
-      assert.deepEqual([move.status, move.body], [202, { checking: true }]);
+      assert.equal(move.status, 202);
+      assert.equal(move.body.checking, true);
+      assert.equal(typeof move.body.jobId, 'string');
+      assert.match(String(move.body.revision), /^[0-9a-f]{64}$/);
       await waitFor(
         async () =>
           must(await dk.getGate(store, tcpPhone)).netHost === '192.168.1.51' &&
@@ -2952,9 +2947,18 @@ test(
         GATE_CONFIG_KEYS: dk.GATE_CONFIG_KEYS,
         applyAreaCodeSetting: async () => {},
         areaCodesFallback: () => '255 Area Codes',
+        asGate: (rec: dk.GateRecord, role: Gate['role'], actor: string): Gate => ({
+          ...rec,
+          role,
+          actor,
+          user: rec.dksUser,
+          password: rec.dksPassword,
+          dir: '',
+        }),
         baseCapsOf: () => caps,
         capsOf: () => caps,
         defaults: dk.GATE_DEFAULTS,
+        emitGateChanged: async () => {},
         emitWebhook: () => {},
         gateAlert: async () => {},
         gateEvents: { emit: () => {}, emitForAccount: () => {} },

@@ -288,41 +288,130 @@ export function createConsoleAuth(deps: BridgesDeps, state: BridgeState) {
       return;
     }
 
-    const outcome = await dk.transaction(
-      store,
-      async (tx): Promise<{ ok: true; name: string } | { ok: false; error: string }> => {
-        if (deps.isDeleting?.(gatePhone)) {
-          return { ok: false, error: 'busy' };
+    const preBridge = await dk.getBridgeDevice(store, deviceId);
+    if (!preBridge || preBridge.revoked_at !== null) {
+      sendToBridgeOrPending(deviceId, {
+        type: 'console_gate_assign_result',
+        id: requestId,
+        ok: false,
+        error: 'revoked',
+      });
+      return;
+    }
+    const sourceRec =
+      preBridge.gate_phone !== gatePhone ? await dk.getGate(store, preBridge.gate_phone) : null;
+    const sourceGate = sourceRec ? deps.asGate(sourceRec, 'admin', authSession.user) : undefined;
+    type ConsoleAssignResult =
+      | {
+          ok: true;
+          name: string;
+          updated: dk.GateRecord;
+          sourceUpdated: dk.GateRecord | null;
         }
-        const row = await dk.getBridgeDevice(tx, deviceId);
-        if (!row || row.revoked_at !== null) {
-          return { ok: false, error: 'revoked' };
-        }
-        const [ownerRole, txTargetRole] = await Promise.all([
-          dk.accessOf(tx, row.gate_phone, authSession.user),
-          dk.accessOf(tx, gatePhone, authSession.user),
-        ]);
-        if (ownerRole !== 'admin' || txTargetRole !== 'admin') {
-          return { ok: false, error: 'forbidden' };
-        }
-        if (row.gate_phone !== gatePhone) {
-          await dk.run(
-            tx,
-            'UPDATE managed_gates SET bridge_device = NULL WHERE phone = $1 AND bridge_device = $2',
-            [row.gate_phone, deviceId],
-          );
-          await dk.run(tx, 'UPDATE bridge_devices SET gate_phone = $2 WHERE id = $1', [
-            deviceId,
-            gatePhone,
-          ]);
-        }
-        await dk.updateGateLogin(tx, gatePhone, {
-          connType: 'serial_bridge',
-          bridgeDevice: deviceId,
+      | { ok: false; error: string };
+    const targetGate = deps.asGate(rec, 'admin', authSession.user);
+    let outcome: ConsoleAssignResult;
+    try {
+      outcome = await deps.runGateConnectionChange<ConsoleAssignResult>(
+        targetGate,
+        async () => {
+          const txResult = await dk.transaction(store, async (tx): Promise<ConsoleAssignResult> => {
+            // Global lock order: managed_gates in ascending phone order before any bridge_devices lock or write.
+            const lockPhones =
+              sourceGate && sourceGate.phoneNumber !== gatePhone
+                ? [sourceGate.phoneNumber, gatePhone].sort()
+                : [gatePhone];
+            await dk.all(
+              tx,
+              'SELECT 1 FROM managed_gates WHERE phone = ANY($1::text[]) ORDER BY phone FOR UPDATE',
+              [lockPhones],
+            );
+            if (deps.isDeleting?.(gatePhone)) {
+              return { ok: false, error: 'busy' };
+            }
+            const row = await dk.getBridgeDevice(tx, deviceId);
+            if (!row || row.revoked_at !== null) {
+              return { ok: false, error: 'revoked' };
+            }
+            // Revalidate ownership under the claimed gate keys so an unclaimed source gate is never detached.
+            if (
+              row.gate_phone !== gatePhone &&
+              (!sourceGate || row.gate_phone !== sourceGate.phoneNumber)
+            ) {
+              return { ok: false, error: 'busy' };
+            }
+            const [ownerRole, txTargetRole] = await Promise.all([
+              dk.accessOf(tx, row.gate_phone, authSession.user),
+              dk.accessOf(tx, gatePhone, authSession.user),
+            ]);
+            if (ownerRole !== 'admin' || txTargetRole !== 'admin') {
+              return { ok: false, error: 'forbidden' };
+            }
+            let sourceUpdated: dk.GateRecord | null = null;
+            if (sourceGate && row.gate_phone === sourceGate.phoneNumber) {
+              if (deps.isDeleting?.(sourceGate.phoneNumber)) {
+                return { ok: false, error: 'busy' };
+              }
+              const detached = await dk.one<{ phone: string }>(
+                tx,
+                'UPDATE managed_gates SET bridge_device = NULL WHERE phone = $1 AND bridge_device = $2 RETURNING phone',
+                [sourceGate.phoneNumber, deviceId],
+              );
+              await dk.run(tx, 'UPDATE bridge_devices SET gate_phone = $2 WHERE id = $1', [
+                deviceId,
+                gatePhone,
+              ]);
+              if (detached) {
+                sourceUpdated = await dk.getGate(tx, sourceGate.phoneNumber);
+              }
+            }
+            const updated = await dk.updateGateLogin(
+              tx,
+              gatePhone,
+              {
+                connType: 'serial_bridge',
+                bridgeDevice: deviceId,
+              },
+              { actor: authSession.user },
+            );
+            return { ok: true, name: row.name, updated, sourceUpdated };
+          });
+          if (!txResult.ok) return { committed: false, value: txResult };
+          return {
+            committed: true,
+            value: txResult,
+            saved: txResult.updated,
+            clearJob: true,
+            emitGate: true,
+            emitStatus: true,
+            ...(sourceGate &&
+              txResult.sourceUpdated && {
+                otherGate: {
+                  gate: sourceGate,
+                  saved: txResult.sourceUpdated,
+                  clearJob: true,
+                  emitGate: true,
+                  emitStatus: true,
+                },
+              }),
+          };
+        },
+        sourceGate ? { alsoGate: sourceGate } : undefined,
+      );
+    } catch (err) {
+      const status =
+        err && typeof err === 'object' && 'status' in err ? Number(err.status) : undefined;
+      if (status === 409) {
+        sendToBridgeOrPending(deviceId, {
+          type: 'console_gate_assign_result',
+          id: requestId,
+          ok: false,
+          error: 'busy',
         });
-        return { ok: true, name: row.name };
-      },
-    );
+        return;
+      }
+      throw err;
+    }
 
     if (!outcome.ok) {
       sendToBridgeOrPending(deviceId, {

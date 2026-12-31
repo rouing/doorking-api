@@ -33,6 +33,7 @@ export function createBridges(deps: BridgesDeps) {
     beginStop: health.beginStop,
     closeAll: health.closeAll,
     checkOffline: health.checkOffline,
+    getUnauthTotal: state.getUnauthTotal,
     getPending: state.getPending,
     getPendingInfo: state.getPendingInfo,
     closePending: state.closePending,

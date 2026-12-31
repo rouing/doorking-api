@@ -1303,17 +1303,6 @@ test(
 // ---------------------------------------------------------------------------------------------------------------
 // HTTP routes against a fake DKS Cloud
 
-function freePort(): Promise<number> {
-  return new Promise((resolve, reject) => {
-    const srv = net.createServer();
-    srv.on('error', reject);
-    srv.listen(0, '127.0.0.1', () => {
-      const addr = srv.address() as net.AddressInfo;
-      srv.close(() => resolve(addr.port));
-    });
-  });
-}
-
 // One resident (101) in the given area-code mode; areaCode '' leaves both area-code tables blank, phone '' its number.
 function syntheticFiles(
   mode: 10 | 255 = 255,
@@ -1422,24 +1411,24 @@ async function withServer(
   });
   await new Promise<void>((r) => fakeDks.listen(0, '127.0.0.1', r));
   const dksPort = (fakeDks.address() as net.AddressInfo).port;
-  const port = await freePort();
   const file = path.join(dir, 'config.json');
   fs.writeFileSync(
     file,
     JSON.stringify({
-      server: { port, publicHost: 'hub.example.com' },
+      server: { publicHost: 'hub.example.com' },
       dks: { url: `http://127.0.0.1:${dksPort}/DkWebService.asmx` },
       paths: { media: path.join(dir, 'media'), logs: path.join(dir, 'logs') },
     }),
     { mode: 0o600 },
   );
   const app = new Application({
-    config: dk.loadConfig({ file, env: {}, args: [] }),
+    config: dk.loadConfig({ file, env: {}, args: ['--port', '0'] }),
     cameras: dk.createCameraRunner({}),
     mailer: null,
     storeOptions: { connection: TEST_DB, keyFile: path.join(dir, 'key'), schema },
   });
   await app.start();
+  const port = app.port();
   const store = app.db();
   await dk.createUser(store, {
     username: 'admin',
@@ -1562,7 +1551,9 @@ test(
       assert.equal(info.body.connType, 'dks_data_ip');
 
       const login = await call('GET', `${G}/login`);
-      assert.deepEqual(login.body, {
+      assert.match(String(login.body.revision), /^[0-9a-f]{64}$/);
+      const { revision: _loginRev, ...loginRest } = login.body;
+      assert.deepEqual(loginRest, {
         dksUser: GATE.dksUser,
         dksPasswordSet: true,
         connType: 'dks_data_ip',
@@ -1601,7 +1592,10 @@ test(
       // A new connection type is checked by a residents pull first (202), then saved.
       soap.length = 0;
       const change = await call('PUT', `${G}/login`, { connType: 'im_server_modem' });
-      assert.deepEqual([change.status, change.body], [202, { checking: true }]);
+      assert.equal(change.status, 202);
+      assert.equal(change.body.checking, true);
+      assert.equal(typeof change.body.jobId, 'string');
+      assert.match(String(change.body.revision), /^[0-9a-f]{64}$/);
       await waitFor(
         async () => must(await dk.getGate(store, GATE.phoneNumber)).connType === 'im_server_modem',
       );
@@ -2963,20 +2957,45 @@ test(
         }
       };
 
-      // The route's guard finds no row; one is written before the job's re-check reads them, which refuses before any board call.
-      let holdReads = 0;
+      // The route's guard commits inside its transaction with no row; one is written immediately after
+      // COMMIT (before startLoginCheck.prepare reads relay_timers), refusing before any board call.
       soap.length = 0;
-      const recheck = await withQuery(
-        async (sql) => {
-          if (
-            /^SELECT \* FROM relay_timers WHERE phone = \$1 ORDER BY relay$/.test(sql) &&
-            ++holdReads === 2
-          ) {
-            await dk.recordRelayHold(store, phone, 1, null, 'admin');
-          }
-        },
-        () => runJob(call, 'PUT', `${G_URL}/login`, { connType: 'im_server_modem' }),
-      );
+      const origConnect = store.pool.connect.bind(store.pool);
+      let injectedHold = false;
+      store.pool.connect = ((...connectArgs: unknown[]) => {
+        if (connectArgs.length > 0) {
+          return (origConnect as (...a: unknown[]) => unknown)(...connectArgs);
+        }
+        return origConnect().then((client) => {
+          const origClientQuery = client.query.bind(client);
+          let sawGateLock = false;
+          client.query = (async (...args: unknown[]) => {
+            const text = typeof args[0] === 'string' ? args[0] : '';
+            if (
+              !injectedHold &&
+              /^SELECT 1 AS x FROM managed_gates WHERE phone = \$1 FOR UPDATE$/.test(text.trim())
+            ) {
+              sawGateLock = true;
+            }
+            const res: unknown = await (origClientQuery as (...a: unknown[]) => Promise<unknown>)(
+              ...args,
+            );
+            if (!injectedHold && sawGateLock && /^COMMIT$/i.test(text.trim())) {
+              injectedHold = true;
+              await dk.recordRelayHold(store, phone, 1, null, 'admin');
+            }
+            return res;
+          }) as typeof client.query;
+          return client;
+        });
+      }) as typeof store.pool.connect;
+      let recheck;
+      try {
+        recheck = await runJob(call, 'PUT', `${G_URL}/login`, { connType: 'im_server_modem' });
+      } finally {
+        store.pool.connect = origConnect;
+      }
+      assert.equal(injectedHold, true, 'expected relay hold injection after PUT /login commit');
       assert.equal(recheck.state, 'failed');
       const job = (await call('GET', `${G_URL}/job`)).body;
       assert.equal(

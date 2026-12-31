@@ -8,10 +8,12 @@ import type { WebSocket } from 'ws';
 import * as dk from '../../index.ts';
 import { normalizeHostHeader } from '../auth.ts';
 import type { ContextModule } from '../context.ts';
+import type { createJobs } from '../jobs.ts';
 import type { MailModule } from '../mail.ts';
 
 export type BridgesDeps = ContextModule &
-  Pick<MailModule, 'gateAlert'> & {
+  Pick<MailModule, 'gateAlert'> &
+  Pick<ReturnType<typeof createJobs>, 'runGateConnectionChange'> & {
     isPublicHost?: (host: string) => boolean;
     otaFetch?: typeof fetch;
     isDeleting?: (phone: string) => boolean;

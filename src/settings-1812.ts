@@ -1322,14 +1322,10 @@ export function settingMetadataByKey1812(key: string): { grp: string; name: stri
   return { grp: field.group, name: field.name };
 }
 
-// Decodes all 12 groups of 1812 settings from `data1812.bin`; secret values are masked with `•`.
+// Decodes all 12 groups of 1812 settings from `data1812.bin`; secret values are returned raw (HTTP callers mask them).
 export function decodeSettings1812(files: BoardFiles, boardInfo?: BoardInfo | null): GateSetting[] {
   const buf = data1812Buffer(files);
-  return FIELDS_1812.map((field) => {
-    const raw = field.decode(buf);
-    const value = field.secret ? maskSecret(raw) : raw;
-    return toGateSetting(field, value, boardInfo);
-  });
+  return FIELDS_1812.map((field) => toGateSetting(field, field.decode(buf), boardInfo));
 }
 
 // Decodes non-secret settings into a flat working-copy map (omits `masterCode`, `password`, and `dslPassword`).

@@ -11,7 +11,6 @@ import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
-import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -20,6 +19,18 @@ import * as dk from '../index.ts';
 import { must } from './helpers/assert.ts';
 import { holdAfterLoads } from './helpers/hold-query.ts';
 import type { TestApplication } from './helpers/gate-cache-harness.ts';
+
+async function previewDiffHash(
+  call: (
+    method: string,
+    url: string,
+    body?: Record<string, unknown> | null,
+  ) => Promise<{ status: number; body: Record<string, unknown> }>,
+  gateUrl: string,
+): Promise<string> {
+  const res = await call('GET', `${gateUrl}/send`);
+  return typeof res.body.diffHash === 'string' ? res.body.diffHash : '0'.repeat(64);
+}
 import {
   ANSWER_ON_RINGS_OFFSET,
   blankData1812,
@@ -65,17 +76,6 @@ function testConnection() {
   }
 }
 const TEST_DB = testConnection();
-
-function freePort(): Promise<number> {
-  return new Promise((resolve, reject) => {
-    const srv = net.createServer();
-    srv.on('error', reject);
-    srv.listen(0, '127.0.0.1', () => {
-      const addr = srv.address() as net.AddressInfo;
-      srv.close(() => resolve(addr.port));
-    });
-  });
-}
 
 // areaCode '' leaves both area-code tables blank (an image that states no area-code mode).
 function syntheticFiles(
@@ -178,12 +178,11 @@ async function withServer(
 ) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dk-local-serial-'));
   const schema = `t_${crypto.randomBytes(6).toString('hex')}`;
-  const port = await freePort();
   const file = path.join(dir, 'config.json');
   fs.writeFileSync(
     file,
     JSON.stringify({
-      server: { port, publicHost: 'hub.example.com' },
+      server: { publicHost: 'hub.example.com' },
       paths: { media: path.join(dir, 'media'), logs: path.join(dir, 'logs') },
       ...(opts.enable1812Writes !== undefined && {
         dks: { enable1812Writes: opts.enable1812Writes },
@@ -192,13 +191,14 @@ async function withServer(
     { mode: 0o600 },
   );
   const app = new Application({
-    config: dk.loadConfig({ file, env: {}, args: [] }),
+    config: dk.loadConfig({ file, env: {}, args: ['--port', '0'] }),
     cameras: dk.createCameraRunner({}),
     mailer: null,
     storeOptions: { connection: TEST_DB, keyFile: path.join(dir, 'key'), schema },
     ...(opts.localSyncLeaseMs !== undefined && { localSyncLeaseMs: opts.localSyncLeaseMs }),
   });
   await app.start();
+  const port = app.port();
   const store = app.db();
   await dk.createUser(store, {
     username: 'admin',
@@ -346,7 +346,9 @@ test(
       // Gate capabilities and loginInfo reflect local_serial accurately.
       const login = await call('GET', `${G}/login`);
       assert.equal(login.status, 200);
-      assert.deepEqual(login.body, {
+      assert.match(String(login.body.revision), /^[0-9a-f]{64}$/);
+      const { revision: _localRev, ...localLoginRest } = login.body;
+      assert.deepEqual(localLoginRest, {
         dksUser: '',
         dksPasswordSet: false,
         connType: 'local_serial',
@@ -629,7 +631,10 @@ test(
       assert.equal(editRes.status, 201);
       assert.equal((await dk.cacheStatus(store, phone)).edited, true);
 
-      const sBegin = await call('POST', `${G}/local-sync/begin`, { what: 'send' });
+      const sBegin = await call('POST', `${G}/local-sync/begin`, {
+        what: 'send',
+        expectedDiffHash: await previewDiffHash(call, G),
+      });
       assert.equal(sBegin.status, 200);
       const sLease = String(sBegin.body.leaseId);
       const sendImg = Buffer.from(String(sBegin.body.sendImageB64), 'base64');
@@ -662,7 +667,10 @@ test(
         cards: [],
       });
       assert.equal(edit2.status, 201);
-      const sBegin2 = await call('POST', `${G}/local-sync/begin`, { what: 'send' });
+      const sBegin2 = await call('POST', `${G}/local-sync/begin`, {
+        what: 'send',
+        expectedDiffHash: await previewDiffHash(call, G),
+      });
       assert.equal(sBegin2.status, 200);
       const sLease2 = String(sBegin2.body.leaseId);
       // Return old pre-edit image as check-pull so verifySend sees differing blocks.
@@ -1020,7 +1028,10 @@ test(
           201,
         );
         for (const what of ['residents', 'send', 'transactions']) {
-          const on10 = await call('POST', `${G}/local-sync/begin`, { what });
+          const on10 = await call('POST', `${G}/local-sync/begin`, {
+            what,
+            ...(what === 'send' && { expectedDiffHash: await previewDiffHash(call, G) }),
+          });
           assert.equal(on10.status, 200, `${what}: ${JSON.stringify(on10.body)}`);
           await call('DELETE', `${G}/local-sync/${String(on10.body.leaseId)}`, null);
         }
@@ -1350,7 +1361,10 @@ test(
         200,
       );
 
-      const s2 = await call('POST', `/api/gates/${phone2}/local-sync/begin`, { what: 'send' });
+      const s2 = await call('POST', `/api/gates/${phone2}/local-sync/begin`, {
+        what: 'send',
+        expectedDiffHash: await previewDiffHash(call, `/api/gates/${phone2}`),
+      });
       assert.equal(s2.status, 200);
       const lease2 = String(s2.body.leaseId);
       const sendImg = Buffer.from(String(s2.body.sendImageB64), 'base64');
@@ -1489,7 +1503,10 @@ test(
         ).status,
         201,
       );
-      const sBegin = await call('POST', `${G}/local-sync/begin`, { what: 'send' });
+      const sBegin = await call('POST', `${G}/local-sync/begin`, {
+        what: 'send',
+        expectedDiffHash: await previewDiffHash(call, G),
+      });
       assert.equal(sBegin.status, 200);
       const sendImg = Buffer.from(String(sBegin.body.sendImageB64), 'base64');
       const sDone = await call('POST', `${G}/local-sync/${String(sBegin.body.leaseId)}/complete`, {
@@ -1554,7 +1571,10 @@ test(
         );
       // Sends the working copy over a Web Serial lease; the board takes the image as sent.
       const sendOverWebSerial = async (phone: string) => {
-        const begin = await call('POST', `/api/gates/${phone}/local-sync/begin`, { what: 'send' });
+        const begin = await call('POST', `/api/gates/${phone}/local-sync/begin`, {
+          what: 'send',
+          expectedDiffHash: await previewDiffHash(call, `/api/gates/${phone}`),
+        });
         assert.equal(begin.status, 200, JSON.stringify(begin.body));
         const image = Buffer.from(String(begin.body.sendImageB64), 'base64');
         assert.equal(image.length, dk.FULLHTTP_SIZE);
@@ -2000,9 +2020,33 @@ test(
         400,
       );
 
-      // A send lease carries the base's stamps; the browser reports a mismatch with the literal errorCode on the abort.
+      // expectedDiffHash is required for send and rejected for every other what value.
+      const missingHash = await call('POST', `${G}/local-sync/begin`, { what: 'send' });
+      assert.equal(missingHash.status, 400);
+      for (const what of ['residents', 'transactions', 'relays']) {
+        const rejectedHash = await call('POST', `${G}/local-sync/begin`, {
+          what,
+          expectedDiffHash: 'a'.repeat(64),
+        });
+        assert.equal(rejectedHash.status, 400, what);
+        assert.equal(rejectedHash.body.error, 'expectedDiffHash is allowed only with what: send');
+      }
+
+      // A mismatched expectedDiffHash returns 409 SEND_PREVIEW_CHANGED and opens no lease.
       await addResident();
-      const send = await call('POST', `${G}/local-sync/begin`, { what: 'send' });
+      const mismatch = await call('POST', `${G}/local-sync/begin`, {
+        what: 'send',
+        expectedDiffHash: '0'.repeat(64),
+      });
+      assert.equal(mismatch.status, 409);
+      assert.equal(mismatch.body.code, 'SEND_PREVIEW_CHANGED');
+      assert.equal((await call('GET', `${G}/job`)).body.state, 'idle');
+
+      // A send lease carries the base's stamps; the browser reports a mismatch with the literal errorCode on the abort.
+      const send = await call('POST', `${G}/local-sync/begin`, {
+        what: 'send',
+        expectedDiffHash: await previewDiffHash(call, G),
+      });
       assert.equal(send.status, 200);
       assert.deepEqual(send.body.expectedStamps, { stamp1: 1700000000, stamp2: 1700000300 });
       assert.deepEqual(send.body.firmwareRange, [0x1f, 0x32]);
@@ -2024,7 +2068,10 @@ test(
       );
 
       // Any other errorCode is rejected with 400 and leaves the lease open and usable.
-      const invalidLease = await call('POST', `${G}/local-sync/begin`, { what: 'send' });
+      const invalidLease = await call('POST', `${G}/local-sync/begin`, {
+        what: 'send',
+        expectedDiffHash: await previewDiffHash(call, G),
+      });
       assert.equal(invalidLease.status, 200);
       const invalidLeaseId = String(invalidLease.body.leaseId);
       for (const errorCode of ['SOMETHING_ELSE', 'board_changed_out_of_band', 1]) {
@@ -2042,6 +2089,7 @@ test(
       const forced = await call('POST', `${G}/local-sync/begin`, {
         what: 'send',
         forceOverwrite: true,
+        expectedDiffHash: await previewDiffHash(call, G),
       });
       assert.equal(forced.status, 200);
       assert.equal(forced.body.expectedStamps, null);
@@ -2136,10 +2184,14 @@ test(
       const baseBefore = Buffer.from(must(await dk.readBaseFile(store, phone, 'names.bin')));
 
       // The send lease waits at the first query after it loaded the files to send; a Web Serial pull lease is refused meanwhile.
+      const heldDiffHash = await previewDiffHash(call, G);
       const held = holdAfterLoads(store, 1);
       let send: Reply;
       try {
-        const sending = call('POST', `${G}/local-sync/begin`, { what: 'send' });
+        const sending = call('POST', `${G}/local-sync/begin`, {
+          what: 'send',
+          expectedDiffHash: heldDiffHash,
+        });
         await held.atQuery;
         const pull = await call('POST', `${G}/local-sync/begin`, { what: 'residents' });
         assert.deepEqual(
@@ -2238,7 +2290,10 @@ test(
       const talk = await call('PUT', `${G}/settings`, { talkTime: '2:00' });
       assert.equal(talk.status, 200, JSON.stringify(talk.body));
 
-      const refused = await call('POST', `${G}/local-sync/begin`, { what: 'send' });
+      const refused = await call('POST', `${G}/local-sync/begin`, {
+        what: 'send',
+        expectedDiffHash: await previewDiffHash(call, G),
+      });
       assert.deepEqual(
         [refused.status, refused.body.error],
         [409, `Fix these before sending: ${must(duplicates[0]).text}`],
@@ -2269,7 +2324,10 @@ test(
       const phone = String(added.body.phoneNumber);
       const G = `/api/gates/${phone}`;
       const refusedThenFree = async (text: string) => {
-        const send = await call('POST', `${G}/local-sync/begin`, { what: 'send' });
+        const send = await call('POST', `${G}/local-sync/begin`, {
+          what: 'send',
+          expectedDiffHash: await previewDiffHash(call, G),
+        });
         assert.deepEqual([send.status, send.body.error], [409, text]);
         const pull = await call('POST', `${G}/local-sync/begin`, { what: 'residents' });
         assert.equal(pull.status, 200, JSON.stringify(pull.body));
@@ -2283,7 +2341,10 @@ test(
         await dk.resetCache(store, phone);
       };
       // The gate's own changes are sent first, so nothing is left to send.
-      const first = await call('POST', `${G}/local-sync/begin`, { what: 'send' });
+      const first = await call('POST', `${G}/local-sync/begin`, {
+        what: 'send',
+        expectedDiffHash: await previewDiffHash(call, G),
+      });
       assert.equal(first.status, 200, JSON.stringify(first.body));
       assert.equal(
         (
@@ -2398,7 +2459,10 @@ test(
         ).status,
         201,
       );
-      const begin = await call('POST', `${G}/local-sync/begin`, { what: 'send' });
+      const begin = await call('POST', `${G}/local-sync/begin`, {
+        what: 'send',
+        expectedDiffHash: await previewDiffHash(call, G),
+      });
       assert.equal(begin.status, 200, JSON.stringify(begin.body));
       assert.deepEqual(begin.body.firmwareRange, [0x15, 0x1e]);
       assert.deepEqual(begin.body.expectedStamps, { stamp1: 0xffffffff, stamp2: 0xffffffff });
@@ -2523,7 +2587,10 @@ test(
         boardRevision: null,
         memPlus: null,
       });
-      const refused = await call('POST', `${G}/local-sync/begin`, { what: 'send' });
+      const refused = await call('POST', `${G}/local-sync/begin`, {
+        what: 'send',
+        expectedDiffHash: await previewDiffHash(call, G),
+      });
       assert.equal(refused.status, 409);
       assert.match(
         String(refused.body.error),
@@ -2547,7 +2614,10 @@ test(
         (await call('POST', `${G}/residents`, { directoryCode: '102', name: 'Other, A' })).status,
         201,
       );
-      const begin = await call('POST', `${G}/local-sync/begin`, { what: 'send' });
+      const begin = await call('POST', `${G}/local-sync/begin`, {
+        what: 'send',
+        expectedDiffHash: await previewDiffHash(call, G),
+      });
       assert.equal(begin.status, 200, JSON.stringify(begin.body));
       assert.equal(
         (await call('DELETE', `${G}/local-sync/${String(begin.body.leaseId)}`, null)).status,
@@ -2574,7 +2644,10 @@ async function beginSendOfNewCode(_store: dk.Store, call: Caller) {
   const phone = String(added.body.phoneNumber);
   const G = `/api/gates/${phone}`;
   assert.equal((await call('PUT', `${G}/residents/101`, { entryCode: '9999' })).status, 200);
-  const begin = await call('POST', `${G}/local-sync/begin`, { what: 'send' });
+  const begin = await call('POST', `${G}/local-sync/begin`, {
+    what: 'send',
+    expectedDiffHash: await previewDiffHash(call, G),
+  });
   assert.equal(begin.status, 200, JSON.stringify(begin.body));
   return {
     phone,
@@ -2639,7 +2712,10 @@ test(
         changes.map((row) => row.label),
         ['Resident 101 (Smith, J)'],
       );
-      const again = await call('POST', `${G}/local-sync/begin`, { what: 'send' });
+      const again = await call('POST', `${G}/local-sync/begin`, {
+        what: 'send',
+        expectedDiffHash: await previewDiffHash(call, G),
+      });
       assert.equal(again.status, 200, JSON.stringify(again.body));
       const next = Buffer.from(String(again.body.sendImageB64), 'base64');
       assert.equal(entryCodes(dk.unpackFullHttpBin(next), 255)['101'], '4821');
@@ -2670,7 +2746,10 @@ test(
       // Sent again with 105's new code too, which the board does not take.
       assert.equal((await call('DELETE', `${G}/local-sync/${added.leaseId}`, null)).status, 200);
       assert.equal((await call('PUT', `${G}/residents/105`, { entryCode: '1111' })).status, 200);
-      const begin = await call('POST', `${G}/local-sync/begin`, { what: 'send' });
+      const begin = await call('POST', `${G}/local-sync/begin`, {
+        what: 'send',
+        expectedDiffHash: await previewDiffHash(call, G),
+      });
       assert.equal(begin.status, 200, JSON.stringify(begin.body));
       assert.equal((await call('PUT', `${G}/residents/101`, { entryCode: '4821' })).status, 200);
       const taken = dk.applyResidentEdit(
@@ -2735,7 +2814,10 @@ test(
         (await call('PUT', `${G}/prefs`, { gateConfig: { areaCodes: '10 Area Codes' } })).status,
         200,
       );
-      const begin = await call('POST', `${G}/local-sync/begin`, { what: 'send' });
+      const begin = await call('POST', `${G}/local-sync/begin`, {
+        what: 'send',
+        expectedDiffHash: await previewDiffHash(call, G),
+      });
       assert.equal(begin.status, 200, JSON.stringify(begin.body));
       assert.equal((await call('PUT', `${G}/residents/101`, { entryCode: '9999' })).status, 200);
       // The board took cards.bin and kept its old names.bin and phone.bin (255 area codes).
@@ -2831,7 +2913,10 @@ async function beginSendLosingAreaCode(call: Caller) {
   assert.equal(added.status, 201);
   const G = `/api/gates/${String(added.body.phoneNumber)}`;
   assert.equal((await call('PUT', `${G}/residents/101`, { entryCode: '9999' })).status, 200);
-  const begin = await call('POST', `${G}/local-sync/begin`, { what: 'send' });
+  const begin = await call('POST', `${G}/local-sync/begin`, {
+    what: 'send',
+    expectedDiffHash: await previewDiffHash(call, G),
+  });
   assert.equal(begin.status, 200, JSON.stringify(begin.body));
   const image = Buffer.from(String(begin.body.sendImageB64), 'base64');
   image.fill(0xff, 0xc00, 0xf80);
@@ -2950,7 +3035,10 @@ test(
 
       // A lease that expired ends the send: the reset is accepted and drops the unsent change.
       assert.equal((await call('PUT', `${G}/residents/101`, { entryCode: '4821' })).status, 200);
-      const begin = await call('POST', `${G}/local-sync/begin`, { what: 'send' });
+      const begin = await call('POST', `${G}/local-sync/begin`, {
+        what: 'send',
+        expectedDiffHash: await previewDiffHash(call, G),
+      });
       assert.equal(begin.status, 200, JSON.stringify(begin.body));
       assert.equal((await call('DELETE', `${G}/working-copy`, null)).status, 409);
       must(modsOf(app).jobs.currentJob(phone).lease).expiresAt = 0;
@@ -3229,6 +3317,7 @@ test(
         assert.equal(serialEdit.status, 200, JSON.stringify(serialEdit.body));
         const localSend = await call('POST', `/api/gates/${serialPhone}/local-sync/begin`, {
           what: 'send',
+          expectedDiffHash: await previewDiffHash(call, `/api/gates/${serialPhone}`),
         });
         assert.equal(localSend.status, 409);
         assert.match(String(localSend.body.error), /^Fix these before sending:.*card 42001/i);

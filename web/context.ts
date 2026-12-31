@@ -21,6 +21,7 @@ import { logger, logMessages } from '../src/logging.ts';
 import { assert1812WritesEnabled, WRITES_1812_DISABLED_MESSAGE } from '../src/gate-pull.ts';
 import { attachBoardNotices } from '../src/families/index.ts';
 import { buildAlexaFriendlyName } from '../src/alexa-endpoints.ts';
+import { computeLoginRevision } from './jobs/helpers.ts';
 
 export type Body = Record<string, unknown>; // request JSON, checked by each handler
 export type Reply = readonly [number, unknown];
@@ -171,6 +172,7 @@ export interface LocalSyncLease {
   cutoff?: Date;
 }
 export interface JobState {
+  id?: string;
   state: 'idle' | 'running' | 'done' | 'failed';
   what?: string;
   phoneNumber?: string;
@@ -189,6 +191,7 @@ export interface JobState {
 }
 /** adding: the first pull of a gate being added; it is saved as a managed gate only when that pull succeeds. */
 export interface JobInfo {
+  id?: string;
   scheduled?: boolean;
   details?: RecordChange[];
   adding?: boolean;
@@ -258,6 +261,7 @@ export interface PortalStatus {
 }
 
 export interface JobEventPayload {
+  id?: string;
   state: JobState['state'];
   what?: string;
   phoneNumber?: string;
@@ -290,7 +294,14 @@ interface SnapshotRunEventPayload {
   stopping?: boolean;
 }
 
+export interface GateBindingEventPayload {
+  connType: dk.ConnType;
+  dkCloudEnabled: boolean;
+  capabilities: dk.GateCapabilities;
+}
+
 export type GateSseEvent =
+  | { type: 'gate'; gate: GateBindingEventPayload }
   | { type: 'job'; job: JobEventPayload; status: PortalStatus }
   | { type: 'snapshot'; run: SnapshotRunEventPayload }
   | { type: 'status'; status: PortalStatus }
@@ -301,6 +312,7 @@ type GateEventListener = (ev: GateSseEvent) => void;
 interface GateSubscriber {
   listener: GateEventListener;
   account?: string;
+  accountUpdated?: boolean;
   user?: string;
   close?: () => void;
 }
@@ -308,6 +320,7 @@ interface GateSubscriber {
 /** Lightweight per-server in-memory pub/sub for gate SSE streams (job, status, relay, snapshot). */
 export function createGateEventBus() {
   const subscribers = new Map<string, Set<GateSubscriber>>();
+  const entryByUnsub = new WeakMap<() => void, GateSubscriber>();
   const activeAuthChecks = new Set<Promise<unknown>>();
 
   function trackAuthCheck(work: Promise<unknown>): void {
@@ -339,12 +352,29 @@ export function createGateEventBus() {
       close: opts.close,
     };
     set.add(entry);
-    return () => {
+    const unsub = () => {
+      entryByUnsub.delete(unsub);
       const current = subscribers.get(phone);
       if (!current) return;
       current.delete(entry);
       if (!current.size) subscribers.delete(phone);
     };
+    entryByUnsub.set(unsub, entry);
+    return unsub;
+  }
+
+  function setSubscriberAccount(unsub: () => void, account: string): void {
+    const entry = entryByUnsub.get(unsub);
+    if (entry && !entry.accountUpdated) entry.account = account;
+  }
+
+  function setGateAccount(gatePhone: string, account: string): void {
+    const set = subscribers.get(dk.phoneDigits(gatePhone));
+    if (!set) return;
+    for (const entry of set) {
+      entry.account = account;
+      entry.accountUpdated = true;
+    }
   }
 
   function emit(gatePhone: string, ev: GateSseEvent): void {
@@ -416,6 +446,8 @@ export function createGateEventBus() {
 
   return {
     subscribe,
+    setSubscriberAccount,
+    setGateAccount,
     emit,
     emitForAccount,
     closeForUser,
@@ -602,7 +634,8 @@ export function createContext(deps: Services) {
     }
     return asGate(rec, role, session.user);
   }
-  const prefsOf = (phone: string): Promise<GatePrefs> => dk.getPrefs(store, phone);
+  const prefsOf = (phone: string, db: dk.Store = store): Promise<GatePrefs> =>
+    dk.getPrefs(db, phone);
   const capsOf = (gate: {
     connType: dk.ConnType;
     systemFamily: dk.SystemFamily;
@@ -640,21 +673,25 @@ export function createContext(deps: Services) {
   /** Returns effective relay display labels for a gate (board names for 1812; prefs.relayLabels for Series-30). */
   async function effectiveRelayLabels(
     gateOrPhone: string | { phoneNumber: string; systemFamily: dk.SystemFamily },
-    { systemFamily, prefs }: { systemFamily?: dk.SystemFamily; prefs?: GatePrefs } = {},
+    {
+      systemFamily,
+      prefs,
+      db = store,
+    }: { systemFamily?: dk.SystemFamily; prefs?: GatePrefs; db?: dk.Store } = {},
   ): Promise<Partial<Record<string, string>>> {
     const phone = typeof gateOrPhone === 'string' ? gateOrPhone : gateOrPhone.phoneNumber;
     const resolvedFamily =
       typeof gateOrPhone === 'string'
-        ? (systemFamily ?? (await dk.getGateFamily(store, phone)))
+        ? (systemFamily ?? (await dk.getGateFamily(db, phone)))
         : gateOrPhone.systemFamily;
     const adapter = dk.getFamilyAdapter(resolvedFamily);
-    const resolvedPrefs = prefs ?? (await prefsOf(phone));
+    const resolvedPrefs = prefs ?? (await prefsOf(phone, db));
     if (!adapter.relays.labelsNeedWorkingFiles) {
       return adapter.relays.relayLabels(null, resolvedPrefs);
     }
     let working: dk.BoardFiles | null = null;
     try {
-      const cache = await dk.readCacheFiles(store, phone);
+      const cache = await dk.readCacheFiles(db, phone);
       working = dk.extractFiles(adapter, cache, 'data');
     } catch (err) {
       const status = (err as { status?: unknown } | null)?.status;
@@ -675,15 +712,16 @@ export function createContext(deps: Services) {
   async function connTypeChangeRefusal(
     gate: { phoneNumber: string; connType: dk.ConnType; systemFamily: dk.SystemFamily },
     next: dk.ConnType,
+    db: dk.Store = store,
   ): Promise<string | null> {
     if (
       next === gate.connType ||
       baseCapsOf({ connType: next, systemFamily: gate.systemFamily }).liveRelays
     )
       return null;
-    const holds = await dk.listRelayHolds(store, gate.phoneNumber);
+    const holds = await dk.listRelayHolds(db, gate.phoneNumber);
     if (!holds.length) return null;
-    const labels = await effectiveRelayLabels(gate);
+    const labels = await effectiveRelayLabels(gate, { db });
     return (
       `${dk.CONN_TYPE_META[next].label} has no live relay control for this gate, so the app could not release a relay after the change. ` +
       dk.relayHoldRefusal(holds, labels)
@@ -693,14 +731,94 @@ export function createContext(deps: Services) {
   async function openableRelaysFor(
     gate: Parameters<typeof capsOf>[0] & { phoneNumber: string },
     prefs: GatePrefs,
+    db: dk.Store = store,
   ): Promise<number[]> {
     const adapter = dk.getFamilyAdapter(gate.systemFamily);
     const baseFile = adapter.relays.openableNeedsBaseFile;
     const baseBuf = baseFile
-      ? await dk.readBaseFile(store, gate.phoneNumber, baseFile, adapter)
+      ? await dk.readBaseFile(db, gate.phoneNumber, baseFile, adapter)
       : null;
     const base: dk.BoardFiles | null = baseFile && baseBuf ? { [baseFile]: baseBuf } : null;
     return adapter.relays.openableRelays(base, prefs, capsOf(gate));
+  }
+  /** The firmware range a family's board reports in the direct-link handshake (null for Series 1812). */
+  function firmwareRangeOf(systemFamily: dk.SystemFamily): [number, number] | null {
+    const range = dk.getFamilyAdapter(systemFamily).firmwareRange;
+    return range ? [range[0], range[1]] : null;
+  }
+  /** The admin-only connection details of a gate (GET/PUT /login, POST /login/local-serial, POST /bridges assign). */
+  async function loginInfo(
+    gate: Pick<
+      dk.GateRecord,
+      | 'phoneNumber'
+      | 'masterCode'
+      | 'dksUser'
+      | 'dksPassword'
+      | 'connType'
+      | 'systemFamily'
+      | 'boardInfo'
+      | 'dksPhone'
+      | 'netHost'
+      | 'netPort'
+      | 'serialDevice'
+      | 'serialBaud'
+      | 'bridgeDevice'
+      | 'boardModel'
+      | 'boardRevision'
+      | 'memPlus'
+      | 'dkCloudEnabled'
+      | 'dkCloudEntrySystemId'
+    >,
+  ): Promise<dk.GateLoginInfo> {
+    const systemFamily = gate.systemFamily;
+    const familyAdapter = dk.getFamilyAdapter(systemFamily);
+    const baseNames =
+      familyAdapter.layout === 'series30-triad'
+        ? await dk.readBaseFile(store, gate.phoneNumber, 'names.bin', familyAdapter)
+        : null;
+    const bridgeRow =
+      gate.connType === 'serial_bridge' && gate.bridgeDevice
+        ? await dk.getBridgeDevice(store, gate.bridgeDevice)
+        : null;
+    return {
+      dksUser: gate.dksUser,
+      dksPasswordSet: Boolean(gate.dksPassword),
+      connType: gate.connType,
+      systemFamily,
+      boardInfo: attachBoardNotices(gate.boardInfo ?? null, systemFamily),
+      capabilities: capsOf({
+        connType: gate.connType,
+        systemFamily,
+        boardModel: gate.boardModel,
+        boardRevision: gate.boardRevision,
+        memPlus: gate.memPlus,
+        dkCloudEnabled: gate.dkCloudEnabled,
+      }),
+      boardModel: gate.boardModel,
+      boardRevision: gate.boardRevision,
+      memPlus: gate.memPlus,
+      profileCheck: dk.profileCheck(gate, baseNames),
+      relayHolds: await dk.listRelayHolds(store, gate.phoneNumber),
+      firmwareRange: firmwareRangeOf(systemFamily),
+      dkCloudEnabled: gate.dkCloudEnabled,
+      dkCloudEntrySystemId: gate.dkCloudEntrySystemId ?? null,
+      revision: computeLoginRevision(store.key, gate),
+      ...(gate.dksPhone && { dksPhone: gate.dksPhone }),
+      ...(gate.connType === 'network_tcp' && {
+        netHost: gate.netHost,
+        netPort: gate.netPort ?? dk.defaultNetPortFor(systemFamily),
+      }),
+      ...(gate.connType === 'rs232' && {
+        serialDevice: gate.serialDevice,
+        serialBaud: gate.serialBaud ?? dk.DEFAULT_SERIAL_BAUD,
+      }),
+      ...(gate.connType === 'local_serial' && {
+        serialBaud: gate.serialBaud ?? dk.DEFAULT_SERIAL_BAUD,
+      }),
+      ...(bridgeRow && {
+        bridge: dk.toBridgeDeviceInfo(bridgeRow, bridgeLinks.statusOf(bridgeRow.id)),
+      }),
+    };
   }
   /** Returns the relay numbers `username` (with gate `role`) is allowed to buzz open on `gate`. */
   async function permittedRelaysForUser(
@@ -1005,7 +1123,6 @@ export function createContext(deps: Services) {
     logo?: dk.GateLogoMeta | null,
     customDomain?: string | null,
   ) => {
-    const connType = gate.connType;
     const systemFamily = gate.systemFamily;
     const adapter = dk.getFamilyAdapter(systemFamily);
     const baseFile = adapter.relays.openableNeedsBaseFile;
@@ -1022,16 +1139,9 @@ export function createContext(deps: Services) {
         : Promise.resolve(null),
     ]);
     const siteName = (prefs.gateConfig || {}).siteName || '';
-    const capabilities = capsOf({
-      connType,
-      systemFamily,
-      boardModel: gate.boardModel,
-      boardRevision: gate.boardRevision,
-      memPlus: gate.memPlus,
-      dkCloudEnabled: gate.dkCloudEnabled,
-    });
+    const binding = gateBindingPayload(gate);
     const base: dk.BoardFiles | null = baseFile && baseBuf ? { [baseFile]: baseBuf } : null;
-    const openableRelays = adapter.relays.openableRelays(base, prefs, capabilities);
+    const openableRelays = adapter.relays.openableRelays(base, prefs, binding.capabilities);
     return {
       phoneNumber: gate.phoneNumber,
       siteName,
@@ -1044,19 +1154,46 @@ export function createContext(deps: Services) {
       logoMode: resolvedLogo?.logoMode ?? 'with_name',
       logoSlug: resolvedLogo?.slug ?? null,
       customDomain: resolvedDomain,
-      connType,
+      connType: binding.connType,
       systemFamily,
       boardInfo: attachBoardNotices(gate.boardInfo ?? null, systemFamily),
-      capabilities,
+      capabilities: binding.capabilities,
       openableRelays,
       boardModel: gate.boardModel,
       boardRevision: gate.boardRevision,
       memPlus: gate.memPlus,
-      dkCloudEnabled: gate.dkCloudEnabled === true,
+      dkCloudEnabled: binding.dkCloudEnabled,
     };
   };
   const serial = createPhoneQueue();
   const gateEvents = createGateEventBus();
+  function gateBindingPayload(
+    rec: Pick<
+      dk.GateRecord,
+      'connType' | 'systemFamily' | 'boardModel' | 'boardRevision' | 'memPlus'
+    > & { dkCloudEnabled?: boolean },
+  ): GateBindingEventPayload {
+    const connType = rec.connType || 'dks_cellular';
+    const systemFamily = rec.systemFamily || 'series30';
+    return {
+      connType,
+      dkCloudEnabled: rec.dkCloudEnabled === true,
+      capabilities: capsOf({
+        connType,
+        systemFamily,
+        boardModel: rec.boardModel,
+        boardRevision: rec.boardRevision,
+        memPlus: rec.memPlus,
+        dkCloudEnabled: rec.dkCloudEnabled,
+      }),
+    };
+  }
+  async function emitGateChanged(phone: string, known?: dk.GateRecord): Promise<void> {
+    const rec = known ?? (await dk.getGate(store, phone));
+    if (!rec) return;
+    gateEvents.setGateAccount(rec.phoneNumber, dk.lockKeyOf(rec));
+    gateEvents.emit(rec.phoneNumber, { type: 'gate', gate: gateBindingPayload(rec) });
+  }
   const bridgeLinks = dk.createBridgeLinks();
   const { GATE_CONFIG_KEYS } = dk;
   const AREA_CODE_SETTINGS = ['10 Area Codes', '255 Area Codes'];
@@ -1126,6 +1263,10 @@ export function createContext(deps: Services) {
     isAlexaEventsConfigured: () => dk.isAlexaEventsConfigured(config),
     siteNameOf,
     gateInfo,
+    firmwareRangeOf,
+    loginInfo,
+    emitGateChanged,
+    gateBindingPayload,
     serial,
     gateEvents,
     bridgeLinks,

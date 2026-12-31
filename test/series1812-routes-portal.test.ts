@@ -79,17 +79,6 @@ function testConnection() {
 
 const TEST_DB = testConnection();
 
-function freePort(): Promise<number> {
-  const { promise, resolve, reject } = Promise.withResolvers<number>();
-  const srv = net.createServer();
-  srv.on('error', reject);
-  srv.listen(0, '127.0.0.1', () => {
-    const addr = srv.address() as net.AddressInfo;
-    srv.close(() => resolve(addr.port));
-  });
-  return promise;
-}
-
 function make1812Image({ expansionRelays = 2 }: { expansionRelays?: number } = {}): Buffer {
   let buf = blankData1812();
   buf.fill(0, 0x000b, 0x0049);
@@ -259,24 +248,24 @@ async function withServer(
 ) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dk-1812-portal-'));
   const schema = `t_${crypto.randomBytes(6).toString('hex')}`;
-  const port = await freePort();
   const file = path.join(dir, 'config.json');
   fs.writeFileSync(
     file,
     JSON.stringify({
-      server: { port, publicHost: 'hub.example.com' },
+      server: { publicHost: 'hub.example.com' },
       dks: { url: soapUrl, enable1812Writes: false },
       paths: { media: path.join(dir, 'media'), logs: path.join(dir, 'logs') },
     }),
     { mode: 0o600 },
   );
   const app = new Application({
-    config: dk.loadConfig({ file, env: {}, args: [] }),
+    config: dk.loadConfig({ file, env: {}, args: ['--port', '0'] }),
     cameras: dk.createCameraRunner({}),
     mailer: null,
     storeOptions: { connection: TEST_DB, keyFile: path.join(dir, 'key'), schema },
   });
   await app.start();
+  const port = app.port();
   const store = app.db();
   await dk.createUser(store, {
     username: 'admin',

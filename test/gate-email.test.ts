@@ -6,7 +6,6 @@ import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
-import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import * as dk from '../index.ts';
@@ -54,18 +53,6 @@ const VALID_PNG_1X1 = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
   'base64',
 );
-
-function freePort(): Promise<number> {
-  return new Promise((resolve, reject) => {
-    const srv = net.createServer();
-    srv.on('error', reject);
-    srv.listen(0, '127.0.0.1', () => {
-      const addr = srv.address();
-      const port = typeof addr === 'object' && addr ? addr.port : 0;
-      srv.close(() => resolve(port));
-    });
-  });
-}
 
 function makeDnsLookup(
   map: Record<string, Array<{ address: string; family: number }>>,
@@ -138,18 +125,17 @@ function withServer(
   return async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dk-email-app-'));
     const schema = `t_${crypto.randomBytes(6).toString('hex')}`;
-    const port = await freePort();
     const file = path.join(dir, 'config.json');
     fs.writeFileSync(
       file,
       JSON.stringify({
-        server: { port, publicHost: 'hub.example.com' },
+        server: { publicHost: 'hub.example.com' },
         email: { from: opts.emailFrom ?? 'DoorKing <noreply@platform.example.com>' },
         paths: { media: path.join(dir, 'media'), logs: path.join(dir, 'logs') },
       }),
       { mode: 0o600 },
     );
-    const config = dk.loadConfig({ file, env: {}, args: [] });
+    const config = dk.loadConfig({ file, env: {}, args: ['--port', '0'] });
     const app = new Application({
       config,
       cameras: dk.createCameraRunner({}),
@@ -164,6 +150,7 @@ function withServer(
     } finally {
       console.log = origLog;
     }
+    const port = app.port();
     const store = app.db();
 
     const call = (

@@ -2,7 +2,6 @@ import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
-import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -80,21 +79,6 @@ function testDbConfig() {
   }
 }
 
-const freePort = (): Promise<number> => {
-  const { promise, resolve, reject } = Promise.withResolvers<number>();
-  const srv = net.createServer();
-  srv.on('error', reject);
-  srv.listen(0, '127.0.0.1', () => {
-    const addr = srv.address();
-    const port = typeof addr === 'object' && addr ? addr.port : 0;
-    srv.close((err) => {
-      if (err) reject(err);
-      else resolve(port);
-    });
-  });
-  return promise;
-};
-
 function mergeCookieJar(jar: Map<string, string>, setCookies: string[] | undefined): void {
   for (const raw of setCookies ?? []) {
     const pair = raw.split(';', 1)[0] ?? '';
@@ -171,7 +155,6 @@ test('native SSO browser-hop uses two cookie jars, enforces PKCE/ticket/cookie, 
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dk-sso-native-e2e-'));
   const schema = `t_${crypto.randomBytes(6).toString('hex')}`;
   const dbCfg = testDbConfig();
-  const port = await freePort();
   const issuer = 'https://oidc-native.example.com';
   const clientId = 'native-client-123';
   const rsa = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
@@ -241,12 +224,12 @@ test('native SSO browser-hop uses two cookie jars, enforces PKCE/ticket/cookie, 
   fs.writeFileSync(
     file,
     JSON.stringify({
-      server: { port, publicHost: 'gate.example.com', trustProxy: true },
+      server: { publicHost: 'gate.example.com', trustProxy: true },
       paths: { media: path.join(dir, 'media'), logs: path.join(dir, 'logs') },
     }),
     { mode: 0o600 },
   );
-  const config = dk.loadConfig({ file, env: {}, args: [] });
+  const config = dk.loadConfig({ file, env: {}, args: ['--port', '0'] });
   const app = new Application({
     config,
     cameras: dk.createCameraRunner({}),
@@ -264,6 +247,7 @@ test('native SSO browser-hop uses two cookie jars, enforces PKCE/ticket/cookie, 
   } finally {
     console.log = origLog;
   }
+  const port = app.port();
 
   try {
     const store = app.db();

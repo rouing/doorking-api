@@ -1656,26 +1656,36 @@ test('provisional hold restore preserves previous row exactly & handles real Pos
         [GATE_A.phoneNumber, prevRelease, prevCreated],
       );
 
-      // Exact restore AFTER recordProvisionalRelayHold commits its new row
+      // Exact restore AFTER recordProvisionalRelayHold commits its new row (shift Date.now only after
+      // COMMIT so pre-commit CPU stalls can never expire notAfter before the provisional row exists).
       let sawProvisionalRow = false;
-      const { committed: restoreCommitted } = await withDelayAfterProvisionalCommit(
-        store,
-        140,
-        async () => {
-          await assert.rejects(
-            () => modules.jobs.pulseRelay(actorGate, 0, 2, { notAfter: Date.now() + 80 }),
-            (err: unknown) => (err as { code?: string }).code === 'UNLOCK_TIMEOUT',
-          );
-        },
-        async () => {
-          const provRow = must((await dk.listRelayHolds(store, GATE_A.phoneNumber))[0]);
-          assert.notEqual(new Date(must(provRow.releaseAt)).toISOString(), prevRelease);
-          assert.equal(provRow.setBy, 'alice');
-          assert.equal(provRow.attempts, 0);
-          assert.equal(provRow.lastError, null);
-          sawProvisionalRow = true;
-        },
-      );
+      const realDateNow = Date.now;
+      let clockOffsetMs = 0;
+      Date.now = () => realDateNow() + clockOffsetMs;
+      let restoreCommitted: boolean;
+      try {
+        ({ committed: restoreCommitted } = await withDelayAfterProvisionalCommit(
+          store,
+          0,
+          async () => {
+            await assert.rejects(
+              () => modules.jobs.pulseRelay(actorGate, 0, 2, { notAfter: Date.now() + 60_000 }),
+              (err: unknown) => (err as { code?: string }).code === 'UNLOCK_TIMEOUT',
+            );
+          },
+          async () => {
+            const provRow = must((await dk.listRelayHolds(store, GATE_A.phoneNumber))[0]);
+            assert.notEqual(new Date(must(provRow.releaseAt)).toISOString(), prevRelease);
+            assert.equal(provRow.setBy, 'alice');
+            assert.equal(provRow.attempts, 0);
+            assert.equal(provRow.lastError, null);
+            sawProvisionalRow = true;
+            clockOffsetMs = 61_000;
+          },
+        ));
+      } finally {
+        Date.now = realDateNow;
+      }
       assert.equal(restoreCommitted, true);
       assert.equal(sawProvisionalRow, true);
       const restored = must((await dk.listRelayHolds(store, GATE_A.phoneNumber))[0]);

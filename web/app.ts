@@ -409,6 +409,11 @@ export class Application {
     return addr.port;
   }
 
+  /** Number of unauthenticated bridge WebSocket upgrades not yet torn down. */
+  bridgeUnauthCount(): number {
+    return this.modules?.bridges.getUnauthTotal() ?? 0;
+  }
+
   /**
    * While no account exists, creating the first one needs a code printed only to the console (journalctl), so a
    * stranger reaching a fresh public install can't claim it first.

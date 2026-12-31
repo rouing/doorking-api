@@ -2491,6 +2491,7 @@ test('GG-5: critical Web Serial local sync keeps listener open past 60 s via inj
   }
   const store = app.db();
   const port = app.port();
+  let stopPromise: Promise<void> | null = null;
   try {
     await dk.createUser(store, {
       username: 'gg5-admin',
@@ -2568,9 +2569,38 @@ test('GG-5: critical Web Serial local sync keeps listener open past 60 s via inj
     await dk.applyPull(store, PHONE, buffersToFiles(fx.baseBufs), 255, new Date(T1));
     await dk.saveCacheFiles(store, PHONE, buffersToFiles(fx.workingBufs), 255);
 
+    const preview = await new Promise<{ status: number; body: Record<string, unknown> }>(
+      (resolve, reject) => {
+        const req = http.request(
+          {
+            host: '127.0.0.1',
+            port,
+            path: `/api/gates/${PHONE}/send`,
+            method: 'GET',
+            headers: { Cookie: login.cookie },
+          },
+          (res) => {
+            let raw = '';
+            res.setEncoding('utf8');
+            res.on('data', (c: string) => {
+              raw += c;
+            });
+            res.on('end', () =>
+              resolve({
+                status: res.statusCode ?? 0,
+                body: raw ? (JSON.parse(raw) as Record<string, unknown>) : {},
+              }),
+            );
+          },
+        );
+        req.on('error', reject);
+        req.end();
+      },
+    );
+    assert.equal(preview.status, 200, JSON.stringify(preview.body));
     const begin = await postJson(`/api/gates/${PHONE}/local-sync/begin`, {
       what: 'send',
-      confirm: true,
+      expectedDiffHash: String(preview.body.diffHash),
     });
     assert.equal(begin.status, 200, JSON.stringify(begin.body));
     const leaseId = String(begin.body.leaseId);
@@ -2587,7 +2617,7 @@ test('GG-5: critical Web Serial local sync keeps listener open past 60 s via inj
     assert.equal(hb1.status, 200);
 
     // Advance clock past the old 60 s cap while stopWaitMs is 180 s.
-    const stopPromise = app.stop('gg5-stop', 180_000);
+    stopPromise = app.stop('gg5-stop', 180_000);
     await new Promise((r) => setTimeout(r, 25));
     fakeNow += 90_000;
     await new Promise((r) => setTimeout(r, 25));
@@ -2622,6 +2652,7 @@ test('GG-5: critical Web Serial local sync keeps listener open past 60 s via inj
     assert.equal(abortStatus, 200, 'DELETE abort must still reach listener past old 60 s cap');
     await stopPromise;
   } finally {
+    await (stopPromise ?? app.stop('gg5-cleanup')).catch(() => {});
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
@@ -2651,13 +2682,15 @@ test(
     const fx = makeOrdinaryGateFixture();
     await dk.applyPull(store, PHONE, buffersToFiles(fx.baseBufs), 255, new Date(T1));
     await dk.saveCacheFiles(store, PHONE, buffersToFiles(fx.workingBufs), 255);
+    const hh2Preview = await call('GET', `/api/gates/${PHONE}/send`, { cookie });
+    assert.equal(hh2Preview.status, 200, JSON.stringify(hh2Preview.body));
     const promoteHold = holdQueryMatching(
       store,
       /UPDATE gate_jobs\s+SET kind = \$2, state = 'leased'/,
     );
     const beginPromise = call('POST', `/api/gates/${PHONE}/local-sync/begin`, {
       cookie,
-      body: { what: 'send', confirm: true },
+      body: { what: 'send', expectedDiffHash: String(hh2Preview.body.diffHash) },
     });
     await promoteHold.atQuery;
     app.modules.jobs.stopNewJobs();

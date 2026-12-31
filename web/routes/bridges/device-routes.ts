@@ -7,6 +7,11 @@ import * as dk from '../../../index.ts';
 import type { Modules } from '../../modules.ts';
 import { G, route, webOnly, type Route } from '../../routing.ts';
 import {
+  checkExpectedRevision,
+  computeLoginRevision,
+  parseExpectedRevision,
+} from '../../jobs/helpers.ts';
+import {
   parseBridgeName,
   parseLogsQuery,
   verifyBridgeClaim,
@@ -14,9 +19,9 @@ import {
 } from './shared.ts';
 
 export function bridgeDeviceRoutes(modules: Modules, helpers: BridgeRouteHelpers): Route[] {
-  const { bridgeLinks, capsOf, store } = modules.context;
+  const { bridgeLinks, capsOf, loginInfo, store } = modules.context;
   const { bridges } = modules;
-  const { runningJobs } = modules.jobs;
+  const { runGateConnectionChange } = modules.jobs;
   const {
     ensureEnabled,
     errorCodeOf,
@@ -98,50 +103,89 @@ export function bridgeDeviceRoutes(modules: Modules, helpers: BridgeRouteHelpers
       route('POST', `${G}/bridges`, 'gate-admin', async ({ session, gate, body }) => {
         ensureEnabled();
         const assign = body.assign === true;
-        const claimAndRegister = async () => {
+        const expectedRevision = parseExpectedRevision(body.expectedRevision);
+        if (expectedRevision !== undefined && !assign) {
+          return [400, { error: 'expectedRevision is allowed only with assign: true' }];
+        }
+        if (assign && expectedRevision !== undefined) {
+          const current = await dk.getGate(store, gate.phoneNumber);
+          if (!current) return [404, { error: 'Gate not found' }];
+          checkExpectedRevision(expectedRevision, computeLoginRevision(store.key, current));
+        }
+        type RegisterBridgeResult =
+          | { ok: false; reply: readonly [number, { error: string }] }
+          | { ok: true; created: dk.BridgeDeviceRow; updatedGate: dk.GateRecord | undefined };
+        const registerBridge = async (): Promise<RegisterBridgeResult> => {
           if (assign) {
             dk.checkConnTypeForFamily('serial_bridge', gate.systemFamily);
-            const busyJob = runningJobs().find((j) => j.phoneNumber === gate.phoneNumber);
-            if (busyJob)
-              return [
-                409,
-                { error: 'A gate connection is running. Try again when it finishes.' },
-              ] as const;
           }
           const verified = await verifyBridgeClaim(modules, session.user, {
             deviceId: body.deviceId,
             claimCode: body.claimCode,
             name: body.name,
           });
-          if (Array.isArray(verified)) return verified;
-          const row = await dk.transaction(store, async (tx) => {
+          if (Array.isArray(verified)) return { ok: false, reply: verified };
+          const result = await dk.transaction(store, async (tx) => {
+            if (assign) {
+              // Global lock order: managed_gates FOR UPDATE before inserting/locking bridge_devices.
+              await dk.one(tx, 'SELECT 1 FROM managed_gates WHERE phone = $1 FOR UPDATE', [
+                dk.phoneDigits(gate.phoneNumber),
+              ]);
+              const lockedGate = await dk.getGate(tx, gate.phoneNumber);
+              if (!lockedGate) throw dk.httpError('Gate not found', 404);
+              checkExpectedRevision(expectedRevision, computeLoginRevision(store.key, lockedGate));
+            }
             const created = await dk.registerBridgeDevice(tx, {
               ...verified,
               owner: session.user,
               gatePhone: gate.phoneNumber,
             });
-            if (assign) {
-              await dk.updateGateLogin(tx, gate.phoneNumber, {
-                connType: 'serial_bridge',
-                bridgeDevice: created.id,
-              });
-            }
-            return created;
+            const updatedGate = assign
+              ? await dk.updateGateLogin(
+                  tx,
+                  gate.phoneNumber,
+                  {
+                    connType: 'serial_bridge',
+                    bridgeDevice: created.id,
+                  },
+                  { actor: session.user },
+                )
+              : undefined;
+            return { created, updatedGate };
           });
-          bridges.promotePendingToRegistered(row.id, 'assigned');
-          await dk.addEvent(store, gate.phoneNumber, {
-            user: session.user,
-            action: 'bridge',
-            summary: `Registered bridge device "${row.name}" (${dk.displayIdOf(row.id)})${assign ? ' and switched the gate to it' : ''}`,
-          });
-          return [
-            201,
-            { bridge: dk.toBridgeDeviceInfo(row, bridgeLinks.statusOf(row.id), assign) },
-          ] as const;
+          return { ok: true, ...result };
         };
-        return assign
-          ? [...(await modules.jobs.withAccount(gate, claimAndRegister))]
-          : [...(await claimAndRegister())];
+        const outcome = assign
+          ? await runGateConnectionChange<RegisterBridgeResult>(gate, async () => {
+              const result = await registerBridge();
+              if (!result.ok) return { committed: false, value: result };
+              bridges.promotePendingToRegistered(result.created.id, 'assigned');
+              return {
+                committed: true,
+                value: result,
+                saved: result.updatedGate,
+                clearJob: true,
+                emitGate: true,
+                emitStatus: true,
+              };
+            })
+          : await registerBridge();
+        if (!outcome.ok) return [...outcome.reply];
+        const row = outcome.created;
+        if (!assign) bridges.promotePendingToRegistered(row.id, 'assigned');
+        await dk.addEvent(store, gate.phoneNumber, {
+          user: session.user,
+          action: 'bridge',
+          summary: `Registered bridge device "${row.name}" (${dk.displayIdOf(row.id)})${assign ? ' and switched the gate to it' : ''}`,
+        });
+        const login = outcome.updatedGate ? await loginInfo(outcome.updatedGate) : undefined;
+        return [
+          201,
+          {
+            bridge: dk.toBridgeDeviceInfo(row, bridgeLinks.statusOf(row.id), assign),
+            ...(login && { revision: login.revision, login }),
+          },
+        ];
       }),
     ),
 

@@ -3,12 +3,12 @@
  *
  * Gate connections (pull, send, login check) and the pulled data views.
  */
-import crypto from 'node:crypto';
 import { z } from 'zod';
 import * as dk from '../../index.ts';
-import type { SendChange, TransactionRow } from '../../src/types.ts';
+import type { TransactionRow } from '../../src/types.ts';
 import { type Reply, WRITES_1812_DISABLED } from '../context.ts';
 import type { AccountHold } from '../jobs.ts';
+import { SEND_DIFF_HASH_RE, appendTrackerPreviewRow } from '../jobs/helpers.ts';
 import type { Modules } from '../modules.ts';
 import { G, parseInput, type Route, route } from '../routing.ts';
 import { bridgeGatePrecheck, scanBridgeFilesForTrigger } from './bridges.ts';
@@ -16,72 +16,6 @@ import { bridgeGatePrecheck, scanBridgeFilesForTrigger } from './bridges.ts';
 const FORCE_OVERWRITE_PERSON_ONLY =
   'An overwrite must be confirmed by a signed-in gate admin in the app. ' +
   'API keys and AI clients can send without forceOverwrite.';
-
-/** Deterministic canonical JSON serialization with sorted object keys for diff hashing. */
-function canonicalJson(value: unknown): string {
-  if (value === null || value === undefined) return 'null';
-  if (typeof value !== 'object') return JSON.stringify(value);
-  if (value instanceof Date) return JSON.stringify(value.toISOString());
-  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`;
-  const record = value as Record<string, unknown>;
-  const keys = Object.keys(record)
-    .filter((key) => record[key] !== undefined)
-    .sort();
-  return `{${keys.map((key) => `${JSON.stringify(key)}:${canonicalJson(record[key])}`).join(',')}}`;
-}
-
-function computeSendDiffHash(
-  changedBlocks: unknown,
-  changes: unknown,
-  cloud?: {
-    pendingRepairOperationId: string | null;
-    savedTracker: { enabled: boolean; tracker1: boolean; tracker2: boolean } | null;
-  },
-): string {
-  const payload = cloud
-    ? {
-        changedBlocks,
-        changes,
-        pendingRepairOperationId: cloud.pendingRepairOperationId,
-        nonBinaryIntent: cloud.savedTracker,
-      }
-    : { changedBlocks, changes };
-  return crypto.createHash('sha256').update(canonicalJson(payload)).digest('hex');
-}
-
-function appendTrackerPreviewRow(
-  changes: SendChange[],
-  cloud:
-    | {
-        nonBinaryPending: boolean;
-        lastVerifiedTracker: { enabled: boolean; tracker1: boolean; tracker2: boolean } | null;
-        savedTracker: { enabled: boolean; tracker1: boolean; tracker2: boolean } | null;
-      }
-    | undefined,
-): SendChange[] {
-  if (!cloud?.nonBinaryPending || !cloud.savedTracker) return changes;
-  const formatTracker = (
-    t: { enabled: boolean; tracker1: boolean; tracker2: boolean } | null,
-  ): string =>
-    t
-      ? `Enabled: ${t.enabled ? 'On' : 'Off'}, Tracker 1: ${t.tracker1 ? 'On' : 'Off'}, Tracker 2: ${t.tracker2 ? 'On' : 'Off'}`
-      : 'Unverified';
-  return [
-    ...changes,
-    {
-      key: 'tracker',
-      label: 'Tracker expansion switches',
-      change: 'changed',
-      fields: [
-        {
-          field: 'Tracker',
-          from: formatTracker(cloud.lastVerifiedTracker),
-          to: formatTracker(cloud.savedTracker),
-        },
-      ],
-    },
-  ];
-}
 
 /**
  * Connections routes.
@@ -149,17 +83,18 @@ export function connectionsRoutes(modules: Modules): Route[] {
 
     route('GET', `${G}/send`, 'gate', async ({ gate }) => {
       const {
+        connType,
         changedBlocks,
         counts,
         files,
         sendBlockers,
         changes: rawChanges,
+        diffHash,
         cloud,
       } = await prepareGateSend(gate, { preview: true });
       const changes = appendTrackerPreviewRow(rawChanges, cloud);
       const bridgeUnsafeSection =
-        gate.connType === 'serial_bridge' ? scanBridgeFilesForTrigger(files) : null;
-      const diffHash = computeSendDiffHash(changedBlocks, changes, cloud);
+        connType === 'serial_bridge' ? scanBridgeFilesForTrigger(files) : null;
       return [
         200,
         {
@@ -222,7 +157,7 @@ export function connectionsRoutes(modules: Modules): Route[] {
           forceOverwrite: z.boolean({ message: 'forceOverwrite must be true or false' }).optional(),
           expectedDiffHash: z
             .string()
-            .regex(/^[0-9a-f]{64}$/, 'expectedDiffHash must be a 64-char hex SHA-256 hash')
+            .regex(SEND_DIFF_HASH_RE, 'expectedDiffHash must be a 64-char hex SHA-256 hash')
             .optional(),
         }),
         body,
@@ -249,24 +184,7 @@ export function connectionsRoutes(modules: Modules): Route[] {
             });
             if (bridgeBlocked) return bridgeBlocked;
           }
-          const prepared = await prepareGateSend(gate);
-          if (expectedDiffHash) {
-            const changes = appendTrackerPreviewRow(prepared.changes, prepared.cloud);
-            const currentDiffHash = computeSendDiffHash(
-              prepared.changedBlocks,
-              changes,
-              prepared.cloud,
-            );
-            if (currentDiffHash !== expectedDiffHash) {
-              return [
-                409,
-                {
-                  error: 'Pending changes changed since preview; re-preview before sending.',
-                  code: 'MCP_GUARDRAIL_VIOLATION',
-                },
-              ];
-            }
-          }
+          const prepared = await prepareGateSend(gate, { expectedDiffHash });
           if (gate.connType === 'serial_bridge') {
             const unsafeSection = scanBridgeFilesForTrigger(prepared.files);
             if (unsafeSection)

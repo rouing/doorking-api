@@ -68,6 +68,7 @@ export function createModules(services: Services, listeningPort: () => number) {
   const bridges = createBridges({
     ...context,
     ...mail,
+    runGateConnectionChange: jobs.runGateConnectionChange,
     isPublicHost: auth.isPublicHost,
     isDeleting: lockManager.isDeleting,
     withBridgeLock: lockManager.withBridgeLock,

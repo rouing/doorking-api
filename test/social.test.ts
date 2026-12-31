@@ -34,18 +34,6 @@ function testConnection() {
 }
 const TEST_DB = testConnection();
 
-function freePort(): Promise<number> {
-  return new Promise((resolve, reject) => {
-    const srv = net.createServer();
-    srv.on('error', reject);
-    srv.listen(0, '127.0.0.1', () => {
-      const addr = srv.address();
-      const port = typeof addr === 'object' && addr ? addr.port : 0;
-      srv.close(() => resolve(port));
-    });
-  });
-}
-
 function makeP256KeyPair(): { privatePem: string; publicKey: crypto.KeyObject } {
   const { privateKey, publicKey } = crypto.generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
   return {
@@ -463,7 +451,6 @@ async function withSocialApp(
   });
   await new Promise<void>((r) => fakeDks.listen(0, '127.0.0.1', r));
   const dksPort = (fakeDks.address() as net.AddressInfo).port;
-  const port = await freePort();
   const hubHost = 'hub.example.com';
   const customHost = 'gate-b.example.com';
 
@@ -484,7 +471,6 @@ async function withSocialApp(
     file,
     JSON.stringify({
       server: {
-        port,
         publicHost: hubHost,
         customDomains: { enabled: true, requireTxt: false, cnameTarget: hubHost },
       },
@@ -562,7 +548,7 @@ async function withSocialApp(
       sent.push(m);
     },
   };
-  const config = dk.loadConfig({ file, env: {}, args: [] });
+  const config = dk.loadConfig({ file, env: {}, args: ['--port', '0'] });
   const app = new Application({
     config,
     cameras: dk.createCameraRunner({}),
@@ -580,6 +566,7 @@ async function withSocialApp(
   } finally {
     console.log = origLog;
   }
+  const port = app.port();
   const store = app.db();
 
   try {

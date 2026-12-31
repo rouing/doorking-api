@@ -23,6 +23,11 @@ import type {
   TransactionRow,
 } from '../src/types.ts';
 import type { Body, Gate, PrefsChange, Reply, Session } from './context.ts';
+import {
+  checkExpectedRevision,
+  computePrefsRevision,
+  computeSettingsRevision,
+} from './jobs/helpers.ts';
 import type { ContextModule } from './context.ts';
 import { logger } from '../src/logging.ts';
 import { attachBoardNotices } from '../src/families/index.ts';
@@ -130,35 +135,13 @@ export interface EditContext {
 }
 
 /**
- * The gate's relay rules: which relays are Tracker command relays and tone clashes.
- *
- * @param deps - Injected module dependencies.
- * @returns Operation result.
- */
-function createRelayRules(deps: ContextModule) {
-  const { prefsOf, store } = deps;
-  /**
-   * Tracker command relays: relay 1 with Tracker 1, relay 2 with Tracker 2 (their row is locked on the Relays page).
-   *
-   * @param phone - Gate system phone number (digits or formatted).
-   * @param [systemFamily] - Hardware family (resolved from `managed_gates` when omitted).
-   * @returns Promise resolving to `number[]`.
-   */
-  async function commandRelays(phone: string, systemFamily?: SystemFamily): Promise<number[]> {
-    const family = systemFamily ?? (await dk.getGateFamily(store, phone));
-    return dk.getFamilyAdapter(family).relays.commandRelays(await prefsOf(phone));
-  }
-  return { commandRelays };
-}
-
-/**
  * Reading and changing the working copy: the pages' data, gate settings, duplicate checks and the board buffers.
  *
  * @param deps - Injected module dependencies.
  * @returns Operation result.
  */
 function createWorkingCopy(deps: ContextModule) {
-  const { areaCodesFallback, capsOf, effectiveRelayLabels, prefsOf, store } = deps;
+  const { areaCodesFallback, asGate, capsOf, effectiveRelayLabels, prefsOf, store } = deps;
   /**
    * A page of the transaction list (the saved history, tx-history.ts; GET /data), with names from the working copy's
    * values and transactions.next for the older page.
@@ -332,20 +315,19 @@ function createWorkingCopy(deps: ContextModule) {
         ? { requires: needed.find((capability) => caps[capability] === false) ?? needed[0] }
         : {};
     };
-    const fields = adapter.settings
-      .decodeSettings({ [settingsFile]: file.data }, boardInfo)
-      .map((setting, i) => {
-        const locked = isLockedCloudDisplay(gate, caps, setting.key) ? { editable: false } : {};
-        return setting.secret
-          ? {
-              ...setting,
-              ...requires(setting),
-              ...locked,
-              value: hide(setting.value),
-              gate: hide(baseSettings[i]?.value ?? ''),
-            }
-          : { ...setting, ...requires(setting), ...locked, gate: baseSettings[i]?.value ?? '' };
-      });
+    const rawSettings = adapter.settings.decodeSettings({ [settingsFile]: file.data }, boardInfo);
+    const fields = rawSettings.map((setting, i) => {
+      const locked = isLockedCloudDisplay(gate, caps, setting.key) ? { editable: false } : {};
+      return setting.secret
+        ? {
+            ...setting,
+            ...requires(setting),
+            ...locked,
+            value: hide(setting.value),
+            gate: hide(baseSettings[i]?.value ?? ''),
+          }
+        : { ...setting, ...requires(setting), ...locked, gate: baseSettings[i]?.value ?? '' };
+    });
     return [
       200,
       {
@@ -355,6 +337,7 @@ function createWorkingCopy(deps: ContextModule) {
         fields,
         systemFamily,
         boardInfo: attachBoardNotices(boardInfo, systemFamily),
+        revision: computeSettingsRevision(store.key, systemFamily, rawSettings),
       },
     ];
   }
@@ -370,27 +353,45 @@ function createWorkingCopy(deps: ContextModule) {
   async function saveSettings(
     gate: Gate,
     changes: Body,
-    cmd: number[],
+    cmd?: number[],
     db: dk.Store = store,
+    opts?: { expectedRevision?: string },
   ): Promise<
-    | [200, Pick<FamilyApplySettingsResult, 'changed'> & { changedBlocks: number[] }]
+    | [
+        200,
+        Pick<FamilyApplySettingsResult, 'changed'> & { changedBlocks: number[]; revision: string },
+      ]
     | [400 | 409, { error: string }]
   > {
-    const adapter = dk.getFamilyAdapter(gate.systemFamily);
+    await dk.one(db, 'SELECT 1 AS x FROM managed_gates WHERE phone = $1 FOR UPDATE', [
+      dk.phoneDigits(gate.phoneNumber),
+    ]);
+    const lockedRec = await dk.getGate(db, gate.phoneNumber);
+    if (!lockedRec) throw dk.httpError('Gate not found', 404);
+    const liveGate = asGate(lockedRec, gate.role, gate.actor);
+    const adapter = dk.getFamilyAdapter(liveGate.systemFamily);
     const settingsFile = adapter.cacheFiles[0];
     if (!settingsFile) throw dk.httpError('Missing settings file for gate family', 500);
-    const file = await dk.readCacheFile(db, gate.phoneNumber, settingsFile);
+    const file = await dk.readCacheFile(db, liveGate.phoneNumber, settingsFile);
+    checkExpectedRevision(
+      opts?.expectedRevision,
+      computeSettingsRevision(
+        store.key,
+        liveGate.systemFamily,
+        adapter.settings.decodeSettings({ [settingsFile]: file.data }, null),
+      ),
+    );
     const { files: updatedFiles, changed } = adapter.settings.applySettingEdits(
       { [settingsFile]: file.data },
       changes,
-      gate.boardInfo ?? null,
+      liveGate.boardInfo ?? null,
     );
     const buffer = updatedFiles[settingsFile];
     if (!changed.length) return [400, { error: 'No changes to save' }];
     if (!buffer) throw dk.httpError('Updated settings buffer missing', 500);
-    const caps = capsOf(gate);
+    const caps = capsOf(liveGate);
     for (const { key } of changed) {
-      if (isLockedCloudDisplay(gate, caps, key)) {
+      if (isLockedCloudDisplay(liveGate, caps, key)) {
         return [
           409,
           {
@@ -402,25 +403,43 @@ function createWorkingCopy(deps: ContextModule) {
       const meta = adapter.settings.settingMetadataByKey(key);
       const lacking =
         meta && dk.settingRequires(key, meta.grp).find((capability) => caps[capability] === false);
-      if (lacking) return [409, { error: dk.profileUnsupportedMessage(gate, lacking) }];
+      if (lacking) return [409, { error: dk.profileUnsupportedMessage(liveGate, lacking) }];
     }
+    const liveCmd =
+      cmd ??
+      adapter.relays.commandRelays(
+        db === store
+          ? await prefsOf(liveGate.phoneNumber)
+          : await dk.getPrefs(db, liveGate.phoneNumber),
+      );
     adapter.settings.validateToneEdits(
       updatedFiles,
       changed.map((item) => item.key),
-      { commandRelays: cmd, boardInfo: gate.boardInfo ?? null },
+      { commandRelays: liveCmd, boardInfo: liveGate.boardInfo ?? null },
     );
     if (changed.some((item) => item.key === dk.RELAY1_RANGE_TO)) {
-      const baseNames = (await dk.readBaseFiles(db, gate.phoneNumber))?.files[settingsFile];
+      const baseNames = (await dk.readBaseFiles(db, liveGate.phoneNumber))?.files[settingsFile];
       if (Buffer.isBuffer(baseNames)) dk.syncRelay1RangeToMirror(buffer, baseNames);
     }
     const { changedBlocks } = await dk.writeCacheFile(
       db,
-      gate.phoneNumber,
+      liveGate.phoneNumber,
       settingsFile,
       buffer,
       file.mode,
     );
-    return [200, { changed, changedBlocks }];
+    return [
+      200,
+      {
+        changed,
+        changedBlocks,
+        revision: computeSettingsRevision(
+          store.key,
+          liveGate.systemFamily,
+          adapter.settings.decodeSettings({ [settingsFile]: buffer }, null),
+        ),
+      },
+    ];
   }
   /**
    * Residents/vendors read from and saved to the working copy (never the gate). The editor keys on the
@@ -1251,7 +1270,9 @@ function createPrefsEditor(deps: ContextModule, working: WorkingCopy) {
     body: Body,
     was: GatePrefs,
     tx: dk.Store = store,
+    opts?: { expectedRevision?: string },
   ): Promise<Reply> {
+    checkExpectedRevision(opts?.expectedRevision, computePrefsRevision(store.key, was));
     const caps = capsOf(gate);
     const prefs: Partial<GatePrefs> = {};
     if (body.adminPhone !== undefined)
@@ -1319,11 +1340,21 @@ function createPrefsEditor(deps: ContextModule, working: WorkingCopy) {
     }
     const tracker = objectField(body, 'tracker');
     const mergedTracker = tracker
-      ? {
-          enabled: tracker.enabled !== undefined ? tracker.enabled : was.tracker?.enabled,
-          tracker1: tracker.tracker1 !== undefined ? tracker.tracker1 : was.tracker?.tracker1,
-          tracker2: tracker.tracker2 !== undefined ? tracker.tracker2 : was.tracker?.tracker2,
-        }
+      ? (() => {
+          const wasTracker = normalizeTracker(was.tracker);
+          const hasSwitch = tracker.tracker1 !== undefined || tracker.tracker2 !== undefined;
+          const tracker1 =
+            tracker.tracker1 !== undefined ? tracker.tracker1 === true : wasTracker.tracker1;
+          const tracker2 =
+            tracker.tracker2 !== undefined ? tracker.tracker2 === true : wasTracker.tracker2;
+          const enabled =
+            tracker.enabled !== undefined
+              ? tracker.enabled === true
+              : hasSwitch
+                ? tracker1 || tracker2
+                : wasTracker.enabled;
+          return { enabled, tracker1, tracker2 };
+        })()
       : null;
     // Without Tracker, a request that leaves it as stored changes nothing, one that turns it off is saved as with
     // Tracker, and any other is refused.
@@ -1368,7 +1399,7 @@ function createPrefsEditor(deps: ContextModule, working: WorkingCopy) {
       prefs.residentPortal = dk.normalizeResidentPortalPrefs(
         { ...(was.residentPortal || {}), ...checkedPortal },
         gate.systemFamily,
-        await openableRelaysFor(gate, { ...was, ...prefs }),
+        await openableRelaysFor(gate, { ...was, ...prefs }, tx),
       );
     }
     /**
@@ -1539,11 +1570,9 @@ export const antiPassBackOn = (cfg: { antiPassBack?: unknown } | undefined): boo
  * @returns Operation result.
  */
 export function createEditing(deps: ContextModule) {
-  const relays = createRelayRules(deps);
   const working = createWorkingCopy(deps);
   const history = createHistoryLog(deps, working);
   const prefs = createPrefsEditor(deps, working);
-  const { commandRelays } = relays;
   const {
     applyToCache,
     cameraTransactions,
@@ -1665,7 +1694,6 @@ export function createEditing(deps: ContextModule) {
     TX_PAGE_MAX,
     gateSettings,
     saveSettings,
-    commandRelays,
     editorResidents,
     saveNote,
     dropNote,

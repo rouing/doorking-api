@@ -4,7 +4,6 @@ import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
-import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { WebSocket } from 'ws';
@@ -716,18 +715,6 @@ async function httpJson(
   });
 }
 
-function freePort(): Promise<number> {
-  return new Promise((resolve, reject) => {
-    const srv = net.createServer();
-    srv.on('error', reject);
-    srv.listen(0, '127.0.0.1', () => {
-      const addr = srv.address();
-      const port = typeof addr === 'object' && addr ? addr.port : 0;
-      srv.close(() => resolve(port));
-    });
-  });
-}
-
 async function withAdminApp(
   fn: (ctx: {
     app: Application;
@@ -746,12 +733,10 @@ async function withAdminApp(
   const host = 'bridge.example.test';
   const cfgPath = path.join(dir, 'config.json');
   const dbConn = testDbConnection();
-  const listenPort = await freePort();
   fs.writeFileSync(
     cfgPath,
     JSON.stringify({
       server: {
-        port: listenPort,
         host: '127.0.0.1',
         publicHost: host,
         trustProxy: false,
@@ -767,7 +752,7 @@ async function withAdminApp(
     { mode: 0o600 },
   );
 
-  const config = dk.loadConfig({ file: cfgPath, env: {}, args: [] });
+  const config = dk.loadConfig({ file: cfgPath, env: {}, args: ['--port', '0'] });
   const app = new Application({
     config,
     storeOptions: { connection: dbConn, keyFile: path.join(dir, 'key'), schema },

@@ -187,6 +187,7 @@ function makeFakeJobs(
     defaults: {},
     GATE_CONFIG_KEYS: [],
     effectiveRelayLabels: async () => ({}),
+    emitGateChanged: async () => {},
     emitWebhook: () => {},
     gateAlert: async () => {},
     gateEvents: { emit: () => {}, emitForAccount: () => {} },
@@ -495,7 +496,10 @@ test(
     };
     const jobs = makeFakeJobs(store, { transportFor: () => makeFakeTransport() });
     const claim = await jobs.acquireAccount(asGate(rec), { also: trial });
-    const job = await jobs.startLoginCheck(trial, claim);
+    const started = jobs.startLoginCheck(trial, claim);
+    assert.equal(typeof started.jobId, 'string');
+    const job = await started.done;
+    assert.equal(job.id, started.jobId);
     assert.equal(job.state, 'done', job.error);
     const saved = must(await dk.getGate(store, rec.phoneNumber));
     assert.equal(saved.masterCode, '5678');
@@ -544,7 +548,10 @@ test(
         }),
     });
     const claim = await jobs.acquireAccount(asGate(rec), { also: trial });
-    const job = await jobs.startLoginCheck(trial, claim);
+    const started = jobs.startLoginCheck(trial, claim);
+    assert.equal(typeof started.jobId, 'string');
+    const job = await started.done;
+    assert.equal(job.id, started.jobId);
     assert.equal(job.state, 'failed');
     const saved = must(await dk.getGate(store, rec.phoneNumber));
     assert.equal(saved.masterCode, '1234');

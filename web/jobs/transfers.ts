@@ -29,6 +29,7 @@ export function createTransfers(deps: JobsDeps, connections: LockManager) {
     settleResidentsPull: pullSend.settleResidentsPull,
     sessionRequest: core.sessionRequest,
     startSend: pullSend.startSend,
+    runGateConnectionChange: core.runGateConnectionChange,
     publicJobFor: core.publicJobFor,
     jobStatusFor: pullSend.jobStatusFor,
     broadcastRelayChange: core.broadcastRelayChange,

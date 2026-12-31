@@ -11,6 +11,7 @@ import { G, type Route, route, webOnly } from '../routing.ts';
 import { logger } from '../../src/logging.ts';
 import { RESET_SUMMARY, RESTORE_SUMMARY_PREFIX } from '../editing.ts';
 import { REVERT_SEND_RUNNING_TEXT } from '../jobs.ts';
+import { computePrefsRevision, parseExpectedRevision } from '../jobs/helpers.ts';
 
 /**
  * The Tracker switches as the prefs replies give them: the remembered strike times belong to the server, which puts
@@ -32,11 +33,10 @@ function trackerReply(tracker?: Partial<GateTracker>): Partial<GateTracker> | un
  * @returns Registered route definitions for this area.
  */
 export function workingCopyRoutes(modules: Modules): Route[] {
-  const { effectiveRelayLabels, GATE_CONFIG_KEYS, logged, prefsOf, serial, store } =
+  const { asGate, effectiveRelayLabels, GATE_CONFIG_KEYS, logged, prefsOf, serial, store } =
     modules.context;
   const { gateAlert } = modules.mail;
   const {
-    commandRelays,
     gateSettings,
     logChange,
     pick,
@@ -74,15 +74,17 @@ export function workingCopyRoutes(modules: Modules): Route[] {
       ...(prefs.tracker && { tracker: trackerReply(prefs.tracker) }),
       ...(relayLabels !== undefined && { relayLabels }),
       alerts: dk.normalizeGateAlertSettings(prefs.alerts),
+      revision: computePrefsRevision(store.key, prefs),
     };
   }
   return [
     // Gate settings in the working copy (names.bin for Series-30, data1812.bin for 1812). PUT body: { <field key>: value, ... }.
     route('GET', `${G}/settings`, 'gate', ({ gate }) => gateSettings(gate)),
     route('PUT', `${G}/settings`, 'gate-editor', async ({ session, gate, body }) => {
-      const cmd = await commandRelays(gate.phoneNumber, gate.systemFamily);
+      const { expectedRevision: rawExpectedRevision, ...settingChanges } = body;
+      const expectedRevision = parseExpectedRevision(rawExpectedRevision);
       const out = await withHistory(session, gate, { summary: 'Changed gate settings' }, (ctx) =>
-        saveSettings(gate, body, cmd, ctx.tx),
+        saveSettings(gate, settingChanges, undefined, ctx.tx, { expectedRevision }),
       );
       if (out[0] === 200) {
         const changedNames = out[1].changed.map((item) => item.name).join(', ');
@@ -139,12 +141,27 @@ export function workingCopyRoutes(modules: Modules): Route[] {
     // Changing the area-code setting also converts the working copy; both are one history entry.
     route('PUT', `${G}/prefs`, 'gate-editor', ({ session, gate, body }) =>
       serial(gate.phoneNumber, async () => {
+        const { expectedRevision: rawExpectedRevision, ...prefBody } = body;
+        const expectedRevision = parseExpectedRevision(rawExpectedRevision);
         const afterCommit: (() => void)[] = [];
         const result = await dk.transaction(store, async (tx) => {
-          const saved = await dk.getPrefs(tx, gate.phoneNumber);
-          const before = await workingFiles(gate.phoneNumber, gate.systemFamily, tx);
+          const phoneKey = dk.phoneDigits(gate.phoneNumber);
+          // Lock the gate row so concurrent first-time prefs saves (no prefs row yet) and Tracker writes serialize.
+          await dk.one(tx, 'SELECT 1 AS x FROM managed_gates WHERE phone = $1 FOR UPDATE', [
+            phoneKey,
+          ]);
+          const lockedRec = await dk.getGate(tx, gate.phoneNumber);
+          if (!lockedRec) throw dk.httpError('Gate not found', 404);
+          const liveGate = asGate(lockedRec, gate.role, gate.actor);
+          const savedRow = await dk.one<{ data: GatePrefs }>(
+            tx,
+            'SELECT data FROM prefs WHERE phone = $1 FOR UPDATE',
+            [phoneKey],
+          );
+          const saved: GatePrefs = savedRow ? savedRow.data : {};
+          const before = await workingFiles(liveGate.phoneNumber, liveGate.systemFamily, tx);
           const was: Record<string, unknown> = { ...saved };
-          const out = await savePrefs(gate, body, saved, tx);
+          const out = await savePrefs(liveGate, prefBody, saved, tx, { expectedRevision });
           const savedOut = out[1] as GatePrefs;
           const merged: Record<string, unknown> = { ...savedOut };
           const keys = Object.keys(PREF_LABELS).filter((k) => !same(was[k], merged[k]));

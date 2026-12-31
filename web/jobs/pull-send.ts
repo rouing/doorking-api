@@ -31,7 +31,11 @@ import type { JobsDeps, TransfersCore } from './transfers-core.ts';
 import {
   MEMORY_CHIPS_FIELD,
   OUT_OF_BAND_NOTICE,
+  SEND_PREVIEW_CHANGED_CODE,
+  SEND_PREVIEW_CHANGED_MESSAGE,
+  computeSendDiffHash,
   namesInWireShape,
+  normalizeSessionConfig,
   sendBlockersText,
   stampsDiffer,
   type PreparedSend,
@@ -41,8 +45,10 @@ export function createPullSend(deps: JobsDeps, connections: LockManager, core: T
   const {
     applyAreaCodeSetting,
     areaCodesFallback,
+    asGate,
     baseCapsOf,
     capsOf,
+    defaults,
     gateAlert,
     logged,
     notifyResidentCodeChanged,
@@ -831,24 +837,28 @@ export function createPullSend(deps: JobsDeps, connections: LockManager, core: T
    */
   async function prepareGateSend(
     gate: Gate,
-    { preview = false }: { preview?: boolean } = {},
+    { preview = false, expectedDiffHash }: { preview?: boolean; expectedDiffHash?: string } = {},
   ): Promise<PreparedSend> {
-    const adapter = dk.getFamilyAdapter(gate.systemFamily);
-    const triad = adapter.layout === 'series30-triad';
-    const caps = capsOf(gate);
-    const transport = dk.isClientConnType(gate.connType) ? null : transportFor(gate);
     // Order: account claim (when held) -> serial(phone) -> REPEATABLE READ READ ONLY snapshot (no row locks, no network calls).
-    // All reads (prefs, pending cloud state, board files, change list) share one committed revision.
+    // All reads (gate row, prefs, pending cloud state, board files, change list) share one committed revision.
     return serial(gate.phoneNumber, () =>
       dk.transaction(
         store,
         async (tx) => {
           const preparedAt = new Date();
-          const prefs = triad || gate.dkCloudEnabled ? await dk.getPrefs(tx, gate.phoneNumber) : {};
+          const freshGate = await dk.getGate(tx, gate.phoneNumber);
+          if (!freshGate) throw dk.httpError('Gate not found', 404);
+          const liveGate = asGate(freshGate, gate.role, gate.actor);
+          const adapter = dk.getFamilyAdapter(liveGate.systemFamily);
+          const triad = adapter.layout === 'series30-triad';
+          const caps = capsOf(liveGate);
+          const transport = dk.isClientConnType(liveGate.connType) ? null : transportFor(liveGate);
+          const prefs = await dk.getPrefs(tx, liveGate.phoneNumber);
+          const sessionConfig = normalizeSessionConfig(liveGate, prefs, defaults);
           const prepared: dk.TransportSendPlan = transport?.planSend
             ? await transport.planSend({
                 store: tx,
-                phone: gate.phoneNumber,
+                phone: liveGate.phoneNumber,
                 caps,
                 prefs,
                 preview,
@@ -857,7 +867,7 @@ export function createPullSend(deps: JobsDeps, connections: LockManager, core: T
                 preparedAt,
               })
             : {
-                ...(await dk.prepareSend(tx, gate.phoneNumber)),
+                ...(await dk.prepareSend(tx, liveGate.phoneNumber)),
                 sendBlockers: [],
                 preparedAt,
               };
@@ -876,7 +886,7 @@ export function createPullSend(deps: JobsDeps, connections: LockManager, core: T
           );
           const recordBlockers = triad
             ? dk.sendBlockers(
-                gate,
+                liveGate,
                 adapter.directory.changeDetails(storedBaseFiles, baseMode, storedFiles, mode, {
                   allRows: true,
                 }),
@@ -896,11 +906,11 @@ export function createPullSend(deps: JobsDeps, connections: LockManager, core: T
               source: 'board_profile',
               code: 'SEND_BLOCKED_PROFILE',
               change,
-              message: dk.profileUnsupportedMessage(gate, capability),
+              message: dk.profileUnsupportedMessage(liveGate, capability),
             });
           };
           if (triad) {
-            const baseCaps = baseCapsOf(gate);
+            const baseCaps = baseCapsOf(liveGate);
             if (baseCaps.supportsApb && !caps.supportsApb && antiPassBackOn(prefs.gateConfig)) {
               pushConfigBlocker('supportsApb', {
                 key: 'antiPassBack',
@@ -948,6 +958,18 @@ export function createPullSend(deps: JobsDeps, connections: LockManager, core: T
             ...configBlockers,
             ...cloudBlockers,
           ];
+          const diffHash = computeSendDiffHash(store.key, {
+            files: prepared.files,
+            baseFiles: storedBaseFiles,
+            mode,
+            baseMode,
+            gate: liveGate,
+            sessionConfig,
+            cloud: prepared.cloud,
+          });
+          if (expectedDiffHash && diffHash !== expectedDiffHash) {
+            throw dk.httpError(SEND_PREVIEW_CHANGED_MESSAGE, 409, SEND_PREVIEW_CHANGED_CODE);
+          }
           if (sendBlockers.length && !preview) {
             throw dk.httpError(
               sendBlockersText(recordBlockers, configBlockers, cloudBlockers),
@@ -960,10 +982,13 @@ export function createPullSend(deps: JobsDeps, connections: LockManager, core: T
           const counts = adapter.directory.soapResidentCounts?.(storedFiles, mode) ?? [0, 0];
           return {
             ...prepared,
+            connType: liveGate.connType,
             counts,
             preparedAt,
             sendBlockers,
             changes,
+            sessionConfig,
+            diffHash,
             ...(prepared.cloud && { cloud: prepared.cloud }),
           };
         },
@@ -1012,12 +1037,17 @@ export function createPullSend(deps: JobsDeps, connections: LockManager, core: T
       'send',
       claim,
       () =>
-        sessionRequest(gate, 'send', {
-          residentCounts: prepared.counts,
-          ...(prepared.mode !== null && { areaCodes: `${prepared.mode} Area Codes` }),
-        }),
+        sessionRequest(
+          gate,
+          'send',
+          {
+            residentCounts: prepared.counts,
+            ...(prepared.mode !== null && { areaCodes: `${prepared.mode} Area Codes` }),
+          },
+          prepared.sessionConfig,
+        ),
       async (log, request, owner) => {
-        const pullRequest = await sessionRequest(gate, 'residents');
+        const pullRequest = await sessionRequest(gate, 'residents', {}, prepared.sessionConfig);
         log(
           `Changed blocks: ${Object.entries(prepared.changedBlocks)
             .map(([name, b]) => `${name} [${b.join(', ')}]`)

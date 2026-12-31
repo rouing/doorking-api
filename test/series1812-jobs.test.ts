@@ -414,6 +414,7 @@ test('startSend (series1812): throws 409 synchronously when writes disabled and 
       void jobs.startSend(
         gate,
         {
+          connType: 'network_tcp',
           files: {},
           storedFiles: {},
           storedBaseFiles: {},
@@ -425,6 +426,17 @@ test('startSend (series1812): throws 409 synchronously when writes disabled and 
           preparedAt: new Date(),
           sendBlockers: [],
           changes: [],
+          sessionConfig: {
+            siteName: '',
+            memorySize: '1000',
+            areaCodes: '255 Area Codes',
+            antiPassBack: 'N',
+            interface1816: 'N',
+            dialDelay: '0',
+            modelNumber: '1812',
+            memPlus: 'Y',
+          },
+          diffHash: '0'.repeat(64),
         },
         [],
       );
@@ -469,6 +481,7 @@ test('startSend (series1812): refuses duplicate devices and directory codes sync
         jobs.startSend(
           gate,
           {
+            connType: 'network_tcp',
             files: { [DATA1812_FILE]: dupDev },
             storedFiles: { [DATA1812_FILE]: dupDev },
             storedBaseFiles: { [DATA1812_FILE]: blankData1812() },
@@ -480,6 +493,17 @@ test('startSend (series1812): refuses duplicate devices and directory codes sync
             preparedAt: new Date(),
             sendBlockers: [],
             changes: [],
+            sessionConfig: {
+              siteName: '',
+              memorySize: '1000',
+              areaCodes: '255 Area Codes',
+              antiPassBack: 'N',
+              interface1816: 'N',
+              dialDelay: '0',
+              modelNumber: '1812',
+              memPlus: 'Y',
+            },
+            diffHash: '0'.repeat(64),
           },
           [],
         ),
@@ -510,6 +534,7 @@ test('startSend (series1812): refuses duplicate devices and directory codes sync
         jobs.startSend(
           gate,
           {
+            connType: 'network_tcp',
             files: { [DATA1812_FILE]: dupDir },
             storedFiles: { [DATA1812_FILE]: dupDir },
             storedBaseFiles: { [DATA1812_FILE]: blankData1812() },
@@ -521,6 +546,17 @@ test('startSend (series1812): refuses duplicate devices and directory codes sync
             preparedAt: new Date(),
             sendBlockers: [],
             changes: [],
+            sessionConfig: {
+              siteName: '',
+              memorySize: '1000',
+              areaCodes: '255 Area Codes',
+              antiPassBack: 'N',
+              interface1816: 'N',
+              dialDelay: '0',
+              modelNumber: '1812',
+              memPlus: 'Y',
+            },
+            diffHash: '0'.repeat(64),
           },
           [],
         ),

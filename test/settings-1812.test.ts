@@ -260,15 +260,15 @@ test('settingFields1812 covers all 12 groups and locked relay name metadata', ()
   assert.equal(settingMetadataByKey1812('doesNotExist'), undefined);
 });
 
-test('decodeSettings1812 decodes all 12 groups, masks secrets, and excludes secrets from working map', () => {
+test('decodeSettings1812 decodes all 12 groups with raw secrets and excludes secrets from working map', () => {
   const buf = makeFixture();
   const rows = decodeSettings1812({ [DATA1812_FILE]: buf });
   const map = byKey(rows);
 
-  // Masked secrets
-  assert.equal(map.get('masterCode')?.value, '••••');
-  assert.equal(map.get('password')?.value, '••••••');
-  assert.equal(map.get('dslPassword')?.value, '••••••••'); // "CellPass" = 8 chars
+  // Raw secrets (HTTP callers mask them before returning to clients)
+  assert.equal(map.get('masterCode')?.value, '0007');
+  assert.equal(map.get('password')?.value, 'Ab12Cd');
+  assert.equal(map.get('dslPassword')?.value, 'CellPass');
 
   // Absent from working-copy map
   const working = decodeWorkingSettings1812({ [DATA1812_FILE]: buf });

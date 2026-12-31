@@ -4,7 +4,6 @@ import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
-import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import zlib from 'node:zlib';
@@ -183,18 +182,6 @@ function makeSyntheticWebpVp8Lossy(width: number, height: number): Buffer {
   return Buffer.concat([header, payload]);
 }
 
-function freePort(): Promise<number> {
-  return new Promise((resolve, reject) => {
-    const srv = net.createServer();
-    srv.on('error', reject);
-    srv.listen(0, '127.0.0.1', () => {
-      const addr = srv.address();
-      const port = typeof addr === 'object' && addr ? addr.port : 0;
-      srv.close(() => resolve(port));
-    });
-  });
-}
-
 function withStore(fn: (store: dk.Store) => Promise<void>) {
   return async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dk-wave2-store-'));
@@ -233,19 +220,18 @@ function withServer(
   return async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dk-wave2-app-'));
     const schema = `t_${crypto.randomBytes(6).toString('hex')}`;
-    const port = await freePort();
     const file = path.join(dir, 'config.json');
     const publicHost =
       serverOpts.publicHost !== undefined ? serverOpts.publicHost : 'gate.example.com';
     fs.writeFileSync(
       file,
       JSON.stringify({
-        server: { port, publicHost },
+        server: { publicHost },
         paths: { media: path.join(dir, 'media'), logs: path.join(dir, 'logs') },
       }),
       { mode: 0o600 },
     );
-    const config = dk.loadConfig({ file, env: {}, args: [] });
+    const config = dk.loadConfig({ file, env: {}, args: ['--port', '0'] });
     const app = new Application({
       config,
       cameras: dk.createCameraRunner({}),
@@ -260,6 +246,7 @@ function withServer(
     } finally {
       console.log = origLog;
     }
+    const port = app.port();
     const store = app.db();
 
     const call = (

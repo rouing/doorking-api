@@ -723,11 +723,13 @@ export function createLockManager(
     {
       send = false,
       also,
+      alsoGate,
       kind,
       recoveryOperationId,
     }: {
       send?: boolean;
       also?: Gate;
+      alsoGate?: Gate;
       kind?: string;
       recoveryOperationId?: string;
     } = {},
@@ -735,9 +737,14 @@ export function createLockManager(
     assertAdmissionOpen();
     const account = lockKeyOf(gate);
     const alsoAccount = also ? lockKeyOf(also) : '';
+    const alsoGateAccount = alsoGate ? lockKeyOf(alsoGate) : '';
     pruneExpiredFor(gate.phoneNumber, account);
     if (also) pruneExpiredFor(also.phoneNumber, alsoAccount);
+    if (alsoGate) pruneExpiredFor(alsoGate.phoneNumber, alsoGateAccount);
     if (accountBusyLocal(gate)) throw dk.httpError(await busyMessage(gate), 409);
+    if (alsoGate && accountBusyLocal(alsoGate)) {
+      throw dk.httpError(await busyMessage(alsoGate), 409);
+    }
     if (
       also &&
       alsoAccount &&
@@ -746,12 +753,13 @@ export function createLockManager(
     ) {
       throw dk.httpError(await busyMessage(also), 409);
     }
-    const hold: AccountHold = [
-      gateKeyOf(gate),
-      ...(account ? [account] : []),
-      ...(alsoAccount && alsoAccount !== account ? [alsoAccount] : []),
-      ...(send ? [sendKeyOf(gate)] : []),
-    ];
+    const holdSet = new Set<string>([gateKeyOf(gate)]);
+    if (account) holdSet.add(account);
+    if (alsoAccount) holdSet.add(alsoAccount);
+    if (alsoGate) holdSet.add(gateKeyOf(alsoGate));
+    if (alsoGateAccount) holdSet.add(alsoGateAccount);
+    if (send) holdSet.add(sendKeyOf(gate));
+    const hold: AccountHold = [...holdSet];
     reserveKeys(hold);
     let jobIds: string[] = [];
     let pgLease: dk.PgLockLease | undefined;
@@ -884,7 +892,7 @@ export function createLockManager(
   async function withAccount<T>(
     gate: Gate,
     fn: (claim: AccountHold) => Promise<T>,
-    opts: { send?: boolean; also?: Gate } = {},
+    opts: { send?: boolean; also?: Gate; alsoGate?: Gate } = {},
   ): Promise<T> {
     const claim = await acquireAccount(gate, opts);
     return runWithClaim(claim, () => fn(claim));
@@ -964,8 +972,9 @@ export function createLockManager(
   async function sameConnection(
     gate: Gate,
     { boardProfile = false }: { boardProfile?: boolean } = {},
+    known?: dk.GateRecord | null,
   ): Promise<boolean> {
-    const stored = await dk.getGate(store, gate.phoneNumber);
+    const stored = known === undefined ? await dk.getGate(store, gate.phoneNumber) : known;
     const fields = boardProfile ? [...CONNECTION_FIELDS, ...PROFILE_FIELDS] : CONNECTION_FIELDS;
     return stored !== null && fields.every((key) => (stored[key] ?? null) === (gate[key] ?? null));
   }
@@ -977,8 +986,9 @@ export function createLockManager(
   async function requireSameConnection(
     gate: Gate,
     opts: { boardProfile?: boolean } = {},
+    known?: dk.GateRecord | null,
   ): Promise<void> {
-    if (!(await sameConnection(gate, opts)))
+    if (!(await sameConnection(gate, opts, known)))
       throw dk.httpError(opts.boardProfile ? STALE_SEND_TEXT : relayBusyText(gate), 409);
   }
 

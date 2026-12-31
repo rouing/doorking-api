@@ -171,7 +171,10 @@ export function createLocalSync(
     gate: Gate,
     session: { user: string; tokenHash: string },
     what: LocalSyncWhat,
-    { forceOverwrite = false }: { forceOverwrite?: boolean } = {},
+    {
+      forceOverwrite = false,
+      expectedDiffHash,
+    }: { forceOverwrite?: boolean; expectedDiffHash?: string } = {},
   ): Promise<{
     leaseId: string;
     what: LocalSyncWhat;
@@ -212,6 +215,9 @@ export function createLocalSync(
         409,
       );
     }
+    if (what === 'send' && !expectedDiffHash) {
+      throw dk.httpError('expectedDiffHash from GET /send is required for what: send', 400);
+    }
     // A send claims the gate before it prepares, so no pull, relay call, login save or other send crosses its
     // preparation; the claim ends once the lease is registered, or on a refusal.
     const claim = what === 'send' ? await acquireAccount(gate, { send: true }) : null;
@@ -221,7 +227,7 @@ export function createLocalSync(
       let expectedStamps: dk.ExpectedStamps = null;
       if (what === 'send') {
         await requireSameConnection(gate, { boardProfile: true });
-        preparedSend = await prepareGateSend(gate);
+        preparedSend = await prepareGateSend(gate, { expectedDiffHash });
         try {
           const packed = adapter.directory.packLocalSyncImage(preparedSend.files);
           sendImageB64 = packed.toString('base64');
@@ -271,6 +277,7 @@ export function createLocalSync(
         ...(preparedSend && { preparedSend, cutoff: preparedSend.preparedAt }),
       };
       const job: JobState = {
+        id: crypto.randomUUID(),
         state: 'running',
         what,
         phoneNumber: gate.phoneNumber,

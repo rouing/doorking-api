@@ -936,29 +936,29 @@ test('OpenAPI contract: MCP OAuth 2.1 public endpoints, diffHash pattern, and gu
     'expected short expectedDiffHash to fail pattern validation',
   );
 
-  // Guardrail violation documentation on send, relays PUT, and relay pulse POST.
-  for (const [method, routePath, statuses] of [
-    ['post', '/api/gates/{phone}/send', ['400', '409']],
-    ['put', '/api/gates/{phone}/relays', ['400']],
-    ['post', '/api/gates/{phone}/relays/{relay}/pulse', ['400']],
+  // Guardrail violation and preview-mismatch error code documentation.
+  for (const [method, routePath, status, code] of [
+    ['post', '/api/gates/{phone}/send', '400', 'MCP_GUARDRAIL_VIOLATION'],
+    ['post', '/api/gates/{phone}/send', '409', 'SEND_PREVIEW_CHANGED'],
+    ['post', '/api/gates/{phone}/local-sync/begin', '409', 'SEND_PREVIEW_CHANGED'],
+    ['put', '/api/gates/{phone}/relays', '400', 'MCP_GUARDRAIL_VIOLATION'],
+    ['post', '/api/gates/{phone}/relays/{relay}/pulse', '400', 'MCP_GUARDRAIL_VIOLATION'],
   ] as const) {
     const item: unknown = paths[routePath];
     assert.ok(isJsonNode(item) && isJsonNode(item[method]));
     const responses = item[method].responses;
     assert.ok(isJsonNode(responses));
-    for (const status of statuses) {
-      const resp: unknown = responses[status];
-      assert.ok(isJsonNode(resp), `missing ${status} on ${method} ${routePath}`);
-      assert.ok(
-        typeof resp.description === 'string',
-        `expected string description on ${method.toUpperCase()} ${routePath} ${status}`,
-      );
-      assert.match(
-        resp.description,
-        /MCP_GUARDRAIL_VIOLATION/,
-        `expected MCP_GUARDRAIL_VIOLATION in ${method.toUpperCase()} ${routePath} ${status}`,
-      );
-    }
+    const resp: unknown = responses[status];
+    assert.ok(isJsonNode(resp), `missing ${status} on ${method} ${routePath}`);
+    assert.ok(
+      typeof resp.description === 'string',
+      `expected string description on ${method.toUpperCase()} ${routePath} ${status}`,
+    );
+    assert.match(
+      resp.description,
+      new RegExp(code),
+      `expected ${code} in ${method.toUpperCase()} ${routePath} ${status}`,
+    );
   }
 
   // Updated intro prose distinguishes dks_ (native apps) from dkm_ (MCP OAuth 2.1) and dkg_ (API keys).

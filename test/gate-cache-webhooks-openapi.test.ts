@@ -920,22 +920,40 @@ test(
       'the next relay command is accepted',
     );
 
-    // A timed hold asked for while the guard reads the hold rows is refused, and the profile is saved with no row.
-    const query = store.db.query.bind(store.db);
+    // A timed hold asked for while the guard reads the hold rows on tx is refused, and the profile is saved with no row.
+    const origConnect = store.pool.connect.bind(store.pool);
     let armed = true;
     let raced: { status: number; body: Record<string, unknown> } | undefined;
-    store.db.query = (async (sql: string, params?: unknown[]) => {
-      if (armed && /^SELECT \* FROM relay_timers WHERE phone = \$1 ORDER BY relay$/.test(sql)) {
-        armed = false;
-        raced = await call('PUT', relays, { cookie, body: { '1': true, holdMinutes: 5 } });
+    store.pool.connect = ((...connectArgs: unknown[]) => {
+      if (connectArgs.length > 0) {
+        return (origConnect as (...a: unknown[]) => unknown)(...connectArgs);
       }
-      return query(sql, params);
-    }) as typeof store.db.query;
+      return origConnect().then((client) => {
+        const origClientQuery = client.query.bind(client);
+        let sawGateLock = false;
+        client.query = (async (...args: unknown[]) => {
+          const text = typeof args[0] === 'string' ? args[0] : '';
+          if (/^SELECT 1 AS x FROM managed_gates WHERE phone = \$1 FOR UPDATE$/.test(text.trim())) {
+            sawGateLock = true;
+          }
+          if (
+            armed &&
+            sawGateLock &&
+            /^SELECT \* FROM relay_timers WHERE phone = \$1 ORDER BY relay$/.test(text.trim())
+          ) {
+            armed = false;
+            raced = await call('PUT', relays, { cookie, body: { '1': true, holdMinutes: 5 } });
+          }
+          return (origClientQuery as (...a: unknown[]) => Promise<unknown>)(...args);
+        }) as typeof client.query;
+        return client;
+      });
+    }) as typeof store.pool.connect;
     let saved;
     try {
       saved = await login({ boardModel: '1833', boardRevision: 'X' });
     } finally {
-      store.db.query = query;
+      store.pool.connect = origConnect;
     }
     assert.deepStrictEqual([must(raced).status, must(raced).body.error], [409, busyText]);
     assert.strictEqual(saved.status, 200);
@@ -1102,7 +1120,11 @@ test(
       } finally {
         store.db.query = query;
       }
-      assert.deepStrictEqual([started.status, started.body], [202, { checking: true }]);
+      assert.strictEqual(started.status, 202);
+      assert.strictEqual(started.body.checking, true);
+      assert.strictEqual(typeof started.body.jobId, 'string');
+      assert.strictEqual(started.body.boardModel, '1838');
+      assert.match(String(started.body.revision), /^[0-9a-f]{64}$/);
       assert.strictEqual(stateAtEvent, 'running');
       assert.deepStrictEqual(await profile(), ['1838', null, null]);
       for (let i = 0; i < 200 && app.modules.jobs.currentJob(phone).state === 'running'; i += 1)

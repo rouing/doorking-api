@@ -317,6 +317,8 @@ export async function forgetBridgeDevice(
 ): Promise<boolean> {
   const phone = phoneDigits(gatePhone);
   return transaction(store, async (tx) => {
+    // Global lock order: managed_gates FOR UPDATE before bridge_devices FOR UPDATE (FK ON DELETE SET NULL).
+    await one(tx, 'SELECT 1 FROM managed_gates WHERE phone = $1 FOR UPDATE', [phone]);
     const row = await one<BridgeDeviceRow & { active: boolean }>(
       tx,
       `SELECT b.id, b.revoked_at,

@@ -52,17 +52,6 @@ function testConnection() {
 
 const TEST_DB = testConnection();
 
-function freePort(): Promise<number> {
-  return new Promise((resolve, reject) => {
-    const srv = net.createServer();
-    srv.on('error', reject);
-    srv.listen(0, '127.0.0.1', () => {
-      const addr = srv.address() as net.AddressInfo;
-      srv.close(() => resolve(addr.port));
-    });
-  });
-}
-
 // Builds a valid 6,144-byte data1812.bin image that passes checkRoundTrip1812 cleanly.
 function validData1812(masterCode = '1234'): Buffer {
   const buf = blankData1812();
@@ -142,7 +131,6 @@ async function withServer(
 ) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dk-1812-routes-'));
   const schema = `t_${crypto.randomBytes(6).toString('hex')}`;
-  const port = await freePort();
   const soap: Array<{ op: string; body: string }> = [];
   const soapData = opts.soapData ?? validData1812('1234');
 
@@ -183,7 +171,7 @@ async function withServer(
     fs.writeFileSync(
       file,
       JSON.stringify({
-        server: { port, publicHost: 'hub.example.com' },
+        server: { publicHost: 'hub.example.com' },
         paths: { media: path.join(dir, 'media'), logs: path.join(dir, 'logs') },
         dks: {
           url: `http://127.0.0.1:${soapPort}/DkWebService.asmx`,
@@ -195,12 +183,13 @@ async function withServer(
     );
 
     app = new Application({
-      config: dk.loadConfig({ file, env: {}, args: [] }),
+      config: dk.loadConfig({ file, env: {}, args: ['--port', '0'] }),
       cameras: dk.createCameraRunner({}),
       mailer: null,
       storeOptions: { connection: TEST_DB, keyFile: path.join(dir, 'key'), schema },
     });
     await app.start();
+    const port = app.port();
     const store = app.db();
     await dk.createUser(store, {
       username: 'admin',

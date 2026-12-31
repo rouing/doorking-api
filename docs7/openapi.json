@@ -232,7 +232,7 @@
         "operationId": "getGatesByPhoneEvents",
         "x-role": "readonly",
         "x-auth": "apikey",
-        "description": "Server-Sent Events (`text/event-stream`) pushing initial and live `job`, `status`, `relay`, and `snapshot` frames for this gate.\n\n**Read-only or admin key (`gate:read`).**",
+        "description": "Server-Sent Events (`text/event-stream`) that subscribes before reading the gate from the database (buffering any concurrent events so none can be lost), then pushes the initial `gate` frame (`{ connType, dkCloudEnabled, capabilities }`) followed by initial `job`, `status`, and optional `snapshot` frames, flushed buffered events, and live updates. A new `gate` frame is emitted after every committed change to connection settings, board profile, DKS account username, or DK Cloud binding (including entry-system rebinds with unchanged visible values). Not sent on the resident portal stream.\n\n**Read-only or admin key (`gate:read`).**",
         "parameters": [
           {
             "$ref": "#/components/parameters/phone"
@@ -453,7 +453,7 @@
                   "expectedDiffHash": {
                     "type": "string",
                     "pattern": "^[0-9a-f]{64}$",
-                    "description": "Optional canonical diffHash from GET /api/gates/{phone}/send (mandatory for MCP tokens; returns 400 MCP_GUARDRAIL_VIOLATION when missing and 409 MCP_GUARDRAIL_VIOLATION on mismatch)."
+                    "description": "Optional keyed HMAC-SHA-256 `diffHash` from `GET /api/gates/{phone}/send` (mandatory for MCP tokens; returns `400 MCP_GUARDRAIL_VIOLATION` when missing and `409 SEND_PREVIEW_CHANGED` on mismatch). Covers full prepared working/base file digests, modes, gate phone key (including the default wire phone), connection identity, board profile, normalized SOAP session config (`prefs.gateConfig`), and (for DK Cloud gates) the bound entry system ID, pending repair operation, saved Tracker intent, last verified Tracker intent, and latest writer status. Never exposes the entry system ID offline."
                   }
                 },
                 "required": ["confirm"],
@@ -501,7 +501,7 @@
             "$ref": "#/components/responses/NotFound"
           },
           "409": {
-            "description": "Conflict: duplicates, unresolved conflicts, missing working copy, send blockers (`SEND_UNSUPPORTED_DK_CLOUD` for DK Cloud gates), another operation holding the gate's lock, `local_serial` gate, Serial Bridge has no/revoked device or stick update running, `BRIDGE_IMAGE_UNSAFE` when the packed board image contains `+++\\r\\n`, or `MCP_GUARDRAIL_VIOLATION` when `expectedDiffHash` does not match the current pending diff.",
+            "description": "Conflict: duplicates, unresolved conflicts, missing working copy, send blockers (`SEND_UNSUPPORTED_DK_CLOUD` for DK Cloud gates), another operation holding the gate's lock, `local_serial` gate, Serial Bridge has no/revoked device or stick update running, `BRIDGE_IMAGE_UNSAFE` when the packed board image contains `+++\\r\\n`, or `SEND_PREVIEW_CHANGED` when `expectedDiffHash` does not match the current pending diff or bound DK Cloud entry system.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1479,8 +1479,15 @@
             "application/json": {
               "schema": {
                 "type": "object",
+                "properties": {
+                  "expectedRevision": {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{64}$",
+                    "description": "Optional request metadata (not a board setting): `revision` from `GET /api/gates/{phone}/settings`. Checked under the gate row lock before writing; a mismatch answers `409 SETTINGS_CHANGED`."
+                  }
+                },
                 "additionalProperties": true,
-                "description": "field key -> value"
+                "description": "Map of setting field keys to new values, plus optional `expectedRevision` metadata."
               },
               "example": {
                 "talkTime": "1:30"
@@ -1521,6 +1528,11 @@
                       "items": {
                         "type": "integer"
                       }
+                    },
+                    "revision": {
+                      "type": "string",
+                      "pattern": "^[0-9a-f]{64}$",
+                      "description": "New opaque keyed HMAC-SHA-256 settings revision after saving."
                     }
                   }
                 }
@@ -1540,7 +1552,14 @@
             "$ref": "#/components/responses/NotFound"
           },
           "409": {
-            "$ref": "#/components/responses/Conflict"
+            "description": "Conflict: stale `expectedRevision` (`SETTINGS_CHANGED`, nothing saved), editing locked, 8-line display locked while DK Cloud is enabled, setting unsupported by the board profile, or tone-open digit conflict.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           }
         },
         "x-auth": "apikey"
@@ -1814,7 +1833,14 @@
             "$ref": "#/components/responses/NotFound"
           },
           "409": {
-            "$ref": "#/components/responses/Conflict"
+            "description": "Conflict: stale `expectedRevision` (`SETTINGS_CHANGED`, nothing saved), unsupported `gateConfig.areaCodes`, `gateConfig.antiPassBack`, or `tracker` change, or `relayLabels` on a Series 1812 gate.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           }
         },
         "x-auth": "apikey"
@@ -8560,6 +8586,16 @@
                 }
               }
             }
+          },
+          "504": {
+            "description": "DK Cloud sidecar timeout while verifying the binding (`TIMEOUT`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           }
         },
         "description": "Adds a managed gate and starts a residents verification pull. Requires explicit `systemFamily` (`series30`, `series4e`, or `series1812`). On `series1812`, `dks_data_ip`, `dks_voip`, and `serial_bridge` are rejected with `400 Bad Request`."
@@ -9379,6 +9415,11 @@
                     "type": "string",
                     "pattern": "^[0-9a-f]{16}$",
                     "description": "serial_bridge only: 16-character lowercase hex ID of a non-revoked Serial Bridge device owned by this gate (omit to keep the gate's current bridge device or auto-select its sole non-revoked bridge)."
+                  },
+                  "expectedRevision": {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{64}$",
+                    "description": "Optional `revision` from `GET /api/gates/{phone}/login`. Checked before external contact and again under the gate row lock; a mismatch answers `409 SETTINGS_CHANGED`."
                   }
                 },
                 "additionalProperties": false
@@ -9398,16 +9439,28 @@
             }
           },
           "202": {
-            "description": "Master code or connection type is being checked by a residents pull (sent after any board profile change in the request was saved).",
+            "description": "Master code or connection type is being checked by a residents pull. Returns the full `GateLoginInfo` after any board profile commit (including the new `revision`), plus `checking: true` and `jobId`.",
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object",
-                  "properties": {
-                    "checking": {
-                      "type": "boolean"
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/GateLoginInfo"
+                    },
+                    {
+                      "type": "object",
+                      "required": ["checking", "jobId"],
+                      "properties": {
+                        "checking": {
+                          "type": "boolean"
+                        },
+                        "jobId": {
+                          "type": "string",
+                          "description": "Unique identifier of the login-check job, matching `Job.id` on `GET /api/gates/{phone}/job` and SSE `job` events."
+                        }
+                      }
                     }
-                  }
+                  ]
                 }
               }
             }
@@ -9422,7 +9475,7 @@
             "$ref": "#/components/responses/Forbidden"
           },
           "409": {
-            "description": "Conflict: another operation holds the gate's lock (or a stick update is running), a DK Cloud send is active or waiting to settle (`CLOUD_OPERATION_ACTIVE`), the requested DK Cloud Entry System ID is already assigned to another gate (`DK_CLOUD_ID_CONFLICT`), the chosen Serial Bridge is already assigned to another gate (`SB-5`), a board profile change would remove a feature in use (Anti-Pass Back, Tracker, 255 area codes, the remaining `serialBaud`, or a relay with a recorded hold), or the request would change to a connection type without live relay control while a relay hold is recorded (naming each relay). A `409` can follow a saved board profile when the request ends in a check pull and the gate became busy; clients should re-read `GET /api/gates/{phone}/login` after any `409` of this operation.",
+            "description": "Conflict: stale `expectedRevision` (`SETTINGS_CHANGED`, nothing saved and no external contact), another operation holds the gate's lock (or a stick update is running), a DK Cloud send is active or waiting to settle (`CLOUD_OPERATION_ACTIVE`), the requested DK Cloud Entry System ID is already assigned to another gate (`DK_CLOUD_ID_CONFLICT`), the chosen Serial Bridge is already assigned to another gate (`SB-5`), a board profile change would remove a feature in use (Anti-Pass Back, Tracker, 255 area codes, the remaining `serialBaud`, or a relay with a recorded hold), or the request would change to a connection type without live relay control while a relay hold is recorded (naming each relay). A `409` can follow a saved board profile when the request ends in a check pull and the gate became busy; clients should re-read `GET /api/gates/{phone}/login` after any `409` of this operation.",
             "content": {
               "application/json": {
                 "schema": {
@@ -9433,6 +9486,16 @@
           },
           "503": {
             "description": "The chosen Serial Bridge device is offline or its USB serial adapter is not ready (`BRIDGE_OFFLINE`, `BRIDGE_NOT_READY`), or the server is restarting (`SERVER_RESTARTING`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "DK Cloud sidecar timeout while verifying the binding (`TIMEOUT`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -9496,6 +9559,11 @@
                       }
                     ],
                     "description": "Optional handshake metadata reported by Series 1812 boards."
+                  },
+                  "expectedRevision": {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{64}$",
+                    "description": "Optional `revision` from `GET /api/gates/{phone}/login`. Checked under the gate row lock before committing; a mismatch answers `409 SETTINGS_CHANGED`."
                   }
                 },
                 "additionalProperties": false
@@ -9534,7 +9602,7 @@
         "tags": ["Gate Admin"],
         "summary": "Start a client-bridged Local RS-232 (Web Serial) sync or relay lease",
         "operationId": "postGatesByPhoneLocalSyncBegin",
-        "description": "Acquires a short-lived lease inside the server's active job table (blocking overlapping transfers on this gate without blocking other gates on a shared DKS account). Requires a gate admin session with recent step-up confirmation. Returns leaseId, expiresAt, heartbeatMs, serialBaud, systemFamily, imageSizeBytes, plus masterCode (omitted for relays), sendImageB64 and expectedStamps (for send), and firmwareRange (when the family defines one). Works on a gate of any connection type; `what: \"transactions\"` is supported on both Series 30 (100,006-byte `TMP.BIN`) and Series 1812 (6,528-byte `RCV_OUT.BIN`). Passing `forceOverwrite` with any `what` other than `send` answers `400`. Refused with `409 Conflict` when `what: \"relays\"` is requested while `capabilities.localRelays` is `false` (including Series 1812, Series 4E, or board profiles that remove live/local relays), when `what: \"send\"` is requested on a DK Cloud gate (`SEND_UNSUPPORTED_DK_CLOUD`), while `capabilities.writesEnabled` is `false`, or while send blockers exist, or when another operation holds the gate's lock or lease.",
+        "description": "Acquires a short-lived lease inside the server's active job table (blocking overlapping transfers on this gate without blocking other gates on a shared DKS account). Requires a gate admin session with recent step-up confirmation. Returns leaseId, expiresAt, heartbeatMs, serialBaud, systemFamily, imageSizeBytes, plus masterCode (omitted for relays), sendImageB64 and expectedStamps (for send), and firmwareRange (when the family defines one). Works on a gate of any connection type; `what: \"transactions\"` is supported on both Series 30 (100,006-byte `TMP.BIN`) and Series 1812 (6,528-byte `RCV_OUT.BIN`). For `what: \"send\"`, `expectedDiffHash` from `GET /api/gates/{phone}/send` is required and checked under the gate claim (`409 SEND_PREVIEW_CHANGED` without opening a lease on mismatch). Passing `forceOverwrite` or `expectedDiffHash` with any `what` other than `send` answers `400`. Refused with `409 Conflict` when `what: \"relays\"` is requested while `capabilities.localRelays` is `false` (including Series 1812, Series 4E, or board profiles that remove live/local relays), when `what: \"send\"` is requested on a DK Cloud gate (`SEND_UNSUPPORTED_DK_CLOUD`), while `capabilities.writesEnabled` is `false`, or while send blockers exist, or when another operation holds the gate's lock or lease.",
         "x-auth": "session",
         "x-role": "admin",
         "security": [
@@ -9565,6 +9633,11 @@
                   "forceOverwrite": {
                     "type": "boolean",
                     "description": "Allowed only with `what: \"send\"` (`400` otherwise). Skips the download-stamp check (`expectedStamps` becomes `null`)."
+                  },
+                  "expectedDiffHash": {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{64}$",
+                    "description": "Required with `what: \"send\"` (`400` if omitted or passed for any other `what`). Canonical `diffHash` from `GET /api/gates/{phone}/send`; compared under the gate claim (`409 SEND_PREVIEW_CHANGED` on mismatch without opening a lease)."
                   }
                 },
                 "additionalProperties": false
@@ -9681,7 +9754,7 @@
             "$ref": "#/components/responses/Forbidden"
           },
           "409": {
-            "description": "Conflict: `SEND_UNSUPPORTED_DK_CLOUD` when `what` is `send` on a DK Cloud gate or while DK Cloud blocks sending, `SEND_BLOCKED_PROFILE`, `localRelays` disabled, `writesEnabled` disabled, duplicates/conflicts, stale connection, or another operation holding the gate's lock or lease.",
+            "description": "Conflict: `SEND_PREVIEW_CHANGED` when `expectedDiffHash` does not match the current pending diff, `SEND_UNSUPPORTED_DK_CLOUD` when `what` is `send` on a DK Cloud gate or while DK Cloud blocks sending, `SEND_BLOCKED_PROFILE`, `localRelays` disabled, `writesEnabled` disabled, duplicates/conflicts, stale connection, or another operation holding the gate's lock or lease.",
             "content": {
               "application/json": {
                 "schema": {
@@ -12578,6 +12651,11 @@
                   "assign": {
                     "type": "boolean",
                     "description": "When `true`, also switches the gate's `connType` to `\"serial_bridge\"` and sets this bridge as the gate's active `bridgeDevice`."
+                  },
+                  "expectedRevision": {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{64}$",
+                    "description": "Optional login `revision` from `GET /api/gates/{phone}/login`, allowed only when `assign: true` (`400` otherwise). Checked before claiming and again under the locked gate row; a mismatch answers `409 SETTINGS_CHANGED` with nothing registered or assigned."
                   }
                 },
                 "additionalProperties": false
@@ -12587,7 +12665,7 @@
         },
         "responses": {
           "201": {
-            "description": "Bridge device registered to this gate.",
+            "description": "Bridge device registered to this gate. Includes the full updated login info (`login`) and new login `revision` when `assign: true`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -12596,6 +12674,15 @@
                   "properties": {
                     "bridge": {
                       "$ref": "#/components/schemas/BridgeDeviceInfo"
+                    },
+                    "revision": {
+                      "type": "string",
+                      "pattern": "^[0-9a-f]{64}$",
+                      "description": "Present when `assign: true`: the gate's new opaque login revision after assignment (same value as `login.revision`)."
+                    },
+                    "login": {
+                      "$ref": "#/components/schemas/GateLoginInfo",
+                      "description": "Present when `assign: true`: the gate's full updated login info after assignment, matching `GET /api/gates/{phone}/login`."
                     }
                   }
                 }
@@ -12615,7 +12702,14 @@
             "$ref": "#/components/responses/NotFound"
           },
           "409": {
-            "$ref": "#/components/responses/Conflict"
+            "description": "Conflict: stale `expectedRevision` (`SETTINGS_CHANGED`, bridge neither registered nor assigned), gate busy, or bridge already registered to another gate.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           },
           "429": {
             "$ref": "#/components/responses/TooManyRequests"
@@ -18955,7 +19049,7 @@
           },
           "code": {
             "type": "string",
-            "description": "Machine-readable UPPER_SNAKE_CASE error code (e.g., USER_SHARED_ACROSS_GATES, SERVER_ADMIN_REQUIRED, STRONG_AUTH_REQUIRED, REAUTH_REQUIRED, LAST_GATE_ADMIN, LAST_SERVER_ADMIN, ACCOUNT_ACCESS_CHANGED, COREDUMP_TIMEOUT, MCP_GUARDRAIL_VIOLATION, SERVER_RESTARTING)."
+            "description": "Machine-readable UPPER_SNAKE_CASE error code (e.g., USER_SHARED_ACROSS_GATES, SERVER_ADMIN_REQUIRED, STRONG_AUTH_REQUIRED, REAUTH_REQUIRED, LAST_GATE_ADMIN, LAST_SERVER_ADMIN, ACCOUNT_ACCESS_CHANGED, COREDUMP_TIMEOUT, MCP_GUARDRAIL_VIOLATION, SEND_PREVIEW_CHANGED, SERVER_RESTARTING)."
           },
           "reason": {
             "type": "string"
@@ -20019,6 +20113,10 @@
       "Job": {
         "type": "object",
         "properties": {
+          "id": {
+            "type": "string",
+            "description": "Unique job identifier (omitted when `state` is `idle`). Matches `jobId` returned by `202` from `PUT /api/gates/{phone}/login`."
+          },
           "state": {
             "enum": ["idle", "running", "done", "failed"]
           },
@@ -20254,7 +20352,7 @@
           "diffHash": {
             "type": "string",
             "pattern": "^[0-9a-f]{64}$",
-            "description": "Server-computed canonical SHA-256 hash of the pending send diff."
+            "description": "Keyed HMAC-SHA-256 (64 lowercase hex chars, derived from the server store key) covering the complete prepared working and base file digests, layout/area-code modes, connection identity (`systemFamily`, `connType`, target, `dksUser`, `masterCode`), board profile, normalized SOAP session config (`siteName`, `memorySize`, `areaCodes`, `antiPassBack`, `interface1816`, `dialDelay`, `modelNumber`, `memPlus`), and (for DK Cloud gates) the bound entry system ID, pending repair operation, saved Tracker intent, last verified Tracker intent, and latest writer status. Independent of masked or capped display rows, stable across restarts with unchanged state, and resistant to offline guessing of DK Cloud entry system IDs."
           },
           "portalReconcilePending": {
             "type": "boolean",
@@ -20754,6 +20852,11 @@
                 "type": "null"
               }
             ]
+          },
+          "revision": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "description": "Opaque keyed HMAC-SHA-256 revision over the decoded settings `{ key, value }` pairs (including unmasked secrets and Tracker strike times). Unrelated resident, card, code, schedule, holiday, or board-info edits do not change it."
           }
         }
       },
@@ -20948,6 +21051,11 @@
           "requireStrongAdmin": {
             "type": "boolean",
             "description": "Require strong authentication (passkey, biometric, or strong SSO) for admin actions on this gate."
+          },
+          "revision": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "description": "Opaque keyed HMAC-SHA-256 revision over the stored preferences row."
           }
         }
       },
@@ -22897,7 +23005,8 @@
           "relayHolds",
           "firmwareRange",
           "dkCloudEnabled",
-          "dkCloudEntrySystemId"
+          "dkCloudEntrySystemId",
+          "revision"
         ],
         "properties": {
           "dksUser": {
@@ -22924,6 +23033,11 @@
             "type": ["string", "null"],
             "pattern": "^[0-9]{1,12}$",
             "description": "Bound DK Cloud Entry System ID (admin-only; null when disabled)."
+          },
+          "revision": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "description": "Opaque keyed HMAC-SHA-256 revision over every writable login, secret, board profile, and DK Cloud binding column. Does not change on pulls, jobs, or profile checks; never exposes secrets."
           },
           "dksPhone": {
             "type": "string",
@@ -25549,7 +25663,7 @@
           },
           "tracker": {
             "type": "object",
-            "description": "Turning a relay switch on makes the server remember the command relay's strike time from the working copy and set it to 0; turning it off puts the remembered time back if the strike time still reads 00; a time set meanwhile is kept.",
+            "description": "Partial updates merge onto the saved switches. When `enabled` is omitted and `tracker1` or `tracker2` is provided, `enabled` is derived from the merged switches (true when either is true); an explicit `enabled` keeps its value (false turns both relay switches off). Turning a relay switch on makes the server remember the command relay's strike time from the working copy and set it to 0; turning it off puts the remembered time back if the strike time still reads 00; a time set meanwhile is kept.",
             "properties": {
               "enabled": {
                 "type": "boolean"
@@ -25572,6 +25686,11 @@
           "requireStrongAdmin": {
             "type": "boolean",
             "description": "Require strong authentication (passkey, biometric, or strong SSO) for admin actions on this gate (gate-admin only)."
+          },
+          "expectedRevision": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "description": "Optional `revision` from `GET /api/gates/{phone}/prefs`. Checked under the locked prefs row; a mismatch answers `409 SETTINGS_CHANGED`."
           }
         },
         "additionalProperties": false

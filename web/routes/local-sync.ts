@@ -8,7 +8,11 @@
  */
 import { z } from 'zod';
 import * as dk from '../../index.ts';
-import { BOARD_CHANGED_OUT_OF_BAND, LOCAL_RELAY_UNCONFIRMED } from '../jobs/helpers.ts';
+import {
+  BOARD_CHANGED_OUT_OF_BAND,
+  LOCAL_RELAY_UNCONFIRMED,
+  SEND_DIFF_HASH_RE,
+} from '../jobs/helpers.ts';
 import type { Modules } from '../modules.ts';
 import { G, parseInput, type Route, route, webOnly } from '../routing.ts';
 
@@ -34,7 +38,7 @@ export function localSyncRoutes(modules: Modules): Route[] {
   return [
     webOnly(
       route('POST', `${G}/local-sync/begin`, 'gate-admin', async ({ session, gate, body }) => {
-        const { what, forceOverwrite } = parseInput(
+        const { what, forceOverwrite, expectedDiffHash } = parseInput(
           z.object({
             what: z.enum(['residents', 'transactions', 'send', 'relays'], {
               message: 'what must be residents, transactions, send, or relays',
@@ -42,11 +46,17 @@ export function localSyncRoutes(modules: Modules): Route[] {
             forceOverwrite: z
               .boolean({ message: 'forceOverwrite must be true or false' })
               .optional(),
+            expectedDiffHash: z
+              .string()
+              .regex(SEND_DIFF_HASH_RE, 'expectedDiffHash must be a 64-char hex SHA-256 hash')
+              .optional(),
           }),
           body,
         );
         if (forceOverwrite !== undefined && what !== 'send')
           return [400, { error: 'forceOverwrite is allowed only with what: send' }];
+        if (expectedDiffHash !== undefined && what !== 'send')
+          return [400, { error: 'expectedDiffHash is allowed only with what: send' }];
         const rateKey =
           what === 'relays' ? `local-relay:${session.user}` : `local-sync:${session.user}`;
         const rateMax = what === 'relays' ? 60 : 20;
@@ -61,7 +71,10 @@ export function localSyncRoutes(modules: Modules): Route[] {
             },
           ];
         }
-        return [200, await beginLocalSync(gate, session, what, { forceOverwrite })];
+        return [
+          200,
+          await beginLocalSync(gate, session, what, { forceOverwrite, expectedDiffHash }),
+        ];
       }),
     ),
 

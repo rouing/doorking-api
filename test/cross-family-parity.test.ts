@@ -9,7 +9,6 @@ import { must } from './helpers/assert.ts';
 import { seedMcpOAuthSession } from './helpers/mcp-oauth.ts';
 import fs from 'node:fs';
 import http from 'node:http';
-import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -66,16 +65,6 @@ function testConnection() {
       fs.rmSync(tmp, { recursive: true, force: true });
     }
   }
-}
-
-function freePort(): Promise<number> {
-  return new Promise((resolve) => {
-    const srv = net.createServer();
-    srv.listen(0, '127.0.0.1', () => {
-      const { port } = srv.address() as net.AddressInfo;
-      srv.close(() => resolve(port));
-    });
-  });
 }
 
 function makeTriadFiles(mode: 10 | 255 = 255): dk.BoardFiles {
@@ -193,23 +182,23 @@ async function withApp(
   const testDb = testConnection();
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dk-parity-app-'));
   const schema = `t_${crypto.randomBytes(6).toString('hex')}`;
-  const port = await freePort();
   const file = path.join(dir, 'config.json');
   fs.writeFileSync(
     file,
     JSON.stringify({
-      server: { port, publicHost: 'hub.example.com' },
+      server: { publicHost: 'hub.example.com' },
       paths: { media: path.join(dir, 'media'), logs: path.join(dir, 'logs') },
     }),
     { mode: 0o600 },
   );
   const app = new Application({
-    config: dk.loadConfig({ file, env: {}, args: [] }),
+    config: dk.loadConfig({ file, env: {}, args: ['--port', '0'] }),
     cameras: dk.createCameraRunner({}),
     mailer: null,
     storeOptions: { connection: testDb, keyFile: path.join(dir, 'key'), schema },
   });
   await app.start();
+  const port = app.port();
   const store = app.db();
   await dk.createUser(store, {
     username: 'admin',

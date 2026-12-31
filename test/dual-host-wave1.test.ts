@@ -4,7 +4,6 @@ import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
-import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import pg from 'pg';
@@ -51,18 +50,6 @@ async function withStore(fn: (store: dk.Store, dir: string) => Promise<void>) {
     await dk.closeStore(store);
     fs.rmSync(dir, { recursive: true, force: true });
   }
-}
-
-function freePort(): Promise<number> {
-  return new Promise((resolve, reject) => {
-    const srv = net.createServer();
-    srv.on('error', reject);
-    srv.listen(0, '127.0.0.1', () => {
-      const addr = srv.address();
-      const port = typeof addr === 'object' && addr ? addr.port : 0;
-      srv.close(() => resolve(port));
-    });
-  });
 }
 
 function httpJson(
@@ -478,7 +465,6 @@ async function waitFor<T>(fn: () => T | undefined, timeoutMs = 2000): Promise<T>
 test('server E2E: /api/session apps info, invite acceptance sends welcome email, and resident invites work', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dk-wave1-srv-'));
   const schema = `t_${crypto.randomBytes(6).toString('hex')}`;
-  const port = await freePort();
   const apkFile = path.join(dir, 'doorking.apk');
   fs.writeFileSync(apkFile, 'fake-apk');
   const file = path.join(dir, 'config.json');
@@ -486,7 +472,6 @@ test('server E2E: /api/session apps info, invite acceptance sends welcome email,
     file,
     JSON.stringify({
       server: {
-        port,
         publicHost: 'gate1.example.com',
       },
       android: { apkPath: apkFile },
@@ -507,7 +492,7 @@ test('server E2E: /api/session apps info, invite acceptance sends welcome email,
       sent.push(m);
     },
   };
-  const config = dk.loadConfig({ file, env: {}, args: [] });
+  const config = dk.loadConfig({ file, env: {}, args: ['--port', '0'] });
   const app = new Application({
     config,
     cameras: dk.createCameraRunner({}),
@@ -521,6 +506,7 @@ test('server E2E: /api/session apps info, invite acceptance sends welcome email,
   } finally {
     console.log = origLog;
   }
+  const port = app.port();
   const store = app.db();
 
   try {

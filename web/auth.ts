@@ -36,6 +36,10 @@ interface OpenSseOptions {
   onEvent: (ev: GateSseEvent, writeEvent: (eventName: string, payload: unknown) => void) => void;
   verifyAccess?: () => Promise<boolean>;
   requireStaff?: boolean;
+  /** Optional pre-created unsubscribe handle when the caller subscribed before reading snapshot state. */
+  unsubscribe?: () => void;
+  /** Called with the stream cleanup function before `onStart` runs so pre-subscribed callers can close on revocation. */
+  onCloseReady?: (cleanup: () => void) => void;
 }
 
 /**
@@ -783,10 +787,16 @@ export function createAuth(deps: ContextModule, listeningPort = () => deps.PORT)
       if (raw.writableEnded || raw.destroyed) return;
       raw.write(`event: ${eventName}\ndata: ${JSON.stringify(payload)}\n\n`);
     };
-    opts.onStart(writeEvent);
     let closed = false;
-    let unsubscribe = () => {};
+    let unsubscribe = opts.unsubscribe ?? (() => {});
     let ticks = 0;
+    const cleanup = () => {
+      if (closed) return;
+      closed = true;
+      clearInterval(keepalive);
+      unsubscribe();
+      if (!raw.writableEnded) raw.end();
+    };
     const keepalive = setInterval(() => {
       if (raw.writableEnded || raw.destroyed) {
         cleanup();
@@ -805,24 +815,21 @@ export function createAuth(deps: ContextModule, listeningPort = () => deps.PORT)
       }
     }, 25_000);
     keepalive.unref();
-    const cleanup = () => {
-      if (closed) return;
-      closed = true;
-      clearInterval(keepalive);
-      unsubscribe();
-      if (!raw.writableEnded) raw.end();
-    };
-    unsubscribe = gateEvents.subscribe(
-      opts.gate.phoneNumber,
-      (ev) => opts.onEvent(ev, writeEvent),
-      {
-        account: opts.account,
-        user: opts.session.apiKey ? `api-id:${opts.session.apiKey.id}` : opts.session.user,
-        close: cleanup,
-      },
-    );
+    opts.onCloseReady?.(cleanup);
+    if (!opts.unsubscribe) {
+      unsubscribe = gateEvents.subscribe(
+        opts.gate.phoneNumber,
+        (ev) => opts.onEvent(ev, writeEvent),
+        {
+          account: opts.account,
+          user: opts.session.apiKey ? `api-id:${opts.session.apiKey.id}` : opts.session.user,
+          close: cleanup,
+        },
+      );
+    }
     opts.req.raw.on('close', cleanup);
     raw.on('close', cleanup);
+    opts.onStart(writeEvent);
     return undefined;
   }
 

@@ -1457,7 +1457,7 @@ test(
       body: JSON.stringify({ confirm: true, expectedDiffHash: hash1 }),
     });
     assert.equal(staleHash.status, 409, staleHash.text);
-    assert.equal(staleHash.json.code, 'MCP_GUARDRAIL_VIOLATION', staleHash.text);
+    assert.equal(staleHash.json.code, 'SEND_PREVIEW_CHANGED', staleHash.text);
     dks.setResidentFiles(null);
 
     // POST /relays/:relay/pulse: short reason rejected; valid reason recorded in history.

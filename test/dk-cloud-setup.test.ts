@@ -13,7 +13,6 @@ import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
-import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { after, before, beforeEach, describe, test } from 'node:test';
@@ -29,7 +28,19 @@ import {
 import type { DiscoverEntrySystem, PortalCard, PortalContent } from '../src/cloud-wire.ts';
 import { namesLayout } from '../src/board-files.ts';
 import type { BoardBuffers } from '../src/residents-edit.ts';
+import type { FastifyReply, FastifyRequest } from 'fastify';
 import { Application } from '../web/app.ts';
+import type { Session } from '../web/context.ts';
+import { createModules } from '../web/modules.ts';
+import { connectionsRoutes } from '../web/routes/connections.ts';
+import { gatesRoutes } from '../web/routes/gates.ts';
+import { createJobs } from '../web/jobs.ts';
+import { createConsoleAuth } from '../web/bridges/console-auth.ts';
+import { createBridgeState } from '../web/bridges/state.ts';
+import { bridgesRoutes } from '../web/routes/bridges.ts';
+import { DkCloudOperationError, type GateTransport } from '../src/transports/index.ts';
+import { prepareSend } from '../src/gate-cache.ts';
+import { computeSendDiffHash, normalizeSessionConfig } from '../web/jobs/helpers.ts';
 import {
   applyBoardSettings,
   buffersToFiles,
@@ -77,19 +88,6 @@ function testConnection() {
 
 const TEST_DB = testConnection();
 
-async function freePort(): Promise<number> {
-  return new Promise((resolve, reject) => {
-    const srv = net.createServer();
-    srv.listen(0, '127.0.0.1', () => {
-      const addr = srv.address();
-      srv.close(() =>
-        addr && typeof addr === 'object' ? resolve(addr.port) : reject(new Error('no port')),
-      );
-    });
-    srv.on('error', reject);
-  });
-}
-
 function makePortalContentFixture(overrides?: Partial<PortalContent>): PortalContent {
   return makeLivePortal({
     areaCodesLabel: '10 Area Codes',
@@ -117,6 +115,8 @@ interface FakeSidecarState {
   systems: DiscoverEntrySystem[];
   discoverCalls: number;
   onDiscover: (() => Promise<void>) | null;
+  /** Answers discovery with this refusal instead of the systems. */
+  discoverRefusal: { status: number; code: string } | null;
   url: string;
   close: () => Promise<void>;
 }
@@ -153,6 +153,7 @@ async function startFakeSidecar(initialSystems: DiscoverEntrySystem[]): Promise<
     systems: initialSystems,
     discoverCalls: 0,
     onDiscover: null,
+    discoverRefusal: null,
     url: '',
     close: async () => {},
   };
@@ -181,6 +182,12 @@ async function startFakeSidecar(initialSystems: DiscoverEntrySystem[]): Promise<
       if (req.method === 'POST' && req.url === '/internal/v1/discover') {
         state.discoverCalls += 1;
         const respond = () => {
+          if (state.discoverRefusal) {
+            const { status, code } = state.discoverRefusal;
+            res.writeHead(status, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ code, message: 'refused' }));
+            return;
+          }
           res.writeHead(200, { 'Content-Type': 'application/json' });
           res.end(JSON.stringify({ systems: state.systems }));
         };
@@ -240,6 +247,8 @@ type Caller = (
 interface ServerHandle {
   store: dk.Store;
   sidecar: FakeSidecarState | null;
+  port: number;
+  adminCookie: string;
   call: Caller;
   callWith: (headers: Record<string, string>) => Caller;
   createUserAndCall: (
@@ -252,14 +261,13 @@ interface ServerHandle {
 async function startCloudServer(opts: { cloudWebEnabled: boolean }): Promise<ServerHandle> {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dk-cloud-setup-'));
   const schema = `t_${crypto.randomBytes(6).toString('hex')}`;
-  const port = await freePort();
   const soap = await startFakeSoap();
   const sidecar = opts.cloudWebEnabled ? await startFakeSidecar([...DEFAULT_SYSTEMS]) : null;
   const file = path.join(dir, 'config.json');
   fs.writeFileSync(
     file,
     JSON.stringify({
-      server: { port, publicHost: 'hub.example.com' },
+      server: { publicHost: 'hub.example.com' },
       paths: { media: path.join(dir, 'media'), logs: path.join(dir, 'logs') },
       dks: { url: soap.url },
       ...(sidecar && {
@@ -272,7 +280,7 @@ async function startCloudServer(opts: { cloudWebEnabled: boolean }): Promise<Ser
     { mode: 0o600 },
   );
   const app = new Application({
-    config: dk.loadConfig({ file, env: {}, args: [] }),
+    config: dk.loadConfig({ file, env: {}, args: ['--port', '0'] }),
     cameras: dk.createCameraRunner({}),
     mailer: null,
     storeOptions: { connection: TEST_DB, keyFile: path.join(dir, 'key'), schema },
@@ -285,6 +293,7 @@ async function startCloudServer(opts: { cloudWebEnabled: boolean }): Promise<Ser
     fs.rmSync(dir, { recursive: true, force: true });
     throw err;
   }
+  const port = app.port();
   const store = app.db();
   await dk.createUser(store, {
     username: 'admin',
@@ -352,7 +361,16 @@ async function startCloudServer(opts: { cloudWebEnabled: boolean }): Promise<Ser
     }
     fs.rmSync(dir, { recursive: true, force: true });
   };
-  return { store, sidecar, call, callWith, createUserAndCall, close };
+  return {
+    store,
+    sidecar,
+    port,
+    adminCookie: `sid=${adminToken}`,
+    call,
+    callWith,
+    createUserAndCall,
+    close,
+  };
 }
 
 async function seedEditableGate(
@@ -473,6 +491,7 @@ describe('DK Cloud setup routes (sidecar enabled)', { timeout: 60000 }, () => {
     sidecar.systems = [...DEFAULT_SYSTEMS];
     sidecar.discoverCalls = 0;
     sidecar.onDiscover = null;
+    sidecar.discoverRefusal = null;
     await dk.run(srv.store, 'DELETE FROM managed_gates', []);
     await seedEditableGate(srv.store, GATE_PHONE);
     await dk.grantAccess(srv.store, GATE_PHONE, 'viewer', 'readonly', 'admin');
@@ -558,6 +577,35 @@ describe('DK Cloud setup routes (sidecar enabled)', { timeout: 60000 }, () => {
     assert.ok(!ok.raw.includes(SIBLING_PHONE));
     const systems = ok.body.systems as Array<Record<string, unknown>>;
     assert.deepEqual(systems.map((s) => s.id).sort(), [ENTRY_ID_A, ENTRY_ID_B]);
+  });
+
+  test('a refused DK Cloud login never answers 401, which clients read as their own session ending', async () => {
+    const enable = () =>
+      srv.call('PUT', `/api/gates/${GATE_PHONE}/login`, {
+        dkCloudEnabled: true,
+        dkCloudEntrySystemId: ENTRY_ID_A,
+      });
+    const find = () => srv.call('POST', `/api/gates/${GATE_PHONE}/dk-cloud/discover`, {});
+
+    sidecar.discoverRefusal = { status: 401, code: 'AUTH_FAILED' };
+    for (const res of [await find(), await enable()]) {
+      assert.equal(res.status, 400);
+      assert.equal(res.body.code, 'AUTH_FAILED');
+    }
+
+    // The sidecar refusing this server's own token says nothing about the DKS login.
+    sidecar.discoverRefusal = { status: 401, code: 'UNAUTHORIZED' };
+    for (const res of [await find(), await enable()]) {
+      assert.equal(res.status, 502);
+      assert.equal(res.body.code, 'CLOUD_WEB_UNAVAILABLE');
+    }
+
+    // Client timeout code SIDECAR_TIMEOUT maps to the same 504 TIMEOUT reply as HTTP 504.
+    sidecar.discoverRefusal = { status: 502, code: 'SIDECAR_TIMEOUT' };
+    for (const res of [await find(), await enable()]) {
+      assert.equal(res.status, 504);
+      assert.equal(res.body.code, 'TIMEOUT');
+    }
   });
 
   test('enabling DK Cloud verifies binding via sidecar and hides entry system ID from GateInfo', async () => {
@@ -3145,6 +3193,7 @@ describe('DK Cloud setup routes (sidecar enabled)', { timeout: 60000 }, () => {
     });
     const res = await srv.call('POST', `/api/gates/${GATE_PHONE}/local-sync/begin`, {
       what: 'send',
+      expectedDiffHash: '0'.repeat(64),
     });
     assert.equal(res.status, 409);
     assert.equal(res.body.code, 'SEND_UNSUPPORTED_DK_CLOUD');
@@ -3278,3 +3327,1402 @@ test(
     }
   },
 );
+
+test('binding and connection changes clear finished cloud recovery jobs and emit job SSE without touching running or password-only jobs', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dk-cloud-job-clear-'));
+  const schema = `t_${crypto.randomBytes(6).toString('hex')}`;
+  const soap = await startFakeSoap();
+  const sidecar = await startFakeSidecar([...DEFAULT_SYSTEMS]);
+  const file = path.join(dir, 'config.json');
+  fs.writeFileSync(
+    file,
+    JSON.stringify({
+      server: { publicHost: 'hub.example.com' },
+      paths: { media: path.join(dir, 'media'), logs: path.join(dir, 'logs') },
+      dks: { url: soap.url },
+      cloudWeb: { sidecarUrl: sidecar.url, sidecarToken: SIDECAR_TOKEN },
+      transports: { bridge: { enabled: true } },
+    }),
+    { mode: 0o600 },
+  );
+  const store = await dk.openStore({
+    connection: TEST_DB,
+    keyFile: path.join(dir, 'key'),
+    schema,
+  });
+  try {
+    await dk.createUser(store, {
+      username: 'admin',
+      password: 'correct horse battery staple',
+      email: 'admin@example.org',
+      createdBy: 'setup',
+      mustChangePassword: false,
+    });
+    const config = dk.loadConfig({ file, env: {}, args: [] });
+    const modules = createModules(
+      { config, store, cameras: dk.createCameraRunner({}), mailer: null },
+      () => 0,
+    );
+    const syn = syntheticGate();
+    let sendSeq = 0;
+    const failTransport = (): GateTransport => ({
+      kind: 'soap',
+      planSend: async () => {
+        throw new Error('unused');
+      },
+      push: async () => {
+        const seq = ++sendSeq;
+        throw new DkCloudOperationError('CLOUD_STATE_CONFLICT', `Portal drifted #${seq}.`, {
+          recovery: 'overwrite',
+          conflicts: [{ kind: 'resident', directoryCode: '101', fields: ['phone'] }],
+          operationId: crypto.randomUUID(),
+        });
+      },
+      pull: async () => ({
+        files: { 'names.bin': syn.names, 'phone.bin': syn.phone, 'cards.bin': syn.cards },
+      }),
+      checkRelays: async () => [],
+      controlRelays: async () => ({ before: [], settings: '', reply: 'ok', after: [] }),
+    });
+    const customJobs = createJobs({
+      ...modules.context,
+      ...modules.editing,
+      ...modules.mail,
+      ...modules.push,
+      ...modules.snapshots,
+      ...modules.webhooks,
+      transportFor: failTransport,
+    });
+    let alertHook: (() => Promise<void>) | null = null;
+    const origGateAlert = modules.mail.gateAlert;
+    const modWithJobs = {
+      ...modules,
+      jobs: customJobs,
+      mail: {
+        ...modules.mail,
+        gateAlert: async (...args: Parameters<typeof origGateAlert>) => {
+          if (alertHook) await alertHook();
+          return origGateAlert(...args);
+        },
+      },
+    };
+    const routes = [...gatesRoutes(modWithJobs), ...connectionsRoutes(modWithJobs)];
+    const findRoute = (method: string, pattern: string) => {
+      const r = routes.find((rt) => rt.method === method && rt.pattern === pattern);
+      assert.ok(r, `route ${method} ${pattern} not found`);
+      return r;
+    };
+    const putLogin = findRoute('PUT', '/api/gates/:phone/login');
+    const postLocalSerial = findRoute('POST', '/api/gates/:phone/login/local-serial');
+    const getJob = findRoute('GET', '/api/gates/:phone/job');
+    const nowMs = Date.now();
+    const session: Session = {
+      tokenHash: 'test-token-hash',
+      user: 'admin',
+      gate: GATE_PHONE,
+      mustChangePassword: false,
+      strongAt: nowMs,
+      signedInAt: nowMs,
+      authClass: 'full',
+      oauthGrantId: null,
+      oauthClientType: null,
+      oauthOrigin: null,
+    };
+    const requireGateRec = async (): Promise<dk.GateRecord> => {
+      const rec = await dk.getGate(store, GATE_PHONE);
+      assert.ok(rec, `gate ${GATE_PHONE} missing`);
+      return rec;
+    };
+    const asAdminGate = (rec: dk.GateRecord) => modules.context.asGate(rec, 'admin', 'admin');
+    const emptyReq = { query: {}, headers: {} } as unknown as FastifyRequest;
+    const emptyReply = {} as unknown as FastifyReply;
+    const callRoute = async (
+      rt: typeof putLogin,
+      gateRec: dk.GateRecord,
+      body: Record<string, unknown>,
+    ) =>
+      (await rt.handler({
+        session,
+        gate: asAdminGate(gateRec),
+        body,
+        params: { phone: GATE_PHONE },
+        req: emptyReq,
+        reply: emptyReply,
+      })) as [number, Record<string, unknown>];
+    const failCloudSend = async () => {
+      const gateRec = await requireGateRec();
+      const gate = asAdminGate(gateRec);
+      const claim = await customJobs.acquireAccount(gate, { send: true });
+      const prepared = await prepareSend(store, GATE_PHONE, undefined, { allowUnedited: true });
+      const job = await customJobs.startSend(
+        gate,
+        {
+          ...prepared,
+          connType: gate.connType,
+          preparedAt: new Date(),
+          sendBlockers: [],
+          counts: [0, 0],
+          changes: [],
+          sessionConfig: {
+            siteName: '',
+            memorySize: '1000',
+            areaCodes: '255 Area Codes',
+            antiPassBack: 'N',
+            interface1816: 'N',
+            dialDelay: '0',
+            modelNumber: '1835',
+            memPlus: 'Y',
+          },
+          diffHash: '0'.repeat(64),
+        },
+        claim,
+      );
+      assert.equal(job.state, 'failed');
+      assert.equal(job.recovery, 'overwrite');
+      return { gateRec, job };
+    };
+    const historyCount = async () => (await dk.listHistory(store, GATE_PHONE)).length;
+
+    const events: Array<{ type: string; job?: Record<string, unknown> }> = [];
+    const unsub = modules.context.gateEvents.subscribe(GATE_PHONE, (ev) => {
+      events.push(ev as { type: string; job?: Record<string, unknown> });
+    });
+
+    try {
+      // 1. Rebind (overlay branch) clears failed recovery job under claim and emits idle job SSE
+      // before awaiting notifications; a new job failing during the notification keeps its recovery.
+      await seedEditableGate(store, GATE_PHONE, { dkCloudEntrySystemId: ENTRY_ID_A });
+      let { gateRec } = await failCloudSend();
+      const histBefore = await historyCount();
+      events.length = 0;
+      const atAlert = Promise.withResolvers<void>();
+      const releaseAlert = Promise.withResolvers<void>();
+      alertHook = async () => {
+        atAlert.resolve();
+        await releaseAlert.promise;
+      };
+      const rebindPromise = callRoute(putLogin, gateRec, {
+        dkCloudEnabled: true,
+        dkCloudEntrySystemId: ENTRY_ID_B,
+      });
+      await atAlert.promise;
+      const [, midRebindJob] = await callRoute(getJob, await requireGateRec(), {});
+      assert.equal(midRebindJob.state, 'idle');
+      assert.equal(midRebindJob.recovery, undefined);
+      assert.ok(
+        events.some(
+          (ev) =>
+            ev.type === 'job' &&
+            ev.job?.state === 'idle' &&
+            ev.job?.busyElsewhere === false &&
+            ev.job?.recovery === undefined,
+        ),
+        'rebind must emit idle job event before notifications finish',
+      );
+      assert.ok(
+        events.some((ev) => ev.type === 'gate'),
+        'rebind with equal visible values must still emit gate SSE',
+      );
+      assert.equal(await historyCount(), histBefore + 1);
+
+      // Start and fail a newer send on ENTRY_ID_B while rebind's gateAlert is still in flight.
+      events.length = 0;
+      const { job: newerJob } = await failCloudSend();
+      releaseAlert.resolve();
+      alertHook = null;
+      const [rebindStatus] = await rebindPromise;
+      assert.equal(rebindStatus, 200);
+      const [, afterRebindJob] = await callRoute(getJob, await requireGateRec(), {});
+      assert.equal(afterRebindJob.state, 'failed');
+      assert.equal(afterRebindJob.recovery, 'overwrite');
+      assert.equal(afterRebindJob.error, newerJob.error);
+      assert.equal(
+        events.some((ev) => ev.type === 'job' && ev.job?.state === 'idle'),
+        false,
+        'finishing deferred notifications must not clear the newer job',
+      );
+
+      // 2. Password-only change (dksLogin branch) leaves failed recovery job intact.
+      gateRec = await requireGateRec();
+      events.length = 0;
+      const [pwStatus] = await callRoute(putLogin, gateRec, {
+        dksPassword: 'new-secret-password',
+      });
+      assert.equal(pwStatus, 200);
+      const [, pwJob] = await callRoute(getJob, await requireGateRec(), {});
+      assert.equal(pwJob.state, 'failed');
+      assert.equal(pwJob.recovery, 'overwrite');
+      assert.equal(pwJob.error, newerJob.error);
+      assert.equal(
+        events.some((ev) => ev.type === 'job'),
+        false,
+      );
+
+      // 3. Non-cloud DKS username change clears the finished job and emits gate SSE.
+      await dk.run(store, 'DELETE FROM managed_gates', []);
+      await seedEditableGate(store, GATE_PHONE);
+      await failCloudSend();
+      events.length = 0;
+      const nonCloudRec = await requireGateRec();
+      const [userStatus] = await callRoute(putLogin, nonCloudRec, {
+        dksUser: 'NEWUSER',
+        dksPassword: 'new-secret-password',
+      });
+      assert.equal(userStatus, 200);
+      assert.equal(customJobs.currentJob(GATE_PHONE).state, 'idle');
+      assert.ok(
+        events.some((ev) => ev.type === 'gate'),
+        'non-cloud DKS username change must emit gate SSE',
+      );
+      assert.ok(
+        events.some((ev) => ev.type === 'job' && ev.job?.state === 'idle'),
+        'non-cloud DKS username change clearing a finished job must emit idle job event (carrying status)',
+      );
+      events.length = 0;
+      const [idleUserStatus] = await callRoute(putLogin, await requireGateRec(), {
+        dksUser: 'THIRDUSER',
+        dksPassword: 'new-secret-password',
+      });
+      assert.equal(idleUserStatus, 200);
+      assert.ok(
+        events.some((ev) => ev.type === 'gate'),
+        'idle non-cloud DKS username change must emit gate SSE',
+      );
+      assert.ok(
+        events.some((ev) => ev.type === 'status'),
+        'idle non-cloud DKS username change must emit status SSE',
+      );
+      await dk.run(store, 'DELETE FROM managed_gates', []);
+      await seedEditableGate(store, GATE_PHONE, { dkCloudEntrySystemId: ENTRY_ID_A });
+      await failCloudSend();
+
+      // 4. Disable (overlay branch) clears failed recovery job and emits job SSE.
+      gateRec = await requireGateRec();
+      events.length = 0;
+      const [disableStatus] = await callRoute(putLogin, gateRec, { dkCloudEnabled: false });
+      assert.equal(disableStatus, 200);
+      const [, disableJob] = await callRoute(getJob, await requireGateRec(), {});
+      assert.equal(disableJob.state, 'idle');
+      assert.equal(disableJob.recovery, undefined);
+      assert.ok(
+        events.some(
+          (ev) =>
+            ev.type === 'gate' &&
+            (ev as { gate?: { dkCloudEnabled?: boolean } }).gate?.dkCloudEnabled === false,
+        ),
+        'disable must emit gate SSE with dkCloudEnabled: false',
+      );
+      assert.ok(
+        events.some(
+          (ev) =>
+            ev.type === 'job' &&
+            ev.job?.state === 'idle' &&
+            ev.job?.busyElsewhere === false &&
+            ev.job?.recovery === undefined,
+        ),
+        'disable must emit idle job event',
+      );
+
+      // 5. POST /login/local-serial clears failed recovery job and emits job SSE.
+      await dk.run(store, 'DELETE FROM managed_gates', []);
+      await seedEditableGate(store, GATE_PHONE, { dkCloudEntrySystemId: ENTRY_ID_A });
+      ({ gateRec } = await failCloudSend());
+      events.length = 0;
+      const [localStatus] = await callRoute(postLocalSerial, gateRec, {});
+      assert.equal(localStatus, 200);
+      const [, localJob] = await callRoute(getJob, await requireGateRec(), {});
+      assert.equal(localJob.state, 'idle');
+      assert.equal(localJob.recovery, undefined);
+      assert.ok(
+        events.some(
+          (ev) =>
+            ev.type === 'job' &&
+            ev.job?.state === 'idle' &&
+            ev.job?.busyElsewhere === false &&
+            ev.job?.recovery === undefined,
+        ),
+        'local-serial switch must emit idle job event',
+      );
+
+      // 6. PUT /login local branch clears failed recovery job and emits job SSE.
+      await dk.run(store, 'DELETE FROM managed_gates', []);
+      await seedEditableGate(store, GATE_PHONE, { dkCloudEntrySystemId: ENTRY_ID_A });
+      ({ gateRec } = await failCloudSend());
+      events.length = 0;
+      const [localBranchStatus] = await callRoute(putLogin, gateRec, {
+        connType: 'local_serial',
+        serialBaud: 19200,
+      });
+      assert.equal(localBranchStatus, 200);
+      const [, localBranchJob] = await callRoute(getJob, await requireGateRec(), {});
+      assert.equal(localBranchJob.state, 'idle');
+      assert.equal(localBranchJob.recovery, undefined);
+      assert.ok(
+        events.some(
+          (ev) =>
+            ev.type === 'job' &&
+            ev.job?.state === 'idle' &&
+            ev.job?.busyElsewhere === false &&
+            ev.job?.recovery === undefined,
+        ),
+        'PUT /login local branch must emit idle job event',
+      );
+
+      // 7. clearFinishedJob never touches a running job.
+      await dk.run(store, 'DELETE FROM managed_gates', []);
+      await seedEditableGate(store, GATE_PHONE, { dkCloudEntrySystemId: ENTRY_ID_A });
+      const latestGate = asAdminGate(await requireGateRec());
+      const releasePull = Promise.withResolvers<void>();
+      const runningJobs = createJobs({
+        ...modules.context,
+        ...modules.editing,
+        ...modules.mail,
+        ...modules.push,
+        ...modules.snapshots,
+        ...modules.webhooks,
+        transportFor: () => ({
+          ...failTransport(),
+          pull: async () => {
+            await releasePull.promise;
+            return {
+              files: { 'names.bin': syn.names, 'phone.bin': syn.phone, 'cards.bin': syn.cards },
+            };
+          },
+        }),
+      });
+      const claim = await runningJobs.acquireAccount(latestGate, { kind: 'pull' });
+      const pullPromise = runningJobs.startPull(latestGate, 'transactions', claim);
+      await assert.rejects(
+        runningJobs.runGateConnectionChange(latestGate, async () => ({
+          committed: true,
+          value: null,
+          clearJob: true,
+        })),
+        (err: unknown) => err && typeof err === 'object' && 'status' in err && err.status === 409,
+      );
+      assert.equal(runningJobs.currentJob(GATE_PHONE).state, 'running');
+      releasePull.resolve();
+      await pullPromise;
+
+      // 8. Checked save (PUT /login masterCode change) emits gate SSE after its pull commits.
+      await dk.run(store, 'DELETE FROM managed_gates', []);
+      await seedEditableGate(store, GATE_PHONE);
+      events.length = 0;
+      const checkGate = await requireGateRec();
+      const [checkStatus] = await callRoute(putLogin, checkGate, { masterCode: '5678' });
+      assert.equal(checkStatus, 202);
+      const waitCheck = Date.now() + 3000;
+      while (customJobs.currentJob(GATE_PHONE).state === 'running' && Date.now() < waitCheck) {
+        await new Promise((r) => setTimeout(r, 10));
+      }
+      assert.equal((await requireGateRec()).masterCode, '5678');
+      assert.ok(
+        events.some((ev) => ev.type === 'gate'),
+        'checked save must emit gate SSE after its pull commits',
+      );
+
+      // 9. POST /bridges { assign: true } after CLOUD_STATE_CONFLICT clears recovery and emits gate + idle job SSE.
+      await dk.run(store, 'DELETE FROM managed_gates', []);
+      await seedEditableGate(store, GATE_PHONE, { dkCloudEntrySystemId: ENTRY_ID_A });
+      ({ gateRec } = await failCloudSend());
+      const deviceId = '0123456789abcdef';
+      const claimCode = 'ABCD-EFGH';
+      const bridgeState = createBridgeState({
+        ...modules.context,
+        ...modules.mail,
+        runGateConnectionChange: customJobs.runGateConnectionChange,
+        isPublicHost: modules.auth.isPublicHost,
+        isDeleting: customJobs.isDeleting,
+        withBridgeLock: customJobs.withBridgeLock,
+      });
+      const noopTimer = setTimeout(() => {}, 0);
+      clearTimeout(noopTimer);
+      const bridgeSpki = crypto
+        .generateKeyPairSync('ec', { namedCurve: 'prime256v1' })
+        .publicKey.export({ type: 'spki', format: 'der' })
+        .toString('base64');
+      bridgeState.pendingDevices.set(deviceId, {
+        deviceId,
+        spkiBase64: bridgeSpki,
+        addrKey: '127.0.0.1',
+        ws: { close() {}, readyState: 1 } as never,
+        authAt: Date.now(),
+        expiresAt: Date.now() + 60_000,
+        boardVariant: null,
+        chipRev: null,
+        keySource: null,
+        firmware: '1.0.0',
+        features: [],
+        linked: false,
+        claimCodeHash: dk.claimCodeHashOf(deviceId, claimCode),
+        lastButtonAt: null,
+        hasActiveConsoleAuth: false,
+        pingTimer: noopTimer,
+        inactivityTimer: noopTimer,
+      });
+      const fakeBridges = {
+        ...modules.bridges,
+        getPending: bridgeState.getPending,
+        promotePendingToRegistered: bridgeState.promotePendingToRegistered,
+        consumeClaimAttempt: bridgeState.consumeClaimAttempt,
+        resetClaimFailures: bridgeState.resetClaimFailures,
+      };
+      const bRoutes = bridgesRoutes({
+        ...modWithJobs,
+        bridges: fakeBridges,
+      });
+      const postBridges = bRoutes.find(
+        (rt) => rt.method === 'POST' && rt.pattern === '/api/gates/:phone/bridges',
+      );
+      assert.ok(postBridges);
+      events.length = 0;
+      const [assignStatus, assignBody] = await callRoute(postBridges, gateRec, {
+        deviceId,
+        claimCode,
+        name: 'Front Bridge',
+        assign: true,
+      });
+      assert.equal(assignStatus, 201);
+      assert.match(String(assignBody.revision), /^[0-9a-f]{64}$/);
+      const assignedLogin = assignBody.login as Record<string, unknown>;
+      assert.equal(assignedLogin.connType, 'serial_bridge');
+      assert.equal(assignedLogin.revision, assignBody.revision);
+      const [, bridgeJob] = await callRoute(getJob, await requireGateRec(), {});
+      assert.equal(bridgeJob.state, 'idle');
+      assert.equal(bridgeJob.recovery, undefined);
+      assert.ok(
+        events.some(
+          (ev) =>
+            ev.type === 'gate' &&
+            (ev as { gate?: { connType?: string; dkCloudEnabled?: boolean } }).gate?.connType ===
+              'serial_bridge' &&
+            (ev as { gate?: { dkCloudEnabled?: boolean } }).gate?.dkCloudEnabled === false,
+        ),
+        'POST /bridges { assign: true } must emit gate SSE',
+      );
+      assert.ok(
+        events.some((ev) => ev.type === 'job' && ev.job?.state === 'idle'),
+        'POST /bridges { assign: true } must emit idle job SSE',
+      );
+
+      // 9b. POST /bridges { assign: true } enforces optional login expectedRevision.
+      const deviceId2 = 'fedcba9876543210';
+      const deviceId3 = '1122334455667788';
+      const addPendingBridge = (id: string) => {
+        bridgeState.pendingDevices.set(id, {
+          deviceId: id,
+          spkiBase64: bridgeSpki,
+          addrKey: '127.0.0.1',
+          ws: { close() {}, readyState: 1 } as never,
+          authAt: Date.now(),
+          expiresAt: Date.now() + 60_000,
+          boardVariant: null,
+          chipRev: null,
+          keySource: null,
+          firmware: '1.0.0',
+          features: [],
+          linked: false,
+          claimCodeHash: dk.claimCodeHashOf(id, claimCode),
+          lastButtonAt: null,
+          hasActiveConsoleAuth: false,
+          pingTimer: noopTimer,
+          inactivityTimer: noopTimer,
+        });
+      };
+      const getLoginRoute = routes.find(
+        (rt) => rt.method === 'GET' && rt.pattern === '/api/gates/:phone/login',
+      );
+      assert.ok(getLoginRoute);
+      const curGate = await requireGateRec();
+      const [, curLogin] = await callRoute(getLoginRoute, curGate, {});
+      const curRev = String(curLogin.revision);
+
+      // expectedRevision without assign: true -> 400.
+      addPendingBridge(deviceId2);
+      const [noAssignStatus] = await callRoute(postBridges, curGate, {
+        deviceId: deviceId2,
+        claimCode,
+        name: 'Spare',
+        expectedRevision: curRev,
+      });
+      assert.equal(noAssignStatus, 400);
+
+      // Stale expectedRevision with assign: true -> 409 SETTINGS_CHANGED, nothing registered or assigned.
+      const staleRev = curRev === '0'.repeat(64) ? '1'.repeat(64) : '0'.repeat(64);
+      await assert.rejects(
+        () =>
+          callRoute(postBridges, curGate, {
+            deviceId: deviceId2,
+            claimCode,
+            name: 'Stale Bridge',
+            assign: true,
+            expectedRevision: staleRev,
+          }),
+        (err: { status?: number; code?: string }) =>
+          err.status === 409 && err.code === 'SETTINGS_CHANGED',
+      );
+      assert.equal(await dk.getBridgeDevice(store, deviceId2), null);
+      assert.equal((await requireGateRec()).bridgeDevice, deviceId);
+
+      // Current expectedRevision succeeds and returns the full updated login matching GET /login.
+      const [okRevStatus, okRevBody] = await callRoute(postBridges, curGate, {
+        deviceId: deviceId2,
+        claimCode,
+        name: 'New Bridge',
+        assign: true,
+        expectedRevision: curRev,
+      });
+      assert.equal(okRevStatus, 201);
+      const newRev = String(okRevBody.revision);
+      assert.match(newRev, /^[0-9a-f]{64}$/);
+      assert.notEqual(newRev, curRev);
+      const [, afterLogin] = await callRoute(getLoginRoute, await requireGateRec(), {});
+      assert.equal(afterLogin.revision, newRev);
+      assert.deepEqual(okRevBody.login, afterLogin);
+      assert.equal((await requireGateRec()).bridgeDevice, deviceId2);
+
+      // Concurrent assigns with the same expectedRevision: exactly one succeeds.
+      addPendingBridge(deviceId3);
+      const deviceId4 = '8877665544332211';
+      addPendingBridge(deviceId4);
+      const raceGate = await requireGateRec();
+      const race = await Promise.allSettled([
+        callRoute(postBridges, raceGate, {
+          deviceId: deviceId3,
+          claimCode,
+          name: 'Race A',
+          assign: true,
+          expectedRevision: newRev,
+        }),
+        callRoute(postBridges, raceGate, {
+          deviceId: deviceId4,
+          claimCode,
+          name: 'Race B',
+          assign: true,
+          expectedRevision: newRev,
+        }),
+      ]);
+      const fulfilled = race.filter((r) => r.status === 'fulfilled');
+      const rejected = race.filter((r) => r.status === 'rejected');
+      assert.equal(fulfilled.length, 1);
+      assert.equal(rejected.length, 1);
+      const rejReason = rejected[0]?.reason as { status?: number } | undefined;
+      assert.equal(rejReason?.status, 409);
+      const winnerId = (await requireGateRec()).bridgeDevice;
+      assert.ok(winnerId === deviceId3 || winnerId === deviceId4);
+      const loserId = winnerId === deviceId3 ? deviceId4 : deviceId3;
+      assert.equal(await dk.getBridgeDevice(store, loserId), null);
+
+      // 10. Console assignment after CLOUD_STATE_CONFLICT clears recovery and emits gate + idle job SSE;
+      //     during a running job it returns error: 'busy' and changes nothing.
+      await dk.run(store, 'DELETE FROM bridge_devices', []);
+      await dk.run(store, 'DELETE FROM managed_gates', []);
+      await seedEditableGate(store, GATE_PHONE, { dkCloudEntrySystemId: ENTRY_ID_A });
+      await dk.registerBridgeDevice(store, {
+        id: deviceId,
+        spkiBase64: bridgeSpki,
+        name: 'Console Bridge',
+        owner: 'admin',
+        gatePhone: GATE_PHONE,
+        boardVariant: null,
+        firmware: '1.0.0',
+      });
+      const consoleDeps = {
+        ...modules.context,
+        ...modules.mail,
+        runGateConnectionChange: customJobs.runGateConnectionChange,
+        isPublicHost: modules.auth.isPublicHost,
+        isDeleting: customJobs.isDeleting,
+        withBridgeLock: customJobs.withBridgeLock,
+      };
+      const consoleState = createBridgeState(consoleDeps);
+      const sentConsole: Array<Record<string, unknown>> = [];
+      consoleState.consoleSessions.set(deviceId, {
+        user: 'admin',
+        expiresAt: Date.now() + 60_000,
+        strongAuth: true,
+      });
+      consoleState.pendingDevices.set(deviceId, {
+        deviceId,
+        spkiBase64: bridgeSpki,
+        addrKey: '127.0.0.1',
+        ws: {
+          OPEN: 1,
+          close() {},
+          readyState: 1,
+          send(data: string) {
+            sentConsole.push(JSON.parse(data) as Record<string, unknown>);
+          },
+        } as never,
+        authAt: Date.now(),
+        expiresAt: Date.now() + 60_000,
+        boardVariant: null,
+        chipRev: null,
+        keySource: null,
+        firmware: '1.0.0',
+        features: [],
+        linked: true,
+        claimCodeHash: null,
+        lastButtonAt: null,
+        hasActiveConsoleAuth: true,
+        pingTimer: noopTimer,
+        inactivityTimer: noopTimer,
+      });
+      const consoleAuth = createConsoleAuth(consoleDeps, consoleState);
+
+      // Busy gate -> refused with error: 'busy', binding unchanged.
+      // withAccount awaits releaseAccountAsync before returning, so the gate_jobs row is closed deterministically.
+      await customJobs.withAccount(asAdminGate(await requireGateRec()), async () => {
+        sentConsole.length = 0;
+        await consoleAuth.handleConsoleGateAssign(deviceId, 1, GATE_PHONE);
+        assert.equal(sentConsole[0]?.ok, false);
+        assert.equal(sentConsole[0]?.error, 'busy');
+        assert.equal((await requireGateRec()).connType, 'dks_cellular');
+      });
+
+      // After CLOUD_STATE_CONFLICT -> succeeds, clears recovery, emits gate + idle job SSE.
+      await failCloudSend();
+      events.length = 0;
+      sentConsole.length = 0;
+      await consoleAuth.handleConsoleGateAssign(deviceId, 2, GATE_PHONE);
+      assert.equal(sentConsole[0]?.ok, true);
+      assert.equal((await requireGateRec()).connType, 'serial_bridge');
+      const [, consoleJob] = await callRoute(getJob, await requireGateRec(), {});
+      assert.equal(consoleJob.state, 'idle');
+      assert.equal(consoleJob.recovery, undefined);
+      assert.ok(
+        events.some(
+          (ev) =>
+            ev.type === 'gate' &&
+            (ev as { gate?: { connType?: string; dkCloudEnabled?: boolean } }).gate?.connType ===
+              'serial_bridge' &&
+            (ev as { gate?: { dkCloudEnabled?: boolean } }).gate?.dkCloudEnabled === false,
+        ),
+        'console assignment must emit gate SSE',
+      );
+      assert.ok(
+        events.some((ev) => ev.type === 'job' && ev.job?.state === 'idle'),
+        'console assignment must emit idle job SSE',
+      );
+
+      // 11. Moving bridge from gate A to gate B refuses while A is busy, leaving A owning the bridge;
+      //     once A settles with CLOUD_STATE_CONFLICT, moving A -> B clears BOTH A and B and emits gate + idle job on both.
+      await seedEditableGate(store, OTHER_PHONE, { dkCloudEntrySystemId: ENTRY_ID_B });
+      const gateARec = await requireGateRec();
+      const gateBRec = await dk.getGate(store, OTHER_PHONE);
+      assert.ok(gateBRec);
+      const eventsA: Array<{ type: string; job?: Record<string, unknown> }> = [];
+      const eventsB: Array<{ type: string; job?: Record<string, unknown> }> = [];
+      const unsubA = modules.context.gateEvents.subscribe(GATE_PHONE, (ev) => {
+        eventsA.push(ev as { type: string; job?: Record<string, unknown> });
+      });
+      const unsubB = modules.context.gateEvents.subscribe(OTHER_PHONE, (ev) => {
+        eventsB.push(ev as { type: string; job?: Record<string, unknown> });
+      });
+      try {
+        await customJobs.withAccount(asAdminGate(gateARec), async () => {
+          sentConsole.length = 0;
+          await consoleAuth.handleConsoleGateAssign(deviceId, 3, OTHER_PHONE);
+          assert.equal(sentConsole[0]?.ok, false);
+          assert.equal(sentConsole[0]?.error, 'busy');
+          assert.equal((await dk.getBridgeDevice(store, deviceId))?.gate_phone, GATE_PHONE);
+          assert.equal((await requireGateRec()).bridgeDevice, deviceId);
+          assert.equal((await dk.getGate(store, OTHER_PHONE))?.connType, 'dks_cellular');
+        });
+
+        // Seed a failed recovery job on both A and B, then reassign A -> B.
+        await dk.updateGateLogin(store, GATE_PHONE, {
+          connType: 'dks_cellular',
+          dksUser: 'DKSUSER',
+          dksPassword: 'secret-password',
+        });
+        await dk.run(store, 'UPDATE managed_gates SET bridge_device = $2 WHERE phone = $1', [
+          GATE_PHONE,
+          deviceId,
+        ]);
+        await failCloudSend();
+        const gateB = asAdminGate(gateBRec);
+        const claimB = await customJobs.acquireAccount(gateB, { send: true });
+        const preparedB = await prepareSend(store, OTHER_PHONE, undefined, { allowUnedited: true });
+        const jobB = await customJobs.startSend(
+          gateB,
+          {
+            ...preparedB,
+            connType: gateB.connType,
+            preparedAt: new Date(),
+            sendBlockers: [],
+            counts: [0, 0],
+            changes: [],
+            sessionConfig: {
+              siteName: '',
+              memorySize: '1000',
+              areaCodes: '255 Area Codes',
+              antiPassBack: 'N',
+              interface1816: 'N',
+              dialDelay: '0',
+              modelNumber: '1835',
+              memPlus: 'Y',
+            },
+            diffHash: '0'.repeat(64),
+          },
+          claimB,
+        );
+        assert.equal(jobB.state, 'failed');
+        assert.equal(jobB.recovery, 'overwrite');
+
+        eventsA.length = 0;
+        eventsB.length = 0;
+        sentConsole.length = 0;
+        await consoleAuth.handleConsoleGateAssign(deviceId, 4, OTHER_PHONE);
+        assert.equal(sentConsole[0]?.ok, true);
+        assert.equal((await dk.getBridgeDevice(store, deviceId))?.gate_phone, OTHER_PHONE);
+        assert.equal((await requireGateRec()).bridgeDevice ?? null, null);
+        assert.equal((await dk.getGate(store, OTHER_PHONE))?.bridgeDevice, deviceId);
+        assert.equal(customJobs.currentJob(GATE_PHONE).state, 'idle');
+        assert.equal(customJobs.currentJob(OTHER_PHONE).state, 'idle');
+        assert.ok(
+          eventsA.some((ev) => ev.type === 'gate'),
+          'source gate A must emit gate SSE',
+        );
+        assert.ok(
+          eventsA.some((ev) => ev.type === 'job' && ev.job?.state === 'idle'),
+          'source gate A must emit idle job SSE',
+        );
+        assert.ok(
+          eventsB.some((ev) => ev.type === 'gate'),
+          'target gate B must emit gate SSE',
+        );
+        assert.ok(
+          eventsB.some((ev) => ev.type === 'job' && ev.job?.state === 'idle'),
+          'target gate B must emit idle job SSE',
+        );
+
+        // Moving an unused (spare) bridge owned by A back to B must leave A's cloud recovery intact.
+        await dk.run(store, 'UPDATE bridge_devices SET gate_phone = $2 WHERE id = $1', [
+          deviceId,
+          GATE_PHONE,
+        ]);
+        const { job: spareJobA } = await failCloudSend();
+        assert.equal((await requireGateRec()).bridgeDevice ?? null, null);
+        eventsA.length = 0;
+        sentConsole.length = 0;
+        await consoleAuth.handleConsoleGateAssign(deviceId, 5, OTHER_PHONE);
+        assert.equal(sentConsole[0]?.ok, true);
+        assert.equal((await dk.getBridgeDevice(store, deviceId))?.gate_phone, OTHER_PHONE);
+        assert.equal(customJobs.currentJob(GATE_PHONE).state, 'failed');
+        assert.equal(customJobs.currentJob(GATE_PHONE).recovery, 'overwrite');
+        assert.equal(customJobs.currentJob(GATE_PHONE).error, spareJobA.error);
+        assert.equal(
+          eventsA.some((ev) => ev.type === 'gate' || ev.type === 'job'),
+          false,
+          'moving a spare bridge must not emit gate or job SSE on source gate A',
+        );
+      } finally {
+        unsubA();
+        unsubB();
+      }
+    } finally {
+      alertHook = null;
+      unsub();
+      customJobs.connectionsIdle();
+      modules.context.gateEvents.closeAll();
+      await dk.closeStore(store);
+    }
+  } finally {
+    await sidecar.close();
+    await soap.close();
+    const cleanup = new pg.Pool(TEST_DB);
+    try {
+      await cleanup.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`);
+    } finally {
+      await cleanup.end();
+    }
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('send diffHash covers bound entrySystemId, never exposes it, and rejects Overwrite after rebind with 409 SEND_PREVIEW_CHANGED', async () => {
+  const srv = await startCloudServer({ cloudWebEnabled: true });
+  try {
+    await seedEditableGate(srv.store, GATE_PHONE, { dkCloudEntrySystemId: ENTRY_ID_A });
+    const edit = await srv.call('PUT', `/api/gates/${GATE_PHONE}/residents/101`, {
+      name: 'Edited On A',
+    });
+    assert.equal(edit.status, 200, edit.raw);
+    const preview = await srv.call('GET', `/api/gates/${GATE_PHONE}/send`);
+    assert.equal(preview.status, 200, preview.raw);
+    const hashA = String(preview.body.diffHash);
+    assert.match(hashA, /^[0-9a-f]{64}$/);
+    assert.equal(preview.raw.includes(ENTRY_ID_A), false, 'diff preview must never expose ID');
+
+    // Rebind to ENTRY_ID_B (same phone and masterCode).
+    const rebind = await srv.call('PUT', `/api/gates/${GATE_PHONE}/login`, {
+      dkCloudEnabled: true,
+      dkCloudEntrySystemId: ENTRY_ID_B,
+    });
+    assert.equal(rebind.status, 200, rebind.raw);
+
+    // Confirming Overwrite with A's hash fails with 409 SEND_PREVIEW_CHANGED and starts no operation.
+    const send = await srv.call('POST', `/api/gates/${GATE_PHONE}/send`, {
+      confirm: true,
+      forceOverwrite: true,
+      expectedDiffHash: hashA,
+    });
+    assert.equal(send.status, 409, send.raw);
+    assert.equal(send.body.code, 'SEND_PREVIEW_CHANGED');
+    const ops = await dk.all(
+      srv.store,
+      'SELECT operation_id FROM gate_cloud_operations WHERE phone = $1',
+      [GATE_PHONE],
+    );
+    assert.equal(ops.length, 0);
+  } finally {
+    await srv.close();
+  }
+});
+
+test('keyed HMAC diffHash covers full file bytes (201 edits beyond cap), profile, connection, masked parity, and keyed secrecy', async () => {
+  const srv = await startCloudServer({ cloudWebEnabled: true });
+  try {
+    await seedEditableGate(srv.store, GATE_PHONE);
+    // Stage 201 distinct resident edits (exceeding the 200-row display cap).
+    for (let i = 501; i <= 701; i++) {
+      const code = String(i);
+      const added = await srv.call('POST', `/api/gates/${GATE_PHONE}/residents`, {
+        directoryCode: code,
+        name: `Res ${code}`,
+        areaCode: '214',
+        phone: `555${String(i).padStart(4, '0')}`,
+        entryCode: String(2000 + i),
+        securityLevel: 0,
+        hidden: false,
+        cards: [],
+      });
+      assert.equal(added.status, 201, added.raw);
+    }
+
+    const preview1 = await srv.call('GET', `/api/gates/${GATE_PHONE}/send`);
+    assert.equal(preview1.status, 200, preview1.raw);
+    const hash1 = String(preview1.body.diffHash);
+    assert.match(hash1, /^[0-9a-f]{64}$/);
+    const changes1 = preview1.body.changes as Array<unknown>;
+    assert.ok(changes1.length <= 201, `expected capped changes list, got ${changes1.length}`);
+
+    // Repeated GET without changes gives the exact same hash.
+    const preview1b = await srv.call('GET', `/api/gates/${GATE_PHONE}/send`);
+    assert.equal(preview1b.body.diffHash, hash1);
+
+    // Keyed secrecy: different store key produces a completely different HMAC for identical state.
+    const gateRec = await dk.getGate(srv.store, GATE_PHONE);
+    assert.ok(gateRec);
+    const prepared1 = await prepareSend(srv.store, GATE_PHONE);
+    const otherKeyHash = computeSendDiffHash(crypto.randomBytes(32), {
+      files: prepared1.files,
+      baseFiles: prepared1.storedBaseFiles,
+      mode: prepared1.mode,
+      baseMode: prepared1.baseMode,
+      gate: gateRec,
+      sessionConfig: normalizeSessionConfig(
+        gateRec,
+        await dk.getPrefs(srv.store, GATE_PHONE),
+        dk.GATE_DEFAULTS,
+      ),
+    });
+    assert.notEqual(otherKeyHash, hash1);
+
+    // Masked API-key preview produces the exact same diffHash as unmasked admin preview.
+    const apiKeyRes = await srv.call('POST', `/api/gates/${GATE_PHONE}/api-keys`, {
+      name: 'readonly-key',
+      role: 'readonly',
+    });
+    assert.equal(apiKeyRes.status, 201, apiKeyRes.raw);
+    const apiCaller = srv.callWith({ Authorization: `Bearer ${String(apiKeyRes.body.key)}` });
+    const maskedPreview = await apiCaller('GET', `/api/gates/${GATE_PHONE}/send`);
+    assert.equal(maskedPreview.status, 200, maskedPreview.raw);
+    assert.equal(maskedPreview.body.diffHash, hash1);
+
+    // Modify the 201st (already-edited, capped-out) resident's entry code in the same block.
+    const edited201 = await srv.call('PUT', `/api/gates/${GATE_PHONE}/residents/701`, {
+      entryCode: '9876',
+    });
+    assert.equal(edited201.status, 200, edited201.raw);
+    const postSend = await srv.call('POST', `/api/gates/${GATE_PHONE}/send`, {
+      confirm: true,
+      expectedDiffHash: hash1,
+    });
+    assert.equal(postSend.status, 409, postSend.raw);
+    assert.equal(postSend.body.code, 'SEND_PREVIEW_CHANGED');
+
+    const localSend = await srv.call('POST', `/api/gates/${GATE_PHONE}/local-sync/begin`, {
+      what: 'send',
+      expectedDiffHash: hash1,
+    });
+    assert.equal(localSend.status, 409, localSend.raw);
+    assert.equal(localSend.body.code, 'SEND_PREVIEW_CHANGED');
+
+    // Board profile change with unchanged edits invalidates diffHash.
+    const preview2 = await srv.call('GET', `/api/gates/${GATE_PHONE}/send`);
+    const hash2 = String(preview2.body.diffHash);
+    assert.notEqual(hash2, hash1);
+    const profRes = await srv.call('PUT', `/api/gates/${GATE_PHONE}/login`, {
+      boardModel: '1835',
+      boardRevision: 'Y',
+    });
+    assert.equal(profRes.status, 200, profRes.raw);
+    const postAfterProfile = await srv.call('POST', `/api/gates/${GATE_PHONE}/send`, {
+      confirm: true,
+      expectedDiffHash: hash2,
+    });
+    assert.equal(postAfterProfile.status, 409, postAfterProfile.raw);
+    assert.equal(postAfterProfile.body.code, 'SEND_PREVIEW_CHANGED');
+
+    // Connection change (serialBaud) with unchanged edits invalidates diffHash.
+    const preview3 = await srv.call('GET', `/api/gates/${GATE_PHONE}/send`);
+    const hash3 = String(preview3.body.diffHash);
+    const toLocal = await srv.call('POST', `/api/gates/${GATE_PHONE}/login/local-serial`, {
+      serialBaud: 19200,
+    });
+    assert.equal(toLocal.status, 200, toLocal.raw);
+    const localAfterConn = await srv.call('POST', `/api/gates/${GATE_PHONE}/local-sync/begin`, {
+      what: 'send',
+      expectedDiffHash: hash3,
+    });
+    assert.equal(localAfterConn.status, 409, localAfterConn.raw);
+    assert.equal(localAfterConn.body.code, 'SEND_PREVIEW_CHANGED');
+
+    // Unchanged preview hash is accepted by local-sync/begin.
+    const preview4 = await srv.call('GET', `/api/gates/${GATE_PHONE}/send`);
+    const hash4 = String(preview4.body.diffHash);
+    const okBegin = await srv.call('POST', `/api/gates/${GATE_PHONE}/local-sync/begin`, {
+      what: 'send',
+      expectedDiffHash: hash4,
+    });
+    assert.equal(okBegin.status, 200, okBegin.raw);
+    await srv.call('DELETE', `/api/gates/${GATE_PHONE}/local-sync/${String(okBegin.body.leaseId)}`);
+  } finally {
+    await srv.close();
+  }
+});
+
+test('refused PUT /login rolls back board profile change atomically with no gate change and no gate SSE', async () => {
+  const srv = await startCloudServer({ cloudWebEnabled: true });
+  try {
+    await seedEditableGate(srv.store, GATE_PHONE);
+    await seedEditableGate(srv.store, OTHER_PHONE, { dkCloudEntrySystemId: ENTRY_ID_A });
+    const before = await dk.getGate(srv.store, GATE_PHONE);
+    assert.ok(before);
+
+    let sseBuf = '';
+    const sseReq = http.request({
+      host: '127.0.0.1',
+      port: srv.port,
+      path: `/api/gates/${GATE_PHONE}/events`,
+      method: 'GET',
+      headers: { Cookie: srv.adminCookie },
+    });
+    const sseReady = Promise.withResolvers<void>();
+    const sseRes = await new Promise<http.IncomingMessage>((resolve, reject) => {
+      sseReq.on('response', resolve);
+      sseReq.on('error', reject);
+      sseReq.end();
+    });
+    sseRes.setEncoding('utf8');
+    sseRes.on('data', (chunk: string) => {
+      sseBuf += chunk;
+      if (sseBuf.includes('event: status\n')) sseReady.resolve();
+    });
+    try {
+      await sseReady.promise;
+      sseBuf = '';
+      // Attempt to change boardModel/boardRevision AND bind duplicate ENTRY_ID_A in one PUT /login.
+      const res = await srv.call('PUT', `/api/gates/${GATE_PHONE}/login`, {
+        boardModel: '1835',
+        boardRevision: 'Y',
+        dkCloudEnabled: true,
+        dkCloudEntrySystemId: ENTRY_ID_A,
+      });
+      assert.equal(res.status, 409, res.raw);
+      assert.equal(res.body.code, 'DK_CLOUD_ID_CONFLICT');
+
+      const after = await dk.getGate(srv.store, GATE_PHONE);
+      assert.ok(after);
+      assert.equal(after.boardModel, before.boardModel);
+      assert.equal(after.boardRevision, before.boardRevision);
+      assert.equal(after.dkCloudEnabled, false);
+      // Wait for a subsequent heartbeat-free roundtrip via a relay check / GET to flush any queued SSE chunk.
+      await srv.call('GET', `/api/gates/${GATE_PHONE}/login`);
+      assert.equal(
+        sseBuf.includes('event: gate\n'),
+        false,
+        'rolled-back PUT /login must emit no gate SSE event',
+      );
+    } finally {
+      sseReq.destroy();
+      sseRes.destroy();
+    }
+  } finally {
+    await srv.close();
+  }
+});
+
+test('gateConfig change and A->B->A unproven Tracker invalidate diffHash; non-meaningful changes keep it unchanged', async () => {
+  const srv = await startCloudServer({ cloudWebEnabled: true });
+  try {
+    // 1. Non-cloud SOAP gate: gateConfig change invalidates diffHash; transactions pull and unused prefs do not.
+    await seedEditableGate(srv.store, GATE_PHONE);
+    const edit = await srv.call('PUT', `/api/gates/${GATE_PHONE}/residents/101`, {
+      entryCode: '4321',
+    });
+    assert.equal(edit.status, 200, edit.raw);
+    const p1 = await srv.call('GET', `/api/gates/${GATE_PHONE}/send`);
+    assert.equal(p1.status, 200, p1.raw);
+    const h1 = String(p1.body.diffHash);
+
+    // Non-meaningful changes: transactions pull + relayLabels/alerts pref update.
+    await dk.mergeTransactions(srv.store, GATE_PHONE, Buffer.alloc(100_006, 0xff));
+    const unusedPref = await srv.call('PUT', `/api/gates/${GATE_PHONE}/prefs`, {
+      relayLabels: { '0': 'Front Gate' },
+    });
+    assert.equal(unusedPref.status, 200, unusedPref.raw);
+    const p1After = await srv.call('GET', `/api/gates/${GATE_PHONE}/send`);
+    assert.equal(p1After.status, 200, p1After.raw);
+    assert.equal(
+      p1After.body.diffHash,
+      h1,
+      'transactions pull and unused prefs must not change diffHash',
+    );
+
+    // Meaningful change: prefs.gateConfig.interface1816 invalidates diffHash on both routes.
+    const cfgRes = await srv.call('PUT', `/api/gates/${GATE_PHONE}/prefs`, {
+      gateConfig: { interface1816: 'Y', memorySize: '2000', siteName: 'MainSite' },
+    });
+    assert.equal(cfgRes.status, 200, cfgRes.raw);
+    const refusedPost = await srv.call('POST', `/api/gates/${GATE_PHONE}/send`, {
+      confirm: true,
+      expectedDiffHash: h1,
+    });
+    assert.equal(refusedPost.status, 409, refusedPost.raw);
+    assert.equal(refusedPost.body.code, 'SEND_PREVIEW_CHANGED');
+    const refusedLocal = await srv.call('POST', `/api/gates/${GATE_PHONE}/local-sync/begin`, {
+      what: 'send',
+      expectedDiffHash: h1,
+    });
+    assert.equal(refusedLocal.status, 409, refusedLocal.raw);
+    assert.equal(refusedLocal.body.code, 'SEND_PREVIEW_CHANGED');
+
+    // 2. Non-meaningful change accepted by local-sync/begin with unchanged diffHash.
+    const p2 = await srv.call('GET', `/api/gates/${GATE_PHONE}/send`);
+    const h2 = String(p2.body.diffHash);
+    assert.notEqual(h2, h1);
+    const unusedPref2 = await srv.call('PUT', `/api/gates/${GATE_PHONE}/prefs`, {
+      relayLabels: { '0': 'Main Entry' },
+    });
+    assert.equal(unusedPref2.status, 200, unusedPref2.raw);
+    const okLocal = await srv.call('POST', `/api/gates/${GATE_PHONE}/local-sync/begin`, {
+      what: 'send',
+      expectedDiffHash: h2,
+    });
+    assert.equal(okLocal.status, 200, okLocal.raw);
+    await srv.call('DELETE', `/api/gates/${GATE_PHONE}/local-sync/${String(okLocal.body.leaseId)}`);
+
+    // 3. A -> B -> A rebind with unproven Tracker invalidates diffHash.
+    await dk.run(srv.store, 'DELETE FROM managed_gates', []);
+    await seedEditableGate(srv.store, GATE_PHONE, { dkCloudEntrySystemId: ENTRY_ID_A });
+    const t1 = { enabled: true, tracker1: true, tracker2: false };
+    await srv.call('PUT', `/api/gates/${GATE_PHONE}/prefs`, { tracker: t1 });
+    await dk.run(
+      srv.store,
+      `INSERT INTO gate_cloud_operations (
+        operation_id, phone, account_lock_key, entry_system_id, status,
+        force_overwrite, account_fence_until, prepared_at, actor, job_origin,
+        non_binary_intent, created_at, updated_at
+      ) VALUES ($1, $2, 'dksuser', $3, 'verified', false, now() + interval '5 minutes', now() - interval '10 minutes', 'admin', 'web', $4::jsonb, now() - interval '10 minutes', now() - interval '9 minutes')`,
+      [crypto.randomUUID(), GATE_PHONE, ENTRY_ID_A, JSON.stringify(t1)],
+    );
+    const editA = await srv.call('PUT', `/api/gates/${GATE_PHONE}/residents/101`, {
+      name: 'Cloud Edit A',
+    });
+    assert.equal(editA.status, 200, editA.raw);
+    const previewA = await srv.call('GET', `/api/gates/${GATE_PHONE}/send`);
+    assert.equal(previewA.status, 200, previewA.raw);
+    assert.equal(previewA.body.nonBinaryPending, false);
+    const hashA = String(previewA.body.diffHash);
+
+    // Rebind A -> B, record an abandoned operation on B (unproving Tracker), then rebind B -> A.
+    const toB = await srv.call('PUT', `/api/gates/${GATE_PHONE}/login`, {
+      dkCloudEnabled: true,
+      dkCloudEntrySystemId: ENTRY_ID_B,
+    });
+    assert.equal(toB.status, 200, toB.raw);
+    await dk.run(
+      srv.store,
+      `INSERT INTO gate_cloud_operations (
+        operation_id, phone, account_lock_key, entry_system_id, status,
+        force_overwrite, account_fence_until, prepared_at, actor, job_origin,
+        created_at, updated_at
+      ) VALUES ($1, $2, 'dksuser', $3, 'abandoned', false, now() + interval '5 minutes', now() - interval '1 minute', 'admin', 'web', now() - interval '1 minute', now() - interval '1 minute')`,
+      [crypto.randomUUID(), GATE_PHONE, ENTRY_ID_B],
+    );
+    const backToA = await srv.call('PUT', `/api/gates/${GATE_PHONE}/login`, {
+      dkCloudEnabled: true,
+      dkCloudEntrySystemId: ENTRY_ID_A,
+    });
+    assert.equal(backToA.status, 200, backToA.raw);
+
+    const previewA2 = await srv.call('GET', `/api/gates/${GATE_PHONE}/send`);
+    assert.equal(previewA2.status, 200, previewA2.raw);
+    assert.equal(previewA2.body.nonBinaryPending, true);
+    assert.notEqual(previewA2.body.diffHash, hashA);
+
+    const staleSend = await srv.call('POST', `/api/gates/${GATE_PHONE}/send`, {
+      confirm: true,
+      expectedDiffHash: hashA,
+    });
+    assert.equal(staleSend.status, 409, staleSend.raw);
+    assert.equal(staleSend.body.code, 'SEND_PREVIEW_CHANGED');
+  } finally {
+    await srv.close();
+  }
+});
+
+test('closeForUser during held SELECT on GET /events aborts before hijack/onStart and opens no orphan stream', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dk-events-revoke-'));
+  const schema = `t_${crypto.randomBytes(6).toString('hex')}`;
+  const soap = await startFakeSoap();
+  const file = path.join(dir, 'config.json');
+  fs.writeFileSync(
+    file,
+    JSON.stringify({
+      server: { publicHost: 'hub.example.com' },
+      paths: { media: path.join(dir, 'media'), logs: path.join(dir, 'logs') },
+      dks: { url: soap.url },
+    }),
+    { mode: 0o600 },
+  );
+  const store = await dk.openStore({
+    connection: TEST_DB,
+    keyFile: path.join(dir, 'key'),
+    schema,
+  });
+  try {
+    await dk.createUser(store, {
+      username: 'admin',
+      password: 'correct horse battery staple',
+      email: 'admin@example.org',
+      createdBy: 'setup',
+      mustChangePassword: false,
+    });
+    await seedEditableGate(store, GATE_PHONE);
+    const config = dk.loadConfig({ file, env: {}, args: [] });
+    const modules = createModules(
+      { config, store, cameras: dk.createCameraRunner({}), mailer: null },
+      () => 0,
+    );
+    const routes = gatesRoutes(modules);
+    const getEvents = routes.find(
+      (rt) => rt.method === 'GET' && rt.pattern === '/api/gates/:phone/events',
+    );
+    assert.ok(getEvents);
+    const gateRec = await dk.getGate(store, GATE_PHONE);
+    assert.ok(gateRec);
+
+    const atSelect = Promise.withResolvers<void>();
+    const releaseSelect = Promise.withResolvers<void>();
+    const origQuery = store.db.query.bind(store.db);
+    let armed = true;
+    store.db.query = ((...args: Parameters<typeof origQuery>) => {
+      const sql =
+        typeof args[0] === 'string' ? args[0] : ((args[0] as { text?: string }).text ?? '');
+      if (armed && /FROM managed_gates WHERE phone = \$1/i.test(sql)) {
+        armed = false;
+        atSelect.resolve();
+        return releaseSelect.promise.then(() => origQuery(...args));
+      }
+      return origQuery(...args);
+    }) as typeof store.db.query;
+
+    let hijacked = false;
+    let wroteHeaders = false;
+    const nowMs = Date.now();
+    const session: Session = {
+      tokenHash: 'test-token-hash',
+      user: 'admin',
+      gate: GATE_PHONE,
+      mustChangePassword: false,
+      strongAt: nowMs,
+      signedInAt: nowMs,
+      authClass: 'full',
+      oauthGrantId: null,
+      oauthClientType: null,
+      oauthOrigin: null,
+    };
+    const fakeReq = { raw: { destroyed: false, on() {} } } as unknown as FastifyRequest;
+    const fakeReply = {
+      hijack() {
+        hijacked = true;
+      },
+      raw: {
+        destroyed: false,
+        writableEnded: false,
+        writeHead() {
+          wroteHeaders = true;
+        },
+        write() {},
+        end() {},
+        on() {},
+      },
+    } as unknown as FastifyReply;
+
+    try {
+      const resPromise = getEvents.handler({
+        session,
+        gate: modules.context.asGate(gateRec, 'admin', 'admin'),
+        body: {},
+        params: { phone: GATE_PHONE },
+        req: fakeReq,
+        reply: fakeReply,
+      });
+      await atSelect.promise;
+      modules.context.gateEvents.closeForUser('admin', GATE_PHONE);
+      releaseSelect.resolve();
+      const res = (await resPromise) as [number, Record<string, unknown>];
+      assert.equal(res[0], 403);
+      assert.equal(hijacked, false, 'revoked request must not hijack SSE response');
+      assert.equal(wroteHeaders, false, 'revoked request must not write SSE headers');
+    } finally {
+      store.db.query = origQuery;
+      modules.context.gateEvents.closeAll();
+      await dk.closeStore(store);
+    }
+  } finally {
+    await soap.close();
+    const cleanup = new pg.Pool(TEST_DB);
+    try {
+      await cleanup.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`);
+    } finally {
+      await cleanup.end();
+    }
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('identical non-cloud SOAP gates without explicit dksPhone produce different diffHashes', async () => {
+  const srv = await startCloudServer({ cloudWebEnabled: false });
+  try {
+    await seedEditableGate(srv.store, GATE_PHONE);
+    await seedEditableGate(srv.store, OTHER_PHONE);
+    for (const phone of [GATE_PHONE, OTHER_PHONE]) {
+      const edit = await srv.call('PUT', `/api/gates/${phone}/residents/101`, {
+        name: 'Identical Edit',
+      });
+      assert.equal(edit.status, 200, edit.raw);
+    }
+
+    const previewA = await srv.call('GET', `/api/gates/${GATE_PHONE}/send`);
+    const previewB = await srv.call('GET', `/api/gates/${OTHER_PHONE}/send`);
+    assert.equal(previewA.status, 200, previewA.raw);
+    assert.equal(previewB.status, 200, previewB.raw);
+    const hashA = String(previewA.body.diffHash);
+    const hashB = String(previewB.body.diffHash);
+    assert.notEqual(hashA, hashB, 'diffHash must bind to gate phoneNumber');
+
+    const crossSend = await srv.call('POST', `/api/gates/${OTHER_PHONE}/send`, {
+      confirm: true,
+      expectedDiffHash: hashA,
+    });
+    assert.equal(crossSend.status, 409, crossSend.raw);
+    assert.equal(crossSend.body.code, 'SEND_PREVIEW_CHANGED');
+  } finally {
+    await srv.close();
+  }
+});
+
+test('emitGateChanged updates account key on open SSE subscribers without reconnecting', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dk-events-rekey-'));
+  const schema = `t_${crypto.randomBytes(6).toString('hex')}`;
+  const soap = await startFakeSoap();
+  const file = path.join(dir, 'config.json');
+  fs.writeFileSync(
+    file,
+    JSON.stringify({
+      server: { publicHost: 'hub.example.com' },
+      paths: { media: path.join(dir, 'media'), logs: path.join(dir, 'logs') },
+      dks: { url: soap.url },
+    }),
+    { mode: 0o600 },
+  );
+  const store = await dk.openStore({
+    connection: TEST_DB,
+    keyFile: path.join(dir, 'key'),
+    schema,
+  });
+  try {
+    await dk.createUser(store, {
+      username: 'admin',
+      password: 'correct horse battery staple',
+      email: 'admin@example.org',
+      createdBy: 'setup',
+      mustChangePassword: false,
+    });
+    await seedEditableGate(store, GATE_PHONE);
+    const before = await dk.getGate(store, GATE_PHONE);
+    assert.ok(before);
+    const config = dk.loadConfig({ file, env: {}, args: [] });
+    const modules = createModules(
+      { config, store, cameras: dk.createCameraRunner({}), mailer: null },
+      () => 0,
+    );
+    const received: string[] = [];
+    const oldAccount = dk.lockKeyOf(before);
+    const unsub = modules.context.gateEvents.subscribe(
+      GATE_PHONE,
+      (ev) => {
+        if (ev.type === 'relay') received.push(ev.reason);
+        if (ev.type === 'gate') received.push('gate');
+      },
+      { account: oldAccount, user: 'admin' },
+    );
+    try {
+      modules.context.gateEvents.emitForAccount(oldAccount, OTHER_PHONE, {
+        type: 'relay',
+        reason: 'old-before',
+      });
+      const updated = await dk.updateGateLogin(
+        store,
+        GATE_PHONE,
+        { dksUser: 'OTHERUSER' },
+        { actor: 'admin' },
+      );
+      assert.ok(updated);
+      const newAccount = dk.lockKeyOf(updated);
+      assert.notEqual(newAccount, oldAccount);
+      modules.context.gateEvents.emitForAccount(newAccount, OTHER_PHONE, {
+        type: 'relay',
+        reason: 'new-before-emit',
+      });
+      await modules.context.emitGateChanged(GATE_PHONE, updated);
+      modules.context.gateEvents.emitForAccount(oldAccount, OTHER_PHONE, {
+        type: 'relay',
+        reason: 'old-after',
+      });
+      modules.context.gateEvents.emitForAccount(newAccount, OTHER_PHONE, {
+        type: 'relay',
+        reason: 'new-after',
+      });
+      assert.deepEqual(received, ['old-before', 'gate', 'new-after']);
+    } finally {
+      unsub();
+      modules.context.gateEvents.closeAll();
+      await dk.closeStore(store);
+    }
+  } finally {
+    await soap.close();
+    const cleanup = new pg.Pool(TEST_DB);
+    try {
+      await cleanup.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`);
+    } finally {
+      await cleanup.end();
+    }
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
