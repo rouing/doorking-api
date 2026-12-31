@@ -440,8 +440,9 @@ function orderPhone(bufs: BoardBuffers, residents: ResidentValues[]): Buffer {
 export function buildFiles(
   base: BoardBuffers,
   working: WorkingState,
-  { masterCode, ...opts }: BuildOptions = {},
+  { masterCode, ...editOpts }: BuildOptions = {},
 ): BoardBuffers {
+  const opts: EditOptions = { ...editOpts, zeroAccessIsUnset: true };
   let bufs: BoardBuffers = {
     names: Buffer.from(base.names),
     phone: Buffer.from(base.phone),
@@ -1208,7 +1209,7 @@ export function checkRoundTrip(pulled: BoardBuffers, opts: EditOptions = {}): Ro
   let bufs: BoardBuffers = { names, phone, cards: pulled.cards, areaCodeMode: pulled.areaCodeMode };
   for (const resident of placed) {
     try {
-      bufs = applyResidentEdit(bufs, editOf(resident), opts);
+      bufs = applyResidentEdit(bufs, editOf(resident), { ...opts, zeroAccessIsUnset: true });
     } catch (err) {
       problems.push({
         file: 'phone.bin',

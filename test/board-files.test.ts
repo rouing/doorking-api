@@ -1597,6 +1597,52 @@ test('non-MemPLUS boards: phone byte 8 = 0xFF reads as security level 0 / elevat
   assert.strictEqual(memPlus.phone[must(dk.findPhoneRecord(memPlus.phone, '103')) + 8], 0x01);
 });
 
+test('MemPLUS boards: security level 0 set by a person is stored as no access, never as unset', () => {
+  const base = phase0Gate();
+  const at = must(dk.findPhoneRecord(base.phone, '101')) + 8;
+  const withByte = (byte: number) => {
+    const phone = Buffer.from(base.phone);
+    phone[at] = byte;
+    return { ...base, phone };
+  };
+  const saved = (byte: number, edit: object, opts?: { zeroAccessIsUnset: boolean }) =>
+    dk.applyResidentEdit(withByte(byte), { directoryCode: '101', ...edit }, opts).phone[at];
+
+  assert.strictEqual(saved(0x01, { securityLevel: 0 }), 0x00);
+  assert.strictEqual(saved(0xff, { securityLevel: 0 }), 0x00);
+  assert.strictEqual(saved(0xff, { securityLevel: 0, elevatorRef: 0 }), 0x00);
+  // The elevator reference (4, stored as 3) stays when only zeros are given.
+  assert.strictEqual(saved(0x61, { securityLevel: 0, elevatorRef: 0 }), 0x60);
+  assert.strictEqual(saved(0xff, { securityLevel: 0, elevatorRef: 4 }), 0x60);
+  // Edits that do not name a level leave an unset record unset.
+  assert.strictEqual(saved(0xff, { name: 'Lee, Kim' }), 0xff);
+  assert.strictEqual(saved(0xff, { elevatorRef: 0 }), 0xff);
+  // Decoded values are written back as they were read.
+  assert.strictEqual(
+    saved(0xff, { securityLevel: 0, elevatorRef: 0 }, { zeroAccessIsUnset: true }),
+    0xff,
+  );
+  assert.strictEqual(
+    saved(0x01, { securityLevel: 0, elevatorRef: 1 }, { zeroAccessIsUnset: true }),
+    0x00,
+  );
+  assert.ok(dk.checkRebuild(withByte(0xff), MASTER).ok);
+  assert.ok(dk.checkRebuild(withByte(0x00), MASTER).ok);
+  assert.ok(dk.checkRoundTrip(withByte(0xff)).ok);
+  assert.ok(dk.checkRoundTrip(withByte(0x00)).ok);
+  // A blank level is refused, never read as level 0.
+  for (const blank of ['', null, undefined])
+    assert.throws(() => saved(0x01, { securityLevel: blank }), /Security level must be 0-30/);
+
+  const added = dk.addEntry(base, {
+    directoryCode: '103',
+    name: 'Park, A',
+    securityLevel: 0,
+    elevatorRef: 0,
+  });
+  assert.strictEqual(added.phone[must(dk.findPhoneRecord(added.phone, '103')) + 8], 0x00);
+});
+
 test('cards.bin: Mass-Enable records are kept through edits, refused as duplicates, and not unassigned cards', () => {
   const base = phase0Gate();
   assert.deepStrictEqual(dk.parseCardsBin(base.cards).slice(0, 2), [

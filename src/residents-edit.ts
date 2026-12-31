@@ -69,6 +69,11 @@ export interface ResidentEdit {
 }
 export interface EditOptions {
   areaCodeSlots?: number;
+  /**
+   * Zeros for security level and elevator reference mean the unset byte (`0xFF`), not "no access". Set for values
+   * decoded from a copy, and for people's edits on a board that has no security levels.
+   */
+  zeroAccessIsUnset?: boolean;
 }
 interface AreaCodeUse {
   index: number;
@@ -512,7 +517,11 @@ function editBuffers(
   if ('areaCode' in edit || 'phone' in edit) editPhoneNumber(named, phone, phoneOffset, edit, opts);
   if ('entryCode' in edit) editEntryCode(named, phone, phoneOffset, edit.entryCode);
   if ('securityLevel' in edit || 'elevatorRef' in edit)
-    phone[phoneOffset + 8] = editedAccessByte(phone[phoneOffset + 8] ?? 0xff, edit);
+    phone[phoneOffset + 8] = editedAccessByte(
+      phone[phoneOffset + 8] ?? 0xff,
+      edit,
+      opts.zeroAccessIsUnset === true || blankAccessByte(names) === 0xff,
+    );
   if ('floor' in edit) phone[phoneOffset + 9] = floorByteOf(edit.floor);
   if ('cards' in edit) applyCards(cards, code, edit.cards, named);
   return { names, phone, cards, areaCodeMode: mode };
@@ -605,18 +614,25 @@ function entryCodeHolder(phone: Buffer, bytes: Buffer, skipOffset: number): numb
 const isZero = (value: unknown): boolean =>
   value !== '' && value !== undefined && value !== null && Number(value) === 0;
 
-// Phone record byte 8 as edited (bits 0-4 security level, bits 5-7 elevator reference - 1). Keeps 0xFF when unset/0.
-function editedAccessByte(byte: number, edit: ResidentEdit): number {
+// Phone record byte 8 as edited (bits 0-4 security level, bits 5-7 elevator reference - 1). Zeros mean unset (0xFF) only
+// with zeroIsUnset (EditOptions.zeroAccessIsUnset, or an image without MemPLUS). Otherwise level 0 is "no access" and
+// must be written.
+function editedAccessByte(byte: number, edit: ResidentEdit, zeroIsUnset: boolean): number {
   const given = (['securityLevel', 'elevatorRef'] as const).filter((key) => key in edit);
-  if (given.every((key) => isZero(edit[key])) && (given.length === 2 || byte === 0xff)) return 0xff;
+  const allZero = given.every((key) => isZero(edit[key]));
+  const mayStayUnset = zeroIsUnset || !('securityLevel' in edit);
+  if (allZero && mayStayUnset && (given.length === 2 || byte === 0xff)) return 0xff;
   let out = byte === 0xff ? 0 : byte;
   if ('securityLevel' in edit) out = (out & 0xe0) | securityLevelOf(edit.securityLevel);
-  if ('elevatorRef' in edit) out = (out & 0x1f) | ((elevatorRefOf(edit.elevatorRef) - 1) << 5);
+  // Level 0 with elevator 0 sets no access and leaves the elevator reference as it is.
+  if ('elevatorRef' in edit && !(allZero && given.length === 2))
+    out = (out & 0x1f) | ((elevatorRefOf(edit.elevatorRef) - 1) << 5);
   return out;
 }
 
 function securityLevelOf(value: unknown): number {
-  const level = Number(value);
+  // A blank is not a level: Number('') and Number(null) are 0, which would take the resident's access away.
+  const level = value === '' || value === null || value === undefined ? NaN : Number(value);
   if (!Number.isInteger(level) || level < 0 || level > 30)
     throw httpError('Security level must be 0-30');
   return level;

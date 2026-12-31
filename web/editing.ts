@@ -602,7 +602,8 @@ function createWorkingCopy(deps: ContextModule) {
     }
   }
   /**
-   * Area-code slot limit from the gate's saved "Area codes" setting.
+   * Options for people's edits: the area-code slot limit from the gate's saved "Area codes" setting, and whether zeros
+   * clear the access byte because the board has no security levels.
    *
    * @param gate - Resolved managed gate record with role and DKS credentials.
    * @returns Computed result.
@@ -611,6 +612,7 @@ function createWorkingCopy(deps: ContextModule) {
     areaCodeSlots: dk.areaCodeLimit(
       ((await prefsOf(gate.phoneNumber)).gateConfig || {}).areaCodes || areaCodesFallback(gate),
     ),
+    zeroAccessIsUnset: capsOf(gate).supportsSecurityLevels === false,
   });
   /**
    * Downloads a working-copy file (.bin, or its change map as .map), built from the database.
