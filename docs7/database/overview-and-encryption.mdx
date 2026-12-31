@@ -42,6 +42,7 @@ Values encrypted with `doorking.key` are formatted as `v1:<iv>:<tag>:<ciphertext
 - Queued email bodies (`emails.body`, `emails.body_html`)
 - Auto-generated Web Push VAPID private key (`meta`)
 - Stored `.bin` gate images (`gate_files`, `gate_pull_archive_files`)
+- DK Cloud operation board images (`gate_cloud_operation_files.data`, roles `base`, `working`, and `pulled`)
 - Pending DoorKing 1812 working-copy secrets (`gate_working_secrets.ciphertext`)
 - Alexa Event Gateway LWA tokens (`alexa_event_grants.lwa_access_token_enc`, `lwa_refresh_token_enc`)
 - Serial Bridge offline break-glass credentials (`bridge_local_users`)
@@ -51,3 +52,4 @@ Values encrypted with `doorking.key` are formatted as `v1:<iv>:<tag>:<ciphertext
 - Passwords use `scrypt$N$r$p$<salt>$<hash>` (never plaintext).
 - Session tokens (`sid`, `dks_*`, `dkm_*`), API keys (`dkg_*`), email links (`email_tokens`), and OAuth tokens/codes store SHA-256 hashes only.
 - Phone numbers are stored as digits only; usernames and emails are lowercased; timestamps use `TIMESTAMPTZ` (ISO 8601 UTC); JSON columns use `JSONB`; user identifier column is `username` (`user` is reserved in PostgreSQL).
+- DK Cloud portal snapshots (`gate_cloud_snapshots.projection`) are stored as credential-free `JSONB` (default retention: 10 per gate, `DEFAULT_SNAPSHOT_RETENTION`). Unfinished operation rows live in `gate_cloud_operations`.

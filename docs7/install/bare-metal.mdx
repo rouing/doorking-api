@@ -61,6 +61,12 @@ Validate effective configuration (with secrets redacted) via:
 node web/server.ts --check-config
 ```
 
+## Optional DK Cloud Sidecar (`doorking-cloud`)
+
+Docker Compose (`docker compose --profile cloud up -d` in [`rouing/doorking-docker`](https://github.com/rouing/doorking-docker)) is the supported way to run the optional `doorking-cloud` Playwright sidecar. It handles sending edits for opted-in Series 30 SOAP gates while pulls and live relays stay on SOAP.
+
+The `doorking-cloud` image runs `node src/server/index.ts` on `node:26-slim` as UID/GID `1000:1000` with Playwright Chromium installed under `/ms-playwright`, listening on port `8090` (`HOST=0.0.0.0`) with `GET /health` and `STOPSIGNAL SIGTERM`. To connect `doorking-api` to it, set `CLOUD_SIDECAR_URL` and a 64-character hex `CLOUD_SIDECAR_TOKEN` (matching `config.json` `cloudWeb.*`; see the table above for all `CLOUD_*` timeout variables and defaults). Real cloud sends are currently refused (`CLOUD_APB_LABELS_UNVERIFIED`) until portal labels are verified against a live portal.
+
 ## Optional Static Web UI Build
 
 When deploying without Docker, build `doorking-webui` and serve `dist/` from your reverse proxy:
