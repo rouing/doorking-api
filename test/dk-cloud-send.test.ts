@@ -832,8 +832,27 @@ test('sanitizeConflicts strips portal IDs, values, and notes while preserving bl
 });
 
 test(
-  'default PORTAL_LABELS refuses send with CLOUD_APB_LABELS_UNVERIFIED',
+  'unverified APB labels refuse send with CLOUD_APB_LABELS_UNVERIFIED while default PORTAL_LABELS matches captured labels',
   withStore(async (store) => {
+    assert.deepEqual(PORTAL_LABELS.apbMode, {
+      Off: 'Off',
+      Passive: 'Passive',
+      Active: 'Active',
+      Trap: 'Trap',
+    });
+    assert.deepEqual(PORTAL_LABELS.apbCounterEvery, {
+      Off: 'Off',
+      '15 Mins': '15 Mins',
+      '30 Mins': '30 Mins',
+      Hour: 'Hour',
+    });
+    assert.equal(PORTAL_LABELS.blankSecurityLevel, null);
+
+    const unverifiedApbVocab: PortalVocabulary = {
+      ...PORTAL_LABELS,
+      apbMode: { Off: null, Passive: null, Active: null, Trap: null },
+      apbCounterEvery: { Off: null, '15 Mins': null, '30 Mins': null, Hour: null },
+    };
     const files = synthFiles();
     const gate = await seedCloudGate(store, files);
     await setPrefs(store, GATE_PHONE, {
@@ -844,6 +863,7 @@ test(
       store,
       client: null,
       decodeWorking: decodeS30,
+      vocab: unverifiedApbVocab,
     });
     const plan = await transport.planSend({
       store,

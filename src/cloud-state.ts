@@ -31,9 +31,8 @@ export interface PortalVocabulary {
 }
 
 /**
- * Default portal `<select>` visible labels.
- * Area-code labels are locked in plan §2.3; memory and anti-passback labels remain `null`
- * until captured on the live portal, refusing sends until confirmed.
+ * Default portal `<select>` visible labels, read from the live portal (verified 2026-12-31).
+ * A `null` label has not been seen there yet and refuses the sends that need it.
  */
 export const PORTAL_LABELS: PortalVocabulary = Object.freeze({
   areaCodes: Object.freeze({
@@ -41,21 +40,21 @@ export const PORTAL_LABELS: PortalVocabulary = Object.freeze({
     255: '255 Area Codes',
   }),
   memory: Object.freeze({
-    '1000': null,
-    '2000': null,
-    '3000': null,
+    '1000': '1000',
+    '2000': '2000',
+    '3000': '3000',
   }),
   apbMode: Object.freeze({
-    Off: null,
-    Passive: null,
-    Active: null,
-    Trap: null,
+    Off: 'Off',
+    Passive: 'Passive',
+    Active: 'Active',
+    Trap: 'Trap',
   }),
   apbCounterEvery: Object.freeze({
-    Off: null,
-    '15 Mins': null,
-    '30 Mins': null,
-    Hour: null,
+    Off: 'Off',
+    '15 Mins': '15 Mins',
+    '30 Mins': '30 Mins',
+    Hour: 'Hour',
   }),
   blankSecurityLevel: null,
 });

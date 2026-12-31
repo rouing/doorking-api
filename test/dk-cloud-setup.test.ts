@@ -3199,12 +3199,13 @@ describe('DK Cloud setup routes (sidecar enabled)', { timeout: 60000 }, () => {
     assert.equal(res.body.code, 'SEND_UNSUPPORTED_DK_CLOUD');
   });
 
-  test('V-10: POST /send returns 409 SEND_UNSUPPORTED_DK_CLOUD while keeping detailed code on blocker', async () => {
+  test('POST /send returns 409 SEND_UNSUPPORTED_DK_CLOUD while keeping detailed code on blocker', async () => {
     const syn = syntheticGate();
     const baseFiles = { 'names.bin': syn.names, 'phone.bin': syn.phone, 'cards.bin': syn.cards };
     await dk.applyPull(srv.store, GATE_PHONE, baseFiles, syn.areaCodeMode);
     const edited = await srv.call('PUT', `/api/gates/${GATE_PHONE}/residents/101`, {
       name: 'EDITED',
+      floor: 5,
     });
     assert.equal(edited.status, 200, edited.raw);
     const enabled = await srv.call('PUT', `/api/gates/${GATE_PHONE}/login`, {
@@ -3216,7 +3217,7 @@ describe('DK Cloud setup routes (sidecar enabled)', { timeout: 60000 }, () => {
     const preview = await srv.call('GET', `/api/gates/${GATE_PHONE}/send`);
     assert.equal(preview.status, 200, preview.raw);
     const blockers = preview.body.sendBlockers as Array<{ code?: string }>;
-    assert.ok(blockers.some((b) => b.code === 'CLOUD_APB_LABELS_UNVERIFIED'));
+    assert.ok(blockers.some((b) => b.code === 'CLOUD_FLOOR_UNSUPPORTED'));
 
     const sent = await srv.call('POST', `/api/gates/${GATE_PHONE}/send`, { confirm: true });
     assert.equal(sent.status, 409, sent.raw);

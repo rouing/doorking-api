@@ -518,8 +518,17 @@ test('portal time and scalar normalizers handle edge values', () => {
   assert.equal(normalizeSecurityLevel('00'), '0');
   assert.equal(normalizeSecurityLevel(''), '');
   assert.equal(normalizeSecurityLevel('01'), '1');
+  const unverifiedVocab: PortalVocabulary = {
+    ...PORTAL_LABELS,
+    memory: { '1000': null, '2000': null, '3000': null },
+    apbMode: { Off: null, Passive: null, Active: null, Trap: null },
+    apbCounterEvery: { Off: null, '15 Mins': null, '30 Mins': null, Hour: null },
+    blankSecurityLevel: null,
+  };
   assert.equal(decodePortalMemoryLabel('3000 (Live)', CAPTURED_VOCAB), '3000');
-  assert.equal(decodePortalMemoryLabel('3000', PORTAL_LABELS), null);
+  assert.equal(decodePortalMemoryLabel('3000', PORTAL_LABELS), '3000');
+  assert.equal(decodePortalMemoryLabel('500', PORTAL_LABELS), null);
+  assert.equal(decodePortalMemoryLabel('3000', unverifiedVocab), null);
   assert.equal(decodePortalMemoryLabel('', CAPTURED_VOCAB), null);
   assert.equal(normalizeElevatorRef('03'), '3');
   assert.equal(decodePortalAreaCodeLabel('10 Area Codes'), 10);
@@ -530,7 +539,8 @@ test('portal time and scalar normalizers handle edge values', () => {
     sameTrackerIntent(null, { enabled: false, tracker1: false, tracker2: false }),
     false,
   );
-  assert.equal(hasUnverifiedApbLabels(PORTAL_LABELS), true);
+  assert.equal(hasUnverifiedApbLabels(PORTAL_LABELS), false);
+  assert.equal(hasUnverifiedApbLabels(unverifiedVocab), true);
   assert.equal(hasUnverifiedApbLabels(CAPTURED_VOCAB), false);
 });
 
@@ -714,9 +724,31 @@ test('unknown portal content refuses the send, even with overwrite', () => {
     assert.equal(post.ok, false, `${c.name}: post-apply must reject unknown content`);
   }
 
-  // Also confirm uncaptured default PORTAL_LABELS refuses sends.
-  const defaultPlan = planCloudSteps(base, base, makeLivePortal(), { blankLevel: '1' });
-  assert.equal(hasCode(defaultPlan.blockers, 'CLOUD_APB_LABELS_UNVERIFIED'), true);
+  // Confirm an explicit vocabulary with uncaptured APB labels still refuses sends.
+  const unverifiedApbVocab: PortalVocabulary = {
+    ...PORTAL_LABELS,
+    apbMode: { Off: null, Passive: null, Active: null, Trap: null },
+    apbCounterEvery: { Off: null, '15 Mins': null, '30 Mins': null, Hour: null },
+  };
+  const unverifiedPlan = planCloudSteps(base, base, makeLivePortal(), {
+    blankLevel: '1',
+    vocab: unverifiedApbVocab,
+  });
+  assert.equal(hasCode(unverifiedPlan.blockers, 'CLOUD_APB_LABELS_UNVERIFIED'), true);
+  // Default PORTAL_LABELS holds the captured APB labels and keeps blankSecurityLevel unset.
+  assert.deepEqual(PORTAL_LABELS.apbMode, {
+    Off: 'Off',
+    Passive: 'Passive',
+    Active: 'Active',
+    Trap: 'Trap',
+  });
+  assert.deepEqual(PORTAL_LABELS.apbCounterEvery, {
+    Off: 'Off',
+    '15 Mins': '15 Mins',
+    '30 Mins': '30 Mins',
+    Hour: 'Hour',
+  });
+  assert.equal(PORTAL_LABELS.blankSecurityLevel, null);
 });
 
 test('non-blank floor on either side refuses the send', () => {
@@ -2473,25 +2505,39 @@ test('V-7 and V-10: cloudPortalSendBlockers owns differing 8-line text and absen
   assert.equal(conflict, null);
 });
 
-test('V-8: memory labels are unset in PORTAL_LABELS; empty or unknown portal memory label is refused', () => {
-  assert.equal(
-    Object.values(PORTAL_LABELS.memory).every((v) => v === null),
-    true,
-  );
+test('PORTAL_LABELS holds captured memory labels; empty, unknown, or unset memory labels are refused', () => {
+  assert.deepEqual(PORTAL_LABELS.memory, {
+    '1000': '1000',
+    '2000': '2000',
+    '3000': '3000',
+  });
   const bBufs = makeEmptyBuffers(255);
   const base = projectBoardToCloudState(bBufs, decodeBoard(bBufs));
-  for (const badMemory of ['', '3,000 Numbers']) {
+  for (const badMemory of ['', '3,000 Numbers', '500']) {
     const portal = makeLivePortal({ memoryLabel: badMemory });
     const conflict = checkPortalConflicts({
       base,
       working: base,
       portal,
       blankLevel: '1',
-      vocab: CAPTURED_VOCAB,
+      vocab: PORTAL_LABELS,
     });
     assert.equal(conflict?.recovery, 'repair_in_portal', `memory="${badMemory}"`);
     assert.ok(conflict?.conflicts.some((c) => c.fields.includes('systemMemory')));
   }
+  const unsetMemoryVocab: PortalVocabulary = {
+    ...PORTAL_LABELS,
+    memory: { '1000': null, '2000': null, '3000': null },
+  };
+  const unsetConflict = checkPortalConflicts({
+    base,
+    working: base,
+    portal: makeLivePortal({ memoryLabel: '3000' }),
+    blankLevel: '1',
+    vocab: unsetMemoryVocab,
+  });
+  assert.equal(unsetConflict?.recovery, 'repair_in_portal');
+  assert.ok(unsetConflict?.conflicts.some((c) => c.fields.includes('systemMemory')));
 });
 
 test('V-9: relays 3-18 checked against target Tracker state; Tracker enables before relay writes', () => {

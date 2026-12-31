@@ -202,7 +202,7 @@ export interface DkCloudTransportDeps {
   client: CloudSidecarClient | null;
   /** Decodes family board files into plain `WorkingState` (injected from the family adapter). */
   decodeWorking: DecodeWorkingFn;
-  /** Optional portal label vocabulary override (defaults to `PORTAL_LABELS`, which fails closed on unverified APB labels). */
+  /** Optional portal label vocabulary override (defaults to `PORTAL_LABELS`; any `null` label refuses sends that need it). */
   vocab?: PortalVocabulary;
   /** Polling cadence for async sidecar operations (default 500 ms; tests shorten this). */
   pollIntervalMs?: number;

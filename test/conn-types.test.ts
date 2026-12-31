@@ -1512,15 +1512,21 @@ test(
         (await call('POST', '/api/gates', { ...add, connType: 'dks_data_ip' })).status,
         202,
       );
-      await waitFor(
-        async () =>
-          (
-            await dk.one<{ verified: boolean }>(
-              store,
-              'SELECT verified FROM managed_gates WHERE phone = $1',
-              [GATE.phoneNumber],
-            )
-          )?.verified,
+      const addJob = await waitFor(async () => {
+        const res = await call('GET', '/api/gate-add');
+        const job = res.body.job as Record<string, unknown> | null;
+        return job && ['done', 'failed'].includes(String(job.state)) && job;
+      });
+      assert.equal(addJob.state, 'done', JSON.stringify(addJob.log));
+      assert.equal(
+        (
+          await dk.one<{ verified: boolean }>(
+            store,
+            'SELECT verified FROM managed_gates WHERE phone = $1',
+            [GATE.phoneNumber],
+          )
+        )?.verified,
+        true,
       );
       assert.ok(
         soap.some(
@@ -1596,9 +1602,17 @@ test(
       assert.equal(change.body.checking, true);
       assert.equal(typeof change.body.jobId, 'string');
       assert.match(String(change.body.revision), /^[0-9a-f]{64}$/);
-      await waitFor(
-        async () => must(await dk.getGate(store, GATE.phoneNumber)).connType === 'im_server_modem',
-      );
+      // Wait for the login-check job itself to settle (not just connType written mid-afterPull).
+      const checkJob = await waitFor(async () => {
+        const res = await call('GET', `${G}/job`);
+        return (
+          res.body.id === change.body.jobId &&
+          ['done', 'failed'].includes(String(res.body.state)) &&
+          res.body
+        );
+      });
+      assert.equal(checkJob.state, 'done', JSON.stringify(checkJob.log));
+      assert.equal(must(await dk.getGate(store, GATE.phoneNumber)).connType, 'im_server_modem');
       const start = must(soap.find((s) => s.op === 'StartSessionSeries30')).body;
       assert.deepEqual([field(start, 'MasterCode'), field(start, 'DialDelay')], ['1234', '20']);
       assert.deepEqual(
@@ -1680,6 +1694,87 @@ test(
       assert.doesNotMatch(second.log, /No overlap/);
       assert.equal(await dk.txLastMarker(store, GATE.phoneNumber), marker);
       assert.equal((await dk.readTransactionPage(store, GATE.phoneNumber)).records.length, 2);
+    }),
+);
+
+test(
+  'job state stays running until gate_jobs release finishes; immediate next pull returns 202',
+  { timeout: 60000 },
+  () =>
+    withServer(async ({ store, call, tx }) => {
+      const G = `/api/gates/${GATE.phoneNumber}`;
+      assert.equal(
+        (await call('POST', '/api/gates', { ...GATE, gateConfig: {}, connType: 'im_server_modem' }))
+          .status,
+        202,
+      );
+      const addJob = await waitFor(async () => {
+        const res = await call('GET', '/api/gate-add');
+        const job = res.body.job as Record<string, unknown> | null;
+        return job && ['done', 'failed'].includes(String(job.state)) && job;
+      });
+      assert.equal(addJob.state, 'done', JSON.stringify(addJob.log));
+
+      const origQuery = store.db.query.bind(store.db);
+      let holdNextRelease = true;
+      let markHeld = (): void => {};
+      const atRelease = new Promise<void>((resolve) => {
+        markHeld = resolve;
+      });
+      let releaseGate = (): void => {};
+      const gate = new Promise<void>((resolve) => {
+        releaseGate = resolve;
+      });
+      store.db.query = (async (sql: string, params?: unknown[]) => {
+        if (
+          holdNextRelease &&
+          /^UPDATE gate_jobs\s+SET state = \$2, updated_at = now\(\), locked_until = NULL, locked_by = NULL/.test(
+            sql.trim(),
+          )
+        ) {
+          holdNextRelease = false;
+          markHeld();
+          await gate;
+        }
+        return origQuery(sql, params);
+      }) as typeof store.db.query;
+
+      try {
+        tx.data = Buffer.concat([txRecord(0x10)]);
+        assert.equal((await call('POST', `${G}/pull`, { what: 'transactions' })).status, 202);
+        await atRelease;
+
+        // While gate_jobs release is held, GET /job must remain running and the next pull gets 409.
+        const midJob = await call('GET', `${G}/job`);
+        assert.equal(midJob.status, 200);
+        assert.equal(midJob.body.state, 'running');
+        const midPull = await call('POST', `${G}/pull`, { what: 'transactions' });
+        assert.equal(midPull.status, 409);
+
+        releaseGate();
+        const doneJob = await waitFor(async () => {
+          const res = await call('GET', `${G}/job`);
+          return ['done', 'failed'].includes(String(res.body.state)) && res.body;
+        });
+        assert.equal(doneJob.state, 'done', JSON.stringify(doneJob.log));
+
+        // Immediately after GET /job reports done, the next pull must be accepted with 202.
+        tx.data = Buffer.alloc(0);
+        const nextPull = await call('POST', `${G}/pull`, { what: 'transactions' });
+        assert.equal(nextPull.status, 202, JSON.stringify(nextPull.body));
+        const secondDone = await waitFor(async () => {
+          const res = await call('GET', `${G}/job`);
+          return (
+            res.body.id !== doneJob.id &&
+            ['done', 'failed'].includes(String(res.body.state)) &&
+            res.body
+          );
+        });
+        assert.equal(secondDone.state, 'done', JSON.stringify(secondDone.log));
+      } finally {
+        releaseGate();
+        store.db.query = origQuery;
+      }
     }),
 );
 

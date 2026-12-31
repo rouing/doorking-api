@@ -59,7 +59,7 @@ Before `POST /api/gates/{phone}/send` (or Web Serial `POST /api/gates/{phone}/lo
 - The working copy is missing required files.
 - Unresolved pull conflicts remain.
 - Duplicate directory codes, entry codes, or card numbers exist.
-- `sendBlockers` (`{ source: "board_profile" | "dk_cloud", code, change?, message }[]`) is non-empty (board profile mismatch, `SEND_UNSUPPORTED_DK_CLOUD`, or `CLOUD_APB_LABELS_UNVERIFIED` while portal labels remain unverified; `POST /local-sync/begin` with `what: "send"` also refuses DK Cloud gates with `409 SEND_UNSUPPORTED_DK_CLOUD`).
+- `sendBlockers` (`{ source: "board_profile" | "dk_cloud", code, change?, message }[]`) is non-empty (board profile mismatch, `SEND_UNSUPPORTED_DK_CLOUD`, or `CLOUD_APB_LABELS_UNVERIFIED` if an unverified label vocabulary is configured, or `CLOUD_BLANK_SECURITY_LEVEL_UNSUPPORTED` while blank security levels remain unconfirmed; `POST /local-sync/begin` with `what: "send"` also refuses DK Cloud gates with `409 SEND_UNSUPPORTED_DK_CLOUD`).
 - On `serial_bridge`, the packed image contains the radio AT command-mode escape sequence `+++\r\n` (`GET /send` reports `bridgeUnsafeSection`: `"header"`, `"names"`, `"phone"`, or `"cards"`, and `POST /send` returns `409` with `code: BRIDGE_IMAGE_UNSAFE`).
 - On `series1812`, `capabilities.writesEnabled` is `false` (`dks.enable1812Writes` off).
 - On `local_serial`, `capabilities.serverInitiated` is `false` (use Web Serial instead).
@@ -69,6 +69,6 @@ Before `POST /api/gates/{phone}/send` (or Web Serial `POST /api/gates/{phone}/lo
 
 After sending, the server automatically pulls the gate image back to verify changed blocks. Send, Overwrite, and local serial send pass `expectedDiffHash` from `GET /send`; if the preview changed, the server returns `409 SEND_PREVIEW_CHANGED`. Failed jobs include `recovery`: `overwrite`, `retry`, `repair_in_portal`, or `check_pull`.
 
-On direct links, a download-stamp mismatch aborts with `errorCode: "BOARD_CHANGED_OUT_OF_BAND"` unless a signed-in gate admin explicitly passes `forceOverwrite: true` (API keys and MCP sessions receive `403`). On DK Cloud gates, pre-apply portal snapshots can be inspected and restored into the working copy via `GET /api/gates/{phone}/cloud-snapshots` and `POST /api/gates/{phone}/cloud-snapshots/{id}/restore`. Real DK Cloud sends are currently refused (`CLOUD_APB_LABELS_UNVERIFIED`) until the portal labels are verified against a live portal.
+On direct links, a download-stamp mismatch aborts with `errorCode: "BOARD_CHANGED_OUT_OF_BAND"` unless a signed-in gate admin explicitly passes `forceOverwrite: true` (API keys and MCP sessions receive `403`). On DK Cloud gates, pre-apply portal snapshots can be inspected and restored into the working copy via `GET /api/gates/{phone}/cloud-snapshots` and `POST /api/gates/{phone}/cloud-snapshots/{id}/restore`. Memory and anti-passback portal labels were verified against a live portal (2026-12-31), while blank security levels remain unconfirmed. DK Cloud sends remain unavailable until the `doorking-cloud` sidecar is released.
 
 **Reset to gate** (`DELETE /api/gates/{phone}/working-copy`) drops all unsent edits and conflicts immediately unless a send or Web Serial lease is active (`409`).
