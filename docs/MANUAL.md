@@ -1,5 +1,7 @@
 # DoorKing Gate Manager: user guide
 
+> Browse the searchable documentation and API reference at [doorking-api.docs7.io](https://doorking-api.docs7.io).
+
 DoorKing Gate Manager lets you look after your DoorKing telephone-entry gates from a web browser, Android, Wear OS, or Windows. It replaces the old DoorKing32 program ("DoorKing Account Manager"): you can view and edit residents, vendors, entry codes, cards, and gate settings, inspect gate activity and security insights, open or hold relays, and offer residents a self-service portal.
 
 It talks to your **Series 30**, **Series 4E**, and **DoorKing 1812 Access Plus** gates through **DKS Cloud**, direct server links (**Network (TCP)**, **RS-232 Direct**, or **Serial Bridge**), or **Local RS-232 (Web Serial)** from a desktop browser. You sign in with your own account; each gate's login or link settings are saved once by its gate admin and shared across authorized users.
