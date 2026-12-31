@@ -12,21 +12,22 @@ RUN apt-get update \
   && apt-get install -y --no-install-recommends ca-certificates ffmpeg tzdata \
   && rm -rf /var/lib/apt/lists/*
 
-COPY package.json package-lock.json .npmrc ./
+# Readable for the runtime user whatever permissions the source folder has (for example a clone made with umask 077).
+COPY --chmod=a+rX package.json package-lock.json .npmrc ./
 RUN --mount=type=secret,id=npmrc,target=/root/.npmrc npm ci --omit=dev && npm cache clean --force
 
-COPY index.ts cli.ts config.example.json ./
-COPY src ./src
-COPY sql ./sql
-COPY docs/MANUAL.md docs/PRIVACY.md docs/ResidentInstructions.pdf ./docs/
-COPY docs7/openapi.json ./docs7/openapi.json
-COPY web/app.ts web/auth.ts web/bridges.ts web/context.ts web/editing.ts \
+COPY --chmod=a+rX index.ts cli.ts config.example.json ./
+COPY --chmod=a+rX src ./src
+COPY --chmod=a+rX sql ./sql
+COPY --chmod=a+rX docs/MANUAL.md docs/PRIVACY.md docs/ResidentInstructions.pdf ./docs/
+COPY --chmod=a+rX docs7/openapi.json ./docs7/openapi.json
+COPY --chmod=a+rX web/app.ts web/auth.ts web/bridges.ts web/context.ts web/editing.ts \
      web/jobs.ts web/mail.ts web/migrations.ts web/modules.ts \
      web/push.ts web/requests.ts web/routing.ts web/server.ts \
      web/snapshots.ts web/webhooks.ts ./web/
-COPY web/bridges ./web/bridges
-COPY web/jobs ./web/jobs
-COPY web/routes ./web/routes
+COPY --chmod=a+rX web/bridges ./web/bridges
+COPY --chmod=a+rX web/jobs ./web/jobs
+COPY --chmod=a+rX web/routes ./web/routes
 
 # Persistent runtime data: doorking.key, media/, logs/, and optional config.json (/app stays read-only to node)
 RUN mkdir -p /data/media /data/logs && chown -R node:node /data
