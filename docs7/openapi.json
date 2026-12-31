@@ -79,6 +79,10 @@
     },
     {
       "name": "MCP OAuth"
+    },
+    {
+      "name": "Working copy",
+      "description": "Pull archive inspection, diffs, and staged working-copy management."
     }
   ],
   "paths": {
@@ -263,7 +267,7 @@
         "summary": "Pull from the gate",
         "operationId": "postGatesByPhonePull",
         "x-role": "readonly",
-        "description": "Reads residents or transactions from the gate through DKS Cloud (takes a minute or more). Progress: `GET /job`.\n\n**Read-only or admin key.**",
+        "description": "Starts a background residents or transactions pull (`202`; poll `GET /job` or subscribe to `GET /events`). A residents pull updates the base copy immediately and rebases unsent working-copy edits on top: conflicting edits remain flagged until resolved via `POST /working-copy/conflicts`, while directory-code digit or area-code mode changes accept the gate's layout and drop unsent changes (logged in the job log). Returns `409` on `local_serial` gates, when a job/stick update is running, or when a bridge is missing/revoked; `503` (`BRIDGE_OFFLINE`/`BRIDGE_NOT_READY`) when the bridge is unavailable. The unsafe-image check (`+++\\r\\n`) runs inside the background pull job, which ends `failed` on `GET /job` with error text (no `errorCode`).\n\n**Read-only or admin key.**",
         "security": [
           {
             "sessionCookie": []
@@ -332,7 +336,7 @@
             "$ref": "#/components/responses/NotFound"
           },
           "409": {
-            "description": "Conflict: a gate connection is running, `local_serial` gate, Serial Bridge has no/revoked device or stick update running, or `BRIDGE_PULL_UNSAFE` when the base image contains `+++\\r\\n`.",
+            "description": "Conflict: a gate connection is running, `local_serial` gate, or Serial Bridge has no/revoked device or stick update running. (The unsafe-image check for `+++\\r\\n` runs inside the background pull job and ends `failed` on `GET /job` with error text and no `errorCode`.)",
             "content": {
               "application/json": {
                 "schema": {
@@ -342,7 +346,7 @@
             }
           },
           "503": {
-            "description": "The gate's Serial Bridge device is offline, its USB serial adapter is not ready, or it is busy with a radio command (`BRIDGE_OFFLINE`, `BRIDGE_NOT_READY`, `BRIDGE_BUSY`), or the server is restarting (`SERVER_RESTARTING`).",
+            "description": "The gate's Serial Bridge device is offline or its USB serial adapter is not ready (`BRIDGE_OFFLINE`, `BRIDGE_NOT_READY`), or the server is restarting (`SERVER_RESTARTING`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -507,7 +511,7 @@
             }
           },
           "503": {
-            "description": "Service unavailable: `CLOUD_WEB_UNAVAILABLE` when DK Cloud is enabled on the gate and the sidecar is unconfigured or unhealthy, Serial Bridge unavailable (`BRIDGE_OFFLINE`, `BRIDGE_NOT_READY`, `BRIDGE_BUSY`), or the server is restarting (`SERVER_RESTARTING`).",
+            "description": "Service unavailable: `CLOUD_WEB_UNAVAILABLE` when DK Cloud is enabled on the gate and the sidecar is unconfigured or unhealthy, Serial Bridge unavailable (`BRIDGE_OFFLINE`, `BRIDGE_NOT_READY`), or the server is restarting (`SERVER_RESTARTING`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -1544,7 +1548,7 @@
     },
     "/api/gates/{phone}/working-copy": {
       "get": {
-        "tags": ["Settings"],
+        "tags": ["Working copy"],
         "summary": "Working copy status",
         "operationId": "getGatesByPhoneWorkingCopy",
         "x-role": "readonly",
@@ -1613,7 +1617,7 @@
         "x-auth": "apikey"
       },
       "delete": {
-        "tags": ["Settings"],
+        "tags": ["Working copy"],
         "summary": "Reset to gate",
         "operationId": "deleteGatesByPhoneWorkingCopy",
         "x-role": "editor",
@@ -2763,8 +2767,12 @@
           },
           "409": {
             "$ref": "#/components/responses/Conflict"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
           }
-        }
+        },
+        "description": "Sets or updates the gate's custom domain FQDN in `pending` state. Validates strict ASCII hostname syntax, blocks IP literals, punycode (`xn--`), reserved TLDs, all-numeric TLDs, all configured `PUBLIC_HOST` / `PUBLIC_HOSTS`, `customDomains.cnameTarget`, and their subdomains, and generates a 32-hex `_doorking-verify.<domain>` TXT ownership token. Idempotent when already `verified` on this gate; returns `409` if verified on another gate; rate-limited to 10 requests per 15 minutes (`429`). Admin-only, web only."
       },
       "delete": {
         "tags": ["Settings"],
@@ -2819,7 +2827,8 @@
           "404": {
             "$ref": "#/components/responses/NotFound"
           }
-        }
+        },
+        "description": "Removes the gate's custom domain binding and reloads the in-memory host registry. Admin-only, web only."
       }
     },
     "/api/gates/{phone}/domain/verify": {
@@ -2872,7 +2881,8 @@
           "429": {
             "$ref": "#/components/responses/TooManyRequests"
           }
-        }
+        },
+        "description": "Checks live DNS (CNAME chain up to 5 hops to `cnameTarget`, or strict A/AAAA subset in `aTargets`, plus `_doorking-verify.<domain>` TXT token when `requireTxt` is true; 5-second resolver timeout; rate-limited to 10 per 15 minutes) and atomically promotes the domain to `verified`, immediately activating it for `Host`/`Origin`, Caddy On-Demand TLS (`/internal/caddy/ask`), WebAuthn passkeys, OIDC `redirectUris`, and gate emails. Admin-only, web only."
       }
     },
     "/api/branding/{token}": {
@@ -3104,7 +3114,7 @@
             "$ref": "#/components/responses/NotFound"
           },
           "409": {
-            "description": "Live relay control is not supported for this gate's connection type (IM Server Modem, Local RS-232, Series 1812 RS-232 Direct), system family (Series 4E), or board profile (`boardRevision`), another operation holds the gate's lock (or a stick update is running, `BRIDGE_IN_USE`), the Serial Bridge has no/revoked device (`BRIDGE_NONE`, `BRIDGE_REVOKED`), or its stick is in firmware update mode (`BRIDGE_RADIO_UPDATE_MODE`).",
+            "description": "Live relay control is not supported for this gate's connection type (IM Server Modem, Local RS-232, Series 1812 RS-232 Direct), system family (Series 4E), or board profile (`boardRevision`), another operation holds the gate's lock (or a stick update is running, `BRIDGE_IN_USE`), the Serial Bridge has no device (`BRIDGE_NONE`), or its stick is in firmware update mode (`BRIDGE_RADIO_UPDATE_MODE`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -3117,7 +3127,7 @@
             "$ref": "#/components/responses/Upstream"
           },
           "503": {
-            "description": "The gate's Serial Bridge device is offline, its USB serial adapter is not ready, or it is busy with a radio command (`BRIDGE_OFFLINE`, `BRIDGE_NOT_READY`, `BRIDGE_BUSY`), or the server is restarting (`SERVER_RESTARTING`).",
+            "description": "The gate's Serial Bridge device is offline (including when revoked), its USB serial adapter is not ready, or it is busy with a radio command (`BRIDGE_OFFLINE`, `BRIDGE_NOT_READY`, `BRIDGE_BUSY`), or the server is restarting (`SERVER_RESTARTING`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -3247,7 +3257,7 @@
             "$ref": "#/components/responses/NotFound"
           },
           "409": {
-            "description": "Live relay control is not supported for this gate's connection type (IM Server Modem, Local RS-232, Series 1812 RS-232 Direct), system family (Series 4E), or board profile (`boardRevision`), another operation holds the gate's lock (or a stick update is running, `BRIDGE_IN_USE`), the Serial Bridge has no/revoked device (`BRIDGE_NONE`, `BRIDGE_REVOKED`), or its stick is in firmware update mode (`BRIDGE_RADIO_UPDATE_MODE`).",
+            "description": "Live relay control is not supported for this gate's connection type (IM Server Modem, Local RS-232, Series 1812 RS-232 Direct), system family (Series 4E), or board profile (`boardRevision`), another operation holds the gate's lock (or a stick update is running, `BRIDGE_IN_USE`), the Serial Bridge has no device (`BRIDGE_NONE`), or its stick is in firmware update mode (`BRIDGE_RADIO_UPDATE_MODE`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -3260,7 +3270,7 @@
             "$ref": "#/components/responses/Upstream"
           },
           "503": {
-            "description": "The gate's Serial Bridge device is offline, its USB serial adapter is not ready, or it is busy with a radio command (`BRIDGE_OFFLINE`, `BRIDGE_NOT_READY`, `BRIDGE_BUSY`), or the server is restarting (`SERVER_RESTARTING`).",
+            "description": "The gate's Serial Bridge device is offline (including when revoked), its USB serial adapter is not ready, or it is busy with a radio command (`BRIDGE_OFFLINE`, `BRIDGE_NOT_READY`, `BRIDGE_BUSY`), or the server is restarting (`SERVER_RESTARTING`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -3819,7 +3829,7 @@
         "summary": "Snapshot log and run",
         "operationId": "getGatesByPhoneSnapshots",
         "x-role": "readonly",
-        "description": "Per transaction minute (match a transaction's `minute`), and the current or last run.\n\n**Read-only or admin key.**",
+        "description": "Returns per-minute snapshot records keyed by `<YYYYMMDD-HHMM>` (`status`: `done`, `partial`, `failed`, or `removed`, plus `files`, `error`, and `attempts`) and the current or most recent `run` object (`{ state: 'running'|'done'|'stopped'|'failed', startedAt, finishedAt?, progress: { minutes, minutesDone, frames, framesDone, current, byMinute }, result, log, error?, stopping? }`, or `null`).\n\n**Read-only or admin key.**",
         "security": [
           {
             "sessionCookie": []
@@ -4173,7 +4183,7 @@
     },
     "/api/gates/{phone}/working-copy/conflicts": {
       "post": {
-        "tags": ["Settings"],
+        "tags": ["Working copy"],
         "summary": "Decide a conflict",
         "operationId": "postGatesByPhoneWorkingCopyConflicts",
         "x-role": "editor",
@@ -4426,7 +4436,7 @@
             "$ref": "#/components/responses/NotFound"
           },
           "409": {
-            "description": "Live relays unavailable (`code: LIVE_RELAYS_UNAVAILABLE`) or gate connection busy.",
+            "description": "Live relays unavailable (`code: LIVE_RELAYS_UNAVAILABLE`), gate connection busy (or a stick update is running, `BRIDGE_IN_USE`), the Serial Bridge has no device (`BRIDGE_NONE`), or its stick is in firmware update mode (`BRIDGE_RADIO_UPDATE_MODE`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -4438,13 +4448,31 @@
                     },
                     "code": {
                       "type": "string",
-                      "enum": ["LIVE_RELAYS_UNAVAILABLE"]
+                      "enum": [
+                        "LIVE_RELAYS_UNAVAILABLE",
+                        "BRIDGE_IN_USE",
+                        "BRIDGE_NONE",
+                        "BRIDGE_RADIO_UPDATE_MODE"
+                      ]
                     },
                     "reason": {
                       "type": "string",
                       "enum": ["connection", "family", "boardRevision"]
                     }
                   }
+                }
+              }
+            }
+          },
+          "502": {
+            "$ref": "#/components/responses/Upstream"
+          },
+          "503": {
+            "description": "The gate's Serial Bridge device is offline (including when revoked), its USB serial adapter is not ready, or it is busy with a radio command (`BRIDGE_OFFLINE`, `BRIDGE_NOT_READY`, `BRIDGE_BUSY`), or the server is restarting (`SERVER_RESTARTING`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
                 }
               }
             }
@@ -4672,7 +4700,14 @@
         ],
         "responses": {
           "200": {
-            "description": "Access audit summary."
+            "description": "Access audit summary.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccessAuditReply"
+                }
+              }
+            }
           }
         },
         "x-auth": "apikey"
@@ -9221,7 +9256,8 @@
           "403": {
             "$ref": "#/components/responses/Forbidden"
           }
-        }
+        },
+        "description": "Returns masked gate login and hardware profile metadata (`dksUser`, `dksPasswordSet`, `systemFamily`, `boardInfo`, `boardModel`, `boardRevision`, `memPlus`, `connType`, `capabilities`, `profileCheck`, `relayHolds`, `firmwareRange`, `dkCloudEnabled`, `dkCloudEntrySystemId`, and connection target fields `dksPhone`, `netHost`, `netPort`, `serialDevice`, `serialBaud`, `bridge`). Passwords and master codes are never returned; connection target fields are never exposed outside `/login` and `/bridges`. Admin-only, web only."
       },
       "put": {
         "tags": ["Gate Admin"],
@@ -10793,7 +10829,8 @@
           "403": {
             "$ref": "#/components/responses/Forbidden"
           }
-        }
+        },
+        "description": "Lists metadata for API keys belonging to this gate (`id`, `name`, `role`, `scopes`, `createdBy`, `createdAt`, `expiresAt`, `lastUsedAt`). Never returns secret key values. Admin-only, web only."
       },
       "post": {
         "tags": ["Gate Admin"],
@@ -10862,13 +10899,18 @@
               }
             }
           },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
           "403": {
             "$ref": "#/components/responses/Forbidden"
           }
-        }
+        },
+        "description": "Creates a gate-scoped API key (`dkg_<id>_<secret>`, shown once in the `201` response). Requires step-up confirmation. Accepts `name` (1-40 chars), `role` (`readonly` default, `editor`, or `admin`), `expiresDays` (`0`, `30`, `90`, `365`), and optional granular `scopes`. Admin-only, web only.",
+        "x-step-up": true
       }
     },
     "/api/gates/{phone}/api-keys/{id}": {
@@ -10919,7 +10961,9 @@
           "403": {
             "$ref": "#/components/responses/Forbidden"
           }
-        }
+        },
+        "description": "Immediately revokes the specified gate API key. Requires step-up confirmation. Admin-only, web only.",
+        "x-step-up": true
       }
     },
     "/api/gates/{phone}/delete-data": {
@@ -10994,8 +11038,13 @@
           },
           "403": {
             "$ref": "#/components/responses/Forbidden"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
           }
-        }
+        },
+        "description": "In one database transaction, deletes stored rows for the gate across cascading gate-scoped tables (including bridge devices, `bridge_ota_releases`, prefs, history, schedules, `schedule_runs`, cameras, snapshots, notes, transaction history, working copy, cloud operations and snapshots, SSO providers, access rows, `gate_share_invites`, API keys, webhooks, `alexa_event_outbox`, portal records, branding, domains, and email settings), clears `SET NULL` references (including `gate_jobs.phone`), and removes linked SSO `user_identities`. `bridge_audit_log` rows remain. After the transaction commits, deletes `media/<phone>/`; if file cleanup fails partially, the response still succeeds with `filesError` set. Physical gate panel data is untouched. Requires `{ confirm: true }`, step-up confirmation, and returns `409` while any job, relay call, snapshot run, or schedule is running. Admin-only, web only.",
+        "x-step-up": true
       }
     },
     "/api/gates/{phone}/residents/{code}/resend-invite": {
@@ -11572,7 +11621,7 @@
             }
           },
           "503": {
-            "description": "The gate is offline right now (`BRIDGE_OFFLINE_RESIDENT` when a Serial Bridge is offline, not ready, busy, missing, or revoked), or the server is restarting (`SERVER_RESTARTING`).",
+            "description": "The gate is offline right now (`BRIDGE_OFFLINE` when a Serial Bridge is offline, not ready, busy, missing, or revoked), or the server is restarting (`SERVER_RESTARTING`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -16162,7 +16211,8 @@
               }
             }
           }
-        }
+        },
+        "description": "Reports current reachability and commanded lock state for an Alexa-granted gate endpoint. Returns `404 ALEXA_DISABLED` when the optional Alexa integration is not configured on the server."
       }
     },
     "/api/alexa/endpoints/{endpointId}/unlock": {
@@ -18866,7 +18916,7 @@
         }
       },
       "BridgeOffline": {
-        "description": "Service Unavailable (`AC-30`: `BRIDGE_OFFLINE` when the bridge is not connected, or `BRIDGE_NOT_READY` / `BRIDGE_BUSY` / `BRIDGE_RADIO_LINE_BUSY` / `BRIDGE_USB_UNPLUGGED`, or `SERVER_RESTARTING` when the server is restarting).",
+        "description": "Service Unavailable (`AC-30`: `BRIDGE_OFFLINE` when the bridge is not connected, or `BRIDGE_NOT_READY` / `BRIDGE_RADIO_LINE_BUSY` / `BRIDGE_USB_UNPLUGGED`, or `SERVER_RESTARTING` when the server is restarting).",
         "content": {
           "application/json": {
             "schema": {
@@ -19963,7 +20013,8 @@
             "type": "boolean",
             "description": "Whether the DK Cloud overlay is enabled on this gate."
           }
-        }
+        },
+        "description": "Summary metadata for a managed gate returned by `GET /api/gates`, `GET /api/gates/{phone}`, and `GET /api/session`. Never includes master codes, DKS logins, or direct-link target fields (`dksPhone`, `netHost`, `netPort`, `serialDevice`, `serialBaud`, `bridgeDevice`, `bridge`). Contains `phoneNumber`, `siteName`, `addedAt`, `role`, branding URLs (`logoUrl`, `logoDarkUrl`, `bannerUrl`, `bannerDarkUrl`, `logoMode`, `logoSlug`), `customDomain`, `connType`, `systemFamily`, `boardInfo`, `capabilities` (`GateCapabilities`), `openableRelays`, `boardModel`, `boardRevision`, `memPlus`, and `dkCloudEnabled`."
       },
       "Job": {
         "type": "object",
@@ -22625,7 +22676,7 @@
       },
       "GateCapabilities": {
         "type": "object",
-        "description": "What a gate's hardware family and connection type allow.",
+        "description": "Server-computed capability flags describing what a gate's hardware family (`series30`, `series4e`, `series1812`), connection type, and optional board profile allow. Clients consume these flags instead of hardcoding board-family rules. On `series1812`: `areaCodeModes` is empty, `maxRelays: 8`, `builtInRelays: 2`, `maxDirectorySlots: 100`, `imageSizeBytes: 6144`, `entryCodeDigits: 5`, `supportsCards`/`supportsSecurityLevels`/`supportsTracker`/`supportsElevators`/`supportsApb`/`supportsAreaCodes`/`supportsDirDigits`/`supportsHiddenDirectory` are `false`, `supportsFlashCodes`/`supportsCallForward`/`supportsDnd`/`supportsBoardEmail`/`supportsDeviceTypes`/`supportsResidentTimeZones` are `true`, and `writesEnabled` mirrors `dks.enable1812Writes` (default `false`).",
         "required": [
           "systemFamily",
           "liveRelays",
@@ -23298,10 +23349,8 @@
           "BRIDGE_RADIO_UNVERIFIED",
           "BRIDGE_RADIO_QUERY_UNSUPPORTED",
           "BRIDGE_ADMIN_BUSY",
-          "BRIDGE_ADMIN_IN_FLIGHT",
           "BRIDGE_IN_USE",
           "BRIDGE_NOT_REGISTERED",
-          "BRIDGE_BUSY",
           "BRIDGE_RADIO_REJECTED",
           "BRIDGE_RADIO_NO_ENTRY",
           "BRIDGE_RADIO_NO_REPLY",
@@ -26074,6 +26123,291 @@
             }
           }
         ]
+      },
+      "AccessAuditDormantEntry": {
+        "type": "object",
+        "required": [
+          "directoryCode",
+          "name",
+          "type",
+          "entryCode",
+          "cards",
+          "lastSeen",
+          "totalEvents"
+        ],
+        "properties": {
+          "directoryCode": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string"
+          },
+          "entryCode": {
+            "type": "string"
+          },
+          "cards": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "lastSeen": {
+            "type": ["string", "null"],
+            "format": "date-time"
+          },
+          "totalEvents": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      },
+      "AccessAuditDormantCard": {
+        "type": "object",
+        "required": ["cardNumber", "directoryCode", "name", "type", "lastSeen", "totalEvents"],
+        "properties": {
+          "cardNumber": {
+            "type": "string"
+          },
+          "directoryCode": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string"
+          },
+          "lastSeen": {
+            "type": ["string", "null"],
+            "format": "date-time"
+          },
+          "totalEvents": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      },
+      "AccessAuditDormantCode": {
+        "type": "object",
+        "required": ["entryCode", "directoryCode", "name", "type", "lastSeen", "totalEvents"],
+        "properties": {
+          "entryCode": {
+            "type": "string"
+          },
+          "directoryCode": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string"
+          },
+          "lastSeen": {
+            "type": ["string", "null"],
+            "format": "date-time"
+          },
+          "totalEvents": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      },
+      "AccessAuditUnknownCard": {
+        "type": "object",
+        "required": [
+          "cardNumber",
+          "uses",
+          "admits",
+          "denies",
+          "lastSeen",
+          "lastMinute",
+          "hasSnapshot"
+        ],
+        "properties": {
+          "cardNumber": {
+            "type": "string"
+          },
+          "uses": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "admits": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "denies": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "lastSeen": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "lastMinute": {
+            "type": "string"
+          },
+          "hasSnapshot": {
+            "type": "boolean"
+          }
+        }
+      },
+      "AccessAuditEntryCodeUsage": {
+        "type": "object",
+        "required": [
+          "entryCode",
+          "directoryCode",
+          "name",
+          "type",
+          "uses",
+          "distinctDays",
+          "offHoursUses",
+          "lastSeen",
+          "flagged"
+        ],
+        "properties": {
+          "entryCode": {
+            "type": "string"
+          },
+          "directoryCode": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string"
+          },
+          "uses": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "distinctDays": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "offHoursUses": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "lastSeen": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "flagged": {
+            "type": "boolean"
+          }
+        }
+      },
+      "AccessAuditTrafficDay": {
+        "type": "object",
+        "required": ["date", "admits", "denies"],
+        "properties": {
+          "date": {
+            "type": "string"
+          },
+          "admits": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "denies": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      },
+      "AccessAuditTraffic": {
+        "type": "object",
+        "required": ["totalEvents", "admits", "denies", "holds", "openCycles", "byHour", "byDay"],
+        "properties": {
+          "totalEvents": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "admits": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "denies": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "holds": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "openCycles": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "byHour": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          "byDay": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AccessAuditTrafficDay"
+            }
+          }
+        }
+      },
+      "AccessAuditReply": {
+        "type": "object",
+        "required": [
+          "days",
+          "dormant",
+          "dormantCards",
+          "dormantCodes",
+          "unknownCards",
+          "entryCodes",
+          "traffic"
+        ],
+        "properties": {
+          "days": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "dormant": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AccessAuditDormantEntry"
+            }
+          },
+          "dormantCards": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AccessAuditDormantCard"
+            }
+          },
+          "dormantCodes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AccessAuditDormantCode"
+            }
+          },
+          "unknownCards": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AccessAuditUnknownCard"
+            }
+          },
+          "entryCodes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AccessAuditEntryCodeUsage"
+            }
+          },
+          "traffic": {
+            "$ref": "#/components/schemas/AccessAuditTraffic"
+          }
+        }
       }
     }
   }

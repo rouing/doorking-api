@@ -1,0 +1,90 @@
+---
+title: 'HTTPS & Reverse Proxy'
+description: 'Configure Caddy On-Demand TLS, NGINX, MCP OAuth routing, Web Serial headers, and Kubernetes deployment rules.'
+---
+
+`doorking-api` binds to `127.0.0.1:8080` by default and does not terminate TLS. Place an HTTPS reverse proxy in front of it so passkeys, PWA service workers, OIDC callbacks, ESP32-P4 Serial Bridges, and Web Serial all operate over HTTPS.
+
+<Warning>
+  Never redirect `/api/bridge/v1` with any `3xx` response (no trailing-slash rule or domain
+  redirect). Bridges treat `3xx` as a refusal and back off for 30 minutes across restarts.
+</Warning>
+
+## Caddy with On-Demand TLS
+
+Caddy automatically obtains and renews Let's Encrypt certificates for `server.publicHost` and any verified per-gate custom domains (`gate_domains`), gated by the internal `GET /internal/caddy/ask` endpoint. Reference configs are committed at `api/docs/config/Caddyfile` and `api/docs/config/nginx.conf`.
+
+```caddyfile
+{
+  cert_issuer acme
+  on_demand_tls {
+    ask http://127.0.0.1:8080/internal/caddy/ask
+  }
+}
+
+(doorking_app) {
+  header {
+    Strict-Transport-Security "max-age=31536000"
+    X-Content-Type-Options nosniff
+    X-Frame-Options DENY
+    Referrer-Policy same-origin
+    -Server
+  }
+
+  @api path /api /api/* /.well-known/assetlinks.json /download /help /privacy
+  handle @api {
+    reverse_proxy 127.0.0.1:8080 {
+      flush_interval -1
+      stream_close_delay 5m
+    }
+  }
+
+  # Optional: uncomment when running doorking-mcp on 127.0.0.1:8081
+  # @mcp_oauth path /.well-known/oauth-authorization-server /authorize /token /register /revoke /oauth/*
+  # handle @mcp_oauth {
+  #   reverse_proxy 127.0.0.1:8080 {
+  #     flush_interval -1
+  #   }
+  # }
+  # @mcp path /mcp /mcp/* /.well-known/oauth-protected-resource /.well-known/oauth-protected-resource/*
+  # handle @mcp {
+  #   reverse_proxy 127.0.0.1:8081 {
+  #     flush_interval -1
+  #   }
+  # }
+
+  handle {
+    root * /var/www/doorking-web-ui
+    try_files {path} /index.html
+    file_server
+  }
+}
+
+gate.example.com {
+  import doorking_app
+}
+
+https:// {
+  tls {
+    on_demand
+  }
+  import doorking_app
+}
+```
+
+Key directives:
+
+- `flush_interval -1` streams SSE (`/events`) and live camera MJPEG without buffering.
+- `stream_close_delay 5m` keeps active Serial Bridge WebSockets (`/api/bridge/v1`) alive across Caddy reloads.
+- `cert_issuer acme` pins Let's Encrypt issuance.
+- Never expose `/internal/caddy/ask`, `/internal/allowed-hosts`, or `/internal/mcp/verify-token` publicly.
+- If you add a custom `Permissions-Policy` header, include `serial=(self)` so Chromium does not disable Web Serial (`navigator.serial`).
+
+After updating Caddy, set `"publicHost": "gate.example.com"` and `"trustProxy": true` in `config.json` (plus `PUBLIC_IP` or `customDomains.aTargets` for apex `A`/`AAAA` custom domain checks) and restart `doorking-api`.
+
+## Kubernetes Rules
+
+- Keep `doorking-api` at **`replicas: 1`**: live `BridgeLinks` WebSocket state and per-process coordination depend on a single API instance per deployment.
+- The reference Kubernetes manifests live in [`rouing/doorking-docker/k8s`](https://github.com/rouing/doorking-docker/tree/main/k8s) (not in `api/`).
+- [`k8s/ingress.yaml`](https://github.com/rouing/doorking-docker/blob/main/k8s/ingress.yaml) (`ingress-nginx`) sets `proxy-buffering: "off"` and `proxy-read-timeout: "3600"` for long-lived `/api/bridge/v1` sockets.
+- For Gateway API ([`k8s/httproute.yaml`](https://github.com/rouing/doorking-docker/blob/main/k8s/httproute.yaml)), verify that your Gateway controller preserves WebSocket `Upgrade` headers and long idle timeouts on `/api/bridge/v1` before setting `BRIDGE_ENABLED=true`.

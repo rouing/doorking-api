@@ -1,0 +1,83 @@
+---
+title: 'DoorKing Gate Manager API'
+description: 'Self-hosted Fastify REST API and PostgreSQL 18 backend for managing DoorKing Series 30, Series 4E, and 1812 Access Plus gates.'
+---
+
+DoorKing Gate Manager API (`rouing/doorking-api`) is the headless backend for the DoorKing Gate Manager suite. It manages resident directories, cards, board settings, transaction logs, live relays, camera footage, Resident Self-Service Portal workflows, ESP32-P4 Serial Bridges, and OAuth 2.1 authentication for MCP and Alexa integrations.
+
+<Visibility for="agents">
+
+Key architectural invariants for AI agents:
+
+- Authoritative REST contract: `docs7/openapi.json` (OpenAPI 3.1, served live at `GET /api/openapi.json` and `GET /api/docs/openapi.json`).
+- Working-copy edits (`POST`/`PUT`/`DELETE` on residents, settings, prefs) modify PostgreSQL only. Physical gate hardware changes occur through:
+  - **Send to gate** — manual (`POST /api/gates/{phone}/send`), scheduled sends, and resident-portal reroll/visibility auto-sends.
+  - **Live relay control** — hold/release (`PUT /api/gates/{phone}/relays`), pulse (`POST /api/gates/{phone}/relays/{relay}/pulse`), and timed auto-release.
+  - **Resident Portal Open** — `POST /api/portal/gates/{phone}/buzz`.
+  - **Alexa Smart Home unlock** — `/api/alexa/*`.
+  - **Web Serial (`local_serial`)** — browser-bridged leases (`POST /api/gates/{phone}/local-sync/begin`).
+- REST API error `code` values are `UPPER_SNAKE_CASE`; firmware wire reason codes stay `lower_snake_case`.
+- Named JSON properties use `camelCase`.
+- Board-family rules (Series 30, Series 4E, DoorKing 1812) live server-side and are exposed as `GateCapabilities` on `GateInfo` and `GET /api/gate-capabilities`.
+
+</Visibility>
+
+## Safety Model
+
+<Warning>
+  All other edits save to the server's working copy first. Physical gate panels change only through
+  **Send to gate** (manual, scheduled sends, and resident-portal reroll/visibility auto-sends),
+  **live relay hold/release/pulse** and **timed auto-release**, **Resident Portal Open**, **Alexa
+  Smart Home unlock**, and **Web Serial (`local_serial`)**.
+</Warning>
+
+Every gate stores two independent views in PostgreSQL:
+
+- **Base copy** — the last image pulled from the gate panel.
+- **Working copy** — staged edits from Admins and Editors awaiting review and **Send to gate**.
+
+Before a send runs, the server checks for duplicate directory codes, duplicate entry codes, duplicate cards, unresolved pull conflicts, and board-profile blockers.
+
+## Documentation Map
+
+<Columns cols={2}>
+  <Card title="Quick Start" icon="rocket" href="/quickstart">
+    Install prerequisites, start the API server, create the first admin, and add a gate.
+  </Card>
+  <Card title="Installation & Deployment" icon="server" href="/install/requirements">
+    Configure PostgreSQL 18, `config.json`, systemd or Docker, HTTPS reverse proxy, and OIDC SSO.
+  </Card>
+  <Card title="Operator Manual" icon="book-open" href="/guides/signing-in-and-roles">
+    Manage residents, working-copy conflicts, live relays, cameras, schedules, and the Resident
+    Portal.
+  </Card>
+  <Card title="Architecture & Data" icon="database" href="/database/schema-tables">
+    Explore auth isolation, multi-tenancy, transports, CLI commands, and the PostgreSQL schema.
+  </Card>
+  <Card title="Board Protocols" icon="cpu" href="/boards/compatibility">
+    Check Series 30, Series 4E, and DoorKing 1812 support plus links to canonical bitmap maps.
+  </Card>
+  <Card title="API Reference" icon="code" href="/api-reference/introduction">
+    Review authentication modes, error codes, and the OpenAPI 3.1 endpoint reference.
+  </Card>
+</Columns>
+
+## Supported Hardware Families
+
+| Family                           | Models                                 | Wire Image                                                 | Entry Codes | Relays                                 |
+| -------------------------------- | -------------------------------------- | ---------------------------------------------------------- | ----------- | -------------------------------------- |
+| **Series 30** (`series30`)       | `1833`, `1834`, `1835`, `1837`, `1838` | `131,072` B `FULLHTTP.BIN` (128 B blocks)                  | 4 digits    | Up to 19 (`0`–`18` with Tracker)       |
+| **Series 4E** (`series4e`)       | `1803PC`, `1815`, `1817`, `1818`       | `131,072` B `FULLHTTP.BIN` (10-AC Series 30 wire protocol) | 4 digits    | 2–3 built-in (no live relays)          |
+| **DoorKing 1812** (`series1812`) | `1812 Access Plus` (`1971`/`1974`)     | `6,144` B `data1812.bin` (64 B blocks)                     | 5 digits    | Up to 8 (`0`–`7`, 2 built-in + 6 exp.) |
+
+See [Hardware Compatibility](/boards/compatibility) for exact connection types, revision notes, and the `dks.enable1812Writes` safety switch.
+
+## Runtime Companion Endpoints
+
+When deployed, `doorking-api` also serves standalone documentation and integration endpoints directly on its HTTP port:
+
+- `GET /help` — operator manual rendered from tracked `api/docs/MANUAL.md`.
+- `GET /privacy` — privacy policy rendered from tracked `api/docs/PRIVACY.md` (mirrored verbatim at [Privacy Policy](/privacy)).
+- `GET /api/openapi.json` and `GET /api/docs/openapi.json` — live OpenAPI 3.1 JSON spec.
+- `GET /api/docs` — self-hosted Swagger UI for live same-origin API calls against your own server.
+- `GET /.well-known/assetlinks.json` and `GET /download` — Android App Links verification and optional APK download.

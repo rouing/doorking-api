@@ -35,10 +35,10 @@ export function docsRoutes(modules: Modules): Route[] {
   const MANUAL = path.join(HERE, '..', 'docs', 'MANUAL.md');
   const PRIVACY = path.join(HERE, '..', 'docs', 'PRIVACY.md');
   /**
-   * The API-key routes as OpenAPI 3.1 (docs/openapi.json, kept in step with ROUTES by a test) and a Swagger UI page
+   * The API-key routes as OpenAPI 3.1 (docs7/openapi.json, kept in step with ROUTES by a test) and a Swagger UI page
    * for it at /api/docs, served from node_modules/swagger-ui-dist (no CDN, so the CSP stays 'self').
    */
-  const DOCS_DIR = path.join(HERE, '..', 'docs');
+  const DOCS7_DIR = path.join(HERE, '..', 'docs7');
   const SWAGGER_DIR = path.join(HERE, '..', 'node_modules', 'swagger-ui-dist');
   const SWAGGER_FILES: Record<string, string> = {
     'swagger-ui.css': 'text/css',
@@ -163,7 +163,7 @@ export function docsRoutes(modules: Modules): Route[] {
 
     // The API-key routes as OpenAPI (public: it holds no data) and the browsable docs page.
     route('GET', '/api/openapi.json', 'public', ({ reply }) =>
-      noCacheFile(reply, 'openapi.json', DOCS_DIR, 'application/json; charset=utf-8'),
+      noCacheFile(reply, 'openapi.json', DOCS7_DIR, 'application/json; charset=utf-8'),
     ),
     route('GET', '/api/docs', 'public', ({ reply }) =>
       reply.header('Cache-Control', 'no-cache').type('text/html; charset=utf-8').send(DOCS_PAGE),
@@ -173,7 +173,7 @@ export function docsRoutes(modules: Modules): Route[] {
     ),
     route('GET', '/api/docs/:file', 'public', ({ params, reply }) => {
       if (params.file === 'openapi.json')
-        return noCacheFile(reply, 'openapi.json', DOCS_DIR, 'application/json; charset=utf-8');
+        return noCacheFile(reply, 'openapi.json', DOCS7_DIR, 'application/json; charset=utf-8');
       if (params.file === 'init.js')
         return reply
           .header('Cache-Control', 'no-cache')

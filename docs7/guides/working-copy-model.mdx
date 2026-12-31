@@ -1,0 +1,69 @@
+---
+title: 'Working Copy Model'
+description: 'How Pull, Stage, conflict resolution, dropped edits, send previews, and Send to gate protect DoorKing panels.'
+---
+
+DoorKing Gate Manager separates server-side editing from physical panel writes. Every managed gate stores both a **base copy** (the last pulled image) and a **working copy** (staged edits saved in PostgreSQL).
+
+<Visibility for="agents">
+Key working-copy invariants for AI agents:
+- `GET /api/gates/{phone}/working-copy` returns `{ exists, edited, portalReconcilePending, nonBinaryPending, conflicts, files }`. Keep `portalReconcilePending` and `nonBinaryPending` distinct from binary `edited`.
+- On a residents pull (`POST /api/gates/{phone}/pull` with `{ "what": "residents" }`), the server rebases unsent edits (resident by directory code, card by card number, setting by key) on top of the fresh gate image.
+- Items changed differently on the gate and in the working copy become **conflicts**; the working copy preserves its value until resolved via `POST /api/gates/{phone}/working-copy/conflicts` (`{ kind, key, choice: "mine" | "gate" }`).
+- If directory-code digits or area-code mode changed (on the gate or in the working copy), the pull accepts the gate's layout and **drops** unsent changes (logged in the pull job log).
+- `POST /api/gates/{phone}/send` requires `confirm: true`; MCP grants must also pass `expectedDiffHash` matching `GET /api/gates/{phone}/send` `diffHash` (`400`/`409 MCP_GUARDRAIL_VIOLATION` on missing/drifted hash).
+- `DELETE /api/gates/{phone}/working-copy` (Reset to gate) returns `409` while any send or Web Serial lease is running.
+- On DoorKing 1812 while `dks.enable1812Writes` is `false`, `GET /send` returns `200` with 64-byte `changedBlocks`, while `POST /send` returns `409`.
+</Visibility>
+
+## Lifecycle Diagram
+
+```mermaid
+flowchart LR
+  Gate["Physical Gate Panel"] -->|"POST /pull (residents)"| Base["Base Copy (PostgreSQL)"]
+  Base --> Rebase["Rebase Unsent Edits"]
+  Edits["Resident / Card / Setting Edits"] --> Working["Working Copy (PostgreSQL)"]
+  Working --> Rebase
+  Rebase -->|"Same item differs"| Conflict["Conflict Queue"]
+  Conflict -->|"POST /working-copy/conflicts"| Working
+  Rebase -->|"Dir digits or area-code mode changed"| Dropped["Accept Gate Layout (Drop Edits)"]
+  Dropped --> Working
+  Working -->|"GET /send (diffHash & blockers)"| Preview["Send Preview"]
+  Preview -->|"POST /send (Admin + step-up)"| Gate
+  Gate -.->|"Check pull verifies blocks"| Base
+```
+
+## Field Status Colors
+
+| Color        | Meaning                                               | Action                                                                 |
+| ------------ | ----------------------------------------------------- | ---------------------------------------------------------------------- |
+| **Blue**     | Modified in the current settings form, not saved yet. | Click **Save to working copy** or **Discard unsaved**.                 |
+| **Green**    | Saved in the working copy, awaiting transfer.         | Review via **Send to gate** preview; hover to compare with gate value. |
+| **No color** | Matches the last image pulled from the gate.          | No action needed.                                                      |
+
+## Pulling & Conflict Resolution
+
+A residents pull updates the base copy immediately and attempts to reapply unsent working-copy changes on top:
+
+1. **Matching keys:** Reapplied cleanly (residents by `directoryCode`, cards by card number, settings by field `key`).
+2. **Conflicting values:** Flagged in `conflicts` (`kind`: `"resident"`, `"card"`, or `"setting"`). The working copy keeps its value until an Editor or Admin resolves each item with `choice: "mine"` or `choice: "gate"` (`POST /api/gates/{phone}/working-copy/conflicts`). Every resolution is recorded in History.
+3. **Layout changes (dropped edits):** When directory-code digits or area-code mode changed on the gate or locally, the gate's layout wins and unsent changes are dropped so packed binary offsets stay valid. The pull job log states when this occurred.
+
+## Send Blockers & Verification
+
+Before `POST /api/gates/{phone}/send` (or Web Serial `POST /api/gates/{phone}/local-sync/begin` with `what: "send"`) executes, the server blocks with `409` if:
+
+- The working copy is missing required files.
+- Unresolved pull conflicts remain.
+- Duplicate directory codes, entry codes, or card numbers exist.
+- `sendBlockers` (`{ source: "board_profile" | "dk_cloud", code, change?, message }[]`) is non-empty (board profile mismatch or `SEND_UNSUPPORTED_DK_CLOUD`; `POST /local-sync/begin` with `what: "send"` also refuses DK Cloud gates with `409 SEND_UNSUPPORTED_DK_CLOUD`).
+- On `serial_bridge`, the packed image contains the radio AT command-mode escape sequence `+++\r\n` (`GET /send` reports `bridgeUnsafeSection`: `"header"`, `"names"`, `"phone"`, or `"cards"`, and `POST /send` returns `409` with `code: BRIDGE_IMAGE_UNSAFE`).
+- On `series1812`, `capabilities.writesEnabled` is `false` (`dks.enable1812Writes` off).
+- On `local_serial`, `capabilities.serverInitiated` is `false` (use Web Serial instead).
+- Another job, send, or profile edit is running (`stale-send` protection).
+
+`GET /api/gates/{phone}/send` also reports `portalReconcilePending` (latest DK Cloud send is unverified), `nonBinaryPending` (saved Tracker preferences differ from the last verified DK Cloud Tracker intent), and `clockWarning: true` when the next DK Cloud send will set the board clock.
+
+After sending, the server automatically pulls the gate image back to verify changed blocks. On direct links, a download-stamp mismatch aborts with `errorCode: "BOARD_CHANGED_OUT_OF_BAND"` unless a signed-in gate admin explicitly passes `forceOverwrite: true` (API keys and MCP sessions receive `403`). On DK Cloud gates, pre-apply portal snapshots can be inspected and restored into the working copy via `GET /api/gates/{phone}/cloud-snapshots` and `POST /api/gates/{phone}/cloud-snapshots/{id}/restore`.
+
+**Reset to gate** (`DELETE /api/gates/{phone}/working-copy`) drops all unsent edits and conflicts immediately unless a send or Web Serial lease is active (`409`).

@@ -2992,7 +2992,7 @@ describe('DK Cloud setup routes (sidecar enabled)', { timeout: 60000 }, () => {
 
   test('runtime job, preview and cache replies match OpenAPI', async () => {
     const spec = JSON.parse(
-      fs.readFileSync(path.join(import.meta.dirname, '..', 'docs', 'openapi.json'), 'utf8'),
+      fs.readFileSync(path.join(import.meta.dirname, '..', 'docs7', 'openapi.json'), 'utf8'),
     ) as Record<string, unknown>;
     const resolveRef = (ref: string): Record<string, unknown> => {
       let cur: unknown = spec;

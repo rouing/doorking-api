@@ -8,7 +8,7 @@
  * (src/gate-list.ts), which every DKS call for that gate uses. Gate routes are scoped by path
  * (/api/gates/<phone>/...) and by the user's role on the gate: admin or readonly (see the route scopes).
  * Scheduled transfers run here, unattended. After each transactions pull, camera snapshots are saved for gates
- * with camera settings (see src/cameras.ts). The REST API is documented in docs/API.md.
+ * with camera settings (see src/cameras.ts). The REST API is documented in docs7/openapi.json.
  */
 import * as dk from '../index.ts';
 import { Application } from './app.ts';

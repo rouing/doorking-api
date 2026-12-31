@@ -1,0 +1,42 @@
+---
+title: 'Board Memory & Bitmaps'
+description: 'Overview of Series 30, Series 4E, and DoorKing 1812 binary file layouts with links to canonical bitmap specifications.'
+---
+
+DoorKing panels store configuration, directories, credentials, and transaction logs as fixed-layout binary images transferred in block units (`128`-byte blocks on Series 30/4E, `64`-byte blocks on DoorKing 1812).
+
+## File Geometry Comparison
+
+| Family                     | Settings / Directory Image                                                                                                                     | Transaction Buffer                                             | Key Geometry Notes                                                                      |
+| -------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------- | --------------------------------------------------------------------------------------- |
+| **Series 30 (255-AC)**     | `131,072` B (`FULLHTTP.BIN`): `names.bin` (`64,000` B) + `0x1380` `0xFF` pad (`4,992` B) + `phone.bin` (`30,080` B) + `cards.bin` (`32,000` B) | `100,006` B (`rcv_out.bin`)                                    | Directory at `0x0F80`, 255 area codes at `0x0A41..0x0C3E` (`S1`).                       |
+| **Series 30 (10-AC) & 4E** | Same `131,072` B wire stream; non-IP `names.bin` is `63,104` B (dir @ `0x0C00`), IP/wire is `64,000` B (dir @ `0x0F80`)                        | `100,006` B (`rcv_out.bin`)                                    | 10 area codes at `0x0044..0x0057` (`S2` IP / `S3` non-IP).                              |
+| **DoorKing 1812**          | `6,144` B (`data1812.bin`, `96 × 64` B blocks)                                                                                                 | `6,528` B (`RCV_OUT.BIN`, `500 × 13` B records w/ `emailSent`) | 100 resident/device slots @ `0x06C1..0x178C` (43 B stride); net/MAC @ `0x17D4..0x17E8`. |
+
+<Note>
+  The `4,992`-byte (`0x1380`) gap between `names.bin` and `phone.bin` in Series 30/4E full streams
+  is pure `0xFF` padding. There is no `EXTRA.BIN` file.
+</Note>
+
+## Common Series 30 Encodings
+
+| Type                    | Size  | Representation                                                          |
+| ----------------------- | ----- | ----------------------------------------------------------------------- |
+| `digit` / `tone`        | `1` B | `00`–`09` (`01`–`09` tone); `FF` = blank                                |
+| `BCD` / `BE16`          | `2` B | Packed decimal or big-endian 16-bit integer; `FF FF` = blank            |
+| `on/off` / `digit flag` | `1` B | `00` = on / `FF` = off (or `01` = on / `0A` = off)                      |
+| `day mask`              | `1` B | MSB-first Sun (`0x80`) through Sat (`0x02`); `FF` = unset               |
+| `time`                  | `2` B | Hour (`0x80` set, `+0x20` PM, low 5 bits BCD `1`–`12`), then BCD minute |
+| `Unix time`             | `4` B | Little-endian seconds since `1970-01-01` UTC                            |
+
+Card numbers occupy `00000`–`65405`; `65406`–`65407` (`0xFF7E`–`0xFF7F`) are unused reserved values and `65408`–`65535` (`0xFF80`–`0xFFFF`) are board status codes.
+
+## Canonical Bitmap Specifications (GitHub)
+
+Detailed byte-offset maps remain tracked in `api/docs/` alongside the codecs (`src/board-files.ts`, `src/gate-settings.ts`, `src/board-1812.ts`, `src/settings-1812.ts`):
+
+- **Series 30 address map:** [`api/docs/BITMAP.md`](https://github.com/rouing/doorking-api/blob/main/docs/BITMAP.md)
+- **DoorKing 1812 (`data1812.BIN` & `RCV_OUT.BIN`):** [`api/docs/BITMAP-1812.md`](https://github.com/rouing/doorking-api/blob/main/docs/BITMAP-1812.md)
+- **Series 4E packer deltas:** [`api/docs/BITMAP-40E.MD`](https://github.com/rouing/doorking-api/blob/main/docs/BITMAP-40E.MD)
+- **1803PC / legacy Plain 40 & 50 Series teardown:** [`api/docs/BITMAP-1803PC.MD`](https://github.com/rouing/doorking-api/blob/main/docs/BITMAP-1803PC.MD)
+- **DoorKing32 verification log:** [`api/docs/BITMAP-VALIDATION.md`](https://github.com/rouing/doorking-api/blob/main/docs/BITMAP-VALIDATION.md)

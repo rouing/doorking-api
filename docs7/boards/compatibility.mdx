@@ -1,0 +1,56 @@
+---
+title: 'Hardware Compatibility'
+description: 'Supported Series 30, Series 4E, and DoorKing 1812 Access Plus models, capabilities, firmware bytes, and transport rules.'
+---
+
+DoorKing Gate Manager models every control board behind server-side `GateFamilyAdapter` profiles and exposes resolved feature flags as `GateCapabilities` (returned inside `GateInfo` and `GET /api/gate-capabilities`). Clients never hardcode family rules.
+
+<Visibility for="agents">
+
+Key board-family invariants for AI agents:
+
+- Always read `GateCapabilities` returned by the API before assuming relay, card, area-code, write, or serial-baud support.
+- `systemFamily` is immutable after gate creation (`PUT /api/gates/{phone}/login` returns `400` if changed).
+- `series1812` defaults to `capabilities.writesEnabled === false` (`dks.enable1812Writes` / `DKS_ENABLE_1812_WRITES`). Working-copy edits remain allowed; sends return `409`.
+- `series4e` allows only `im_server_modem`, `rs232`, and `local_serial`, with `liveRelays: false` and `areaCodeModes: [10]`.
+- Canonical reverse-engineering matrix: `api/docs/COMPATIBILITY.md` on GitHub.
+
+</Visibility>
+
+## Family Capabilities Summary
+
+| Capability                                              | Series 30 (`series30`)                                                                      | Series 4E (`series4e`)                                                                                | DoorKing 1812 (`series1812`)                                              |
+| ------------------------------------------------------- | ------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------- |
+| **Models**                                              | `1833`, `1834`, `1835`, `1837`, `1838`                                                      | `1803PC`, `1815`, `1817`, `1818`                                                                      | `1812 Access Plus` (`1000`–`9999`, compat `AA`)                           |
+| **Wire firmware range**                                 | `0x1F`–`0x32`                                                                               | `0x15`–`0x1E`                                                                                         | Board ID `1971`/`1974` (`4`-digit)                                        |
+| **Allowed `connType`**                                  | All 8 types                                                                                 | `im_server_modem`, `rs232`, `local_serial`                                                            | `dks_cellular`, `im_server_modem`, `network_tcp`, `rs232`, `local_serial` |
+| **Image size**                                          | `131,072` B (`FULLHTTP.BIN`)                                                                | `131,072` B (`FULLHTTP.BIN`)                                                                          | `6,144` B (`data1812.bin`)                                                |
+| **Entry code digits**                                   | `4`                                                                                         | `4`                                                                                                   | `5`                                                                       |
+| **Directory slots**                                     | Up to 3,000+ (memory dependent)                                                             | 10-AC Series 30 layout                                                                                | `100` (`01`–`50` directory, `dev-51`–`dev-100` device-only)               |
+| **Max / built-in relays**                               | `maxRelays: 19` (`3` on `1834`), `builtInRelays: 3`; `supportsRelay0: false` on `1834` only | `maxRelays: 19` (`3` with `memPlus: "N"`), `builtInRelays: 3`; `supportsRelay0: false` on `1818` only | `maxRelays: 8`, `builtInRelays: 2`; `supportsRelay0: false` on none       |
+| **Live relays**                                         | Yes (except `im_server_modem`, `local_serial`, rev `< Y`)                                   | No (`liveRelaysReason: "family"`)                                                                     | `dks_cellular` & `network_tcp` only                                       |
+| **Area codes**                                          | `10` or `255` (`Rev E+`)                                                                    | `10` only                                                                                             | None (`areaCodeModes: []`)                                                |
+| **Cards / Security Levels / APB / Elevators / Tracker** | Yes (except `1834` strips them)                                                             | Yes with `memPlus: "Y"` (no APB)                                                                      | No (single device per slot + time zones `T0`–`T6`)                        |
+| **Write safety switch**                                 | Always enabled                                                                              | Always enabled                                                                                        | `dks.enable1812Writes` (default `false`)                                  |
+
+Standalone **1812 Plus** and keypad-only **1812 Classic** panels cannot be programmed from a computer and are not supported. Plain 40 (`0x0A`–`0x14`) and 50 Series (`1852`–`1857`) require legacy DoorKing RAM 5.6 and are documented for reference only.
+
+## Important Board Profile Notes
+
+- **Series 30 baud rates:** Rev `A`–`L` (`1833`/`1835`/`1837`) and Rev `A`–`K` (`1838`) run at `9600` baud. `19200` baud starts at Rev `M+` (`1833`/`1835`/`1837`) and Rev `L+` (`1838`).
+- **Model `1834` vs `1838` Relay 0:** `1834` sets `supportsRelay0: false` and strips cards, security levels, APB, elevators, and Tracker. DoorKing's own documents conflict on `1838` Relay 0, so the API deliberately keeps Relay 0 visible on `1838`.
+- **Series 4E `memPlus`:** Setting `memPlus: "N"` caps relays to `3` and disables cards, security levels, elevators, and Tracker. Model `1818` sets `supportsRelay0: false` and rides generic `4E`.
+
+<Warning>
+  **DoorKing 1812 write safety (`dks.enable1812Writes` / `DKS_ENABLE_1812_WRITES`):** 1812 sends and
+  the post-send check pull are unverified on physical hardware. Changing this flag requires a server
+  restart. Existing `send` schedules skip while it is off, and turning it off stops all 1812 sends
+  immediately.
+</Warning>
+
+- **1812 firmware quirks (`boardInfo.notices[]`):** Flags board-specific constraints such as
+  `fw_smtp_port_25_only`, `fw_speaker_always_on`, and `fw_no_192_168_smtp`.
+- **Direct TCP defaults:** Port `1040` for Series 30 and port `1500` for DoorKing 1812
+  (`transports.network.allowedPorts` defaults to `[1040, 1500]`).
+
+For the full control-board P/N, jumper, revision, desktop software ladder, and RE evidence table, read [`api/docs/COMPATIBILITY.md`](https://github.com/rouing/doorking-api/blob/main/docs/COMPATIBILITY.md) on GitHub.

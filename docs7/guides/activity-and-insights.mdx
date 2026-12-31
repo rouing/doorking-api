@@ -1,0 +1,43 @@
+---
+title: 'Activity & Insights'
+description: 'Query gate transaction history, filter events, merge Resident Portal opens, and review security insights.'
+---
+
+Activity displays hardware transaction logs pulled from the gate (`tx_history`) merged with synthetic `Portal Open` events (`portal_events`) recorded by the Resident Self-Service Portal or Alexa unlocks.
+
+## Querying Activity (`GET /api/gates/{phone}/data`)
+
+Rows are returned newest-first in pages (default `limit: 2000`, max `10000`) using cursor `next` (passed back as `before`):
+
+| Query Parameter | Behavior                                                                                                                                                                                                                 |
+| --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `limit`         | Maximum hardware `tx_history` rows per page (`1`–`10000`, default `2000`). Merged in-window portal events can cause `rows.length` to slightly exceed `limit` while preserving an exact `tx_history` cursor without gaps. |
+| `before`        | Cursor token returned as `next` by the previous page.                                                                                                                                                                    |
+| `eventType`     | Exact case-insensitive event type match.                                                                                                                                                                                 |
+| `cardNumber`    | Exact match when `lookup === "card"`.                                                                                                                                                                                    |
+| `directoryCode` | Normalized directory code key filter.                                                                                                                                                                                    |
+| `from` / `to`   | ISO 8601 timestamp or Unix epoch milliseconds.                                                                                                                                                                           |
+| `query`         | Substring search across event, number, name, access, relay, and directory code.                                                                                                                                          |
+
+On `series1812` gates, each row includes an `emailSent` boolean indicating whether the board already sent its own notification email for that event. Names are resolved against the current working copy (`gate_residents`, `gate_cards`).
+
+Use **Download CSV** in the UI to export filtered activity rows. Matching camera snapshots and 2-minute clips are keyed by `minute` (`YYYYMMDD-HHMM`); see [Cameras & Snapshots](/guides/cameras).
+
+## Security Insights (`GET /api/gates/{phone}/audit`)
+
+Insights analyzes transaction history over `days` (`1`–`730`, default `90`) and returns `AccessAuditReply`:
+
+- `days` — selected analysis window length.
+- `dormant` — resident/directory entries with no recent gate activity.
+- `dormantCards` — cards with no recent gate activity.
+- `dormantCodes` — entry codes with no recent gate activity.
+- `unknownCards` — card numbers seen in events without a matching resident or vendor record.
+- `entryCodes` — entry code usage summaries (`uses`, `distinctDays`, `offHoursUses`, `lastSeen`, `flagged`).
+- `traffic` — aggregate counts and trends: `totalEvents`, `admits`, `denies`, `holds`, `openCycles`, `byHour`, and `byDay` (`{ date, admits, denies }[]`).
+
+## Resident Reports & Requests
+
+Gate staff review resident submissions from the Insights / admin queue:
+
+- **Suspicious activity reports:** `GET /api/gates/{phone}/suspicious-reports` and `POST /suspicious-reports/{id}/resolve` (admin).
+- **Directory change requests:** `GET /api/gates/{phone}/resident-requests` and `POST /resident-requests/{id}/review` (editor or admin; approving a `phone` request with `apply !== false` updates the working copy and logs History).

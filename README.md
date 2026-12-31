@@ -43,7 +43,7 @@ The screenshots below show the companion Web UI running against sample data (a f
 ### Gate Synchronization & Hardware Control
 
 - **Eight connection types, on-site Web Serial fallback & dual-panel support:** Supports DKS Cloud SOAP (**DKS Cellular** `dks_cellular`, **DKS Data over IP** `dks_data_ip`, **DKS VoIP Voice + Data** `dks_voip`, and **IM Server Modem** `im_server_modem` with incremental `last_tx_marker` transaction pulls), opt-in server-side direct streams (**Network (TCP)** `network_tcp` for 1830-185 TCP/IP adapters on Series 30 or direct TCP on 1812, **RS-232 Direct** `rs232` for server-attached serial ports across Series 30, Series 4E, and 1812, and **Serial Bridge** `serial_bridge` on Series 30 only), client-bridged **Local RS-232 (Web Serial)** (`local_serial`, syncing `131,072`-byte `FULLHTTP.BIN` board images, `100,006`-byte `rcv_out.bin` transaction buffers, and live relay commands from a desktop Chromium browser with a USB-to-RS-232 adapter—both for offline `local_serial` gates and as an on-site fallback on any existing gate), and dual-panel sites sharing one DKS System Phone (`dksPhone` with synthetic `900...` gate keys).
-- **Series 4E & per-gate board profiles:** Supports **Series 4E** controllers (`1803PC`, `1815`, `1817`, `1818`) over `im_server_modem`, `rs232`, and `local_serial` with server-published capabilities. Each gate can store an optional board profile (`boardModel`, `boardRevision`, and `memPlus` on Series 4E) used to determine available features, relay availability, baud rates, and send-time `profileBlockers`.
+- **Series 4E & per-gate board profiles:** Supports **Series 4E** controllers (`1803PC`, `1815`, `1817`, `1818`) over `im_server_modem`, `rs232`, and `local_serial` with server-published capabilities. Each gate can store an optional board profile (`boardModel`, `boardRevision`, and `memPlus` on Series 4E) used to determine available features, relay availability, baud rates, and send-time `sendBlockers`.
 - **DoorKing 1812 Access Plus support:** The handshake accepts any 4-digit system ID (`1000`–`9999`; `1971` on known boards, logging a warning for others), and requires compatibility code `AA`. The standalone 1812 Plus and keypad-only 1812 Classic cannot be programmed from a computer and are not supported. Supports `series1812` gates over **DKS Cellular**, **IM Server Modem**, direct **Network (TCP)** (default port `1500`), **RS-232 Direct** (flow control off by default), and browser **Web Serial** (`local_serial`)—with 100 slots (50 directory + 50 device-only, auto-allocated on import when omitted), server-suggested 5-digit entry codes, 8 relays (`0`–`7`, board-derived relay names, Hold/Release live relays over `dks_cellular` and `network_tcp` including `'Unknown'` communication-error state), and 12 firmware-gated settings groups. Relays are tap-to-act with a manual refresh and are never polled in the background, because a direct `network_tcp` connection pauses the board's own transaction emails while it is open. Sending changes to a 1812 board is off by default (`dks.enable1812Writes: false`, env `DKS_ENABLE_1812_WRITES`): `POST /send` and `send` schedules return `409` and clients disable **Send**, while pulls, live relays, and working-copy edits keep working. The switch stays off by default until sends have been verified on physical 1812 hardware.
 - **Residents & vendors:** Manage directory codes, names, phone numbers, entry codes, card numbers (`00000`–`65405`, zero-padded to 5 digits), security levels, elevator floors, and local notes. Duplicate codes or numbers are flagged immediately, and sends are blocked until duplicates are resolved. Supports DoorKing Cloud CSV export.
 - **Board settings:** Configure display messages, relay behavior, hold-open schedules, holidays, security levels, facility codes, elevators, and anti-passback rules.
@@ -126,7 +126,7 @@ For a Compose build, [docker-compose.yml](docker-compose.yml) supplies the `npmr
 
 ### Configuration & Environment Variables
 
-Settings live in `config.json` (see [INSTALL.md](docs/INSTALL.md) for every field). For container and service deployments, database and network settings can also be supplied via environment variables:
+Settings live in `config.json` (see [docs7/install/bare-metal.mdx](docs7/install/bare-metal.mdx) for the complete configuration reference). For container and service deployments, database and network settings can also be supplied via environment variables:
 
 | Variable                                                        | Description                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | --------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -151,7 +151,7 @@ curl -H "Authorization: Bearer $KEY" http://localhost:8080/api/gates/5550100/res
 
 - **Interactive docs:** `http://localhost:8080/api/docs`
 - **OpenAPI 3.1 JSON:** `http://localhost:8080/api/openapi.json`
-- **Reference guide:** [docs/API.md](docs/API.md)
+- **API fundamentals:** [docs7/api-reference/introduction.mdx](docs7/api-reference/introduction.mdx)
 
 ### Command-Line Interface (`cli.ts`)
 
@@ -170,18 +170,18 @@ node cli.ts emails           # inspect outbound email delivery history
 
 ## Documentation
 
-| Document                                       | Audience                 | Contents                                                                                                                                     |
-| ---------------------------------------------- | ------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------- |
-| [docs/INSTALL.md](docs/INSTALL.md)             | Administrators           | System requirements, `config.json` reference, systemd/Windows services, HTTPS reverse proxy, OIDC SSO, updates, backups, and troubleshooting |
-| [docs/MANUAL.md](docs/MANUAL.md)               | Operators & Residents    | Plain-language user guide (also served in-app under **Help**)                                                                                |
-| [docs/API.md](docs/API.md)                     | Developers & Integrators | Authentication scopes, endpoints, request/response payloads, and curl examples                                                               |
-| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)   | Contributors             | Request lifecycle, DKS Cloud sync protocol, camera pipeline, security model, and directory structure                                         |
-| [docs/DB.md](docs/DB.md)                       | Contributors             | PostgreSQL schema, AES-256-GCM encryption boundaries, and table reference                                                                    |
-| [docs/BITMAP.md](docs/BITMAP.md)               | Hardware Developers      | Byte-level layout of Series-30 controller memory blocks                                                                                      |
-| [docs/BITMAP-1812.md](docs/BITMAP-1812.md)     | Hardware Developers      | Byte-level layout of DoorKing 1812 `data1812.BIN` images                                                                                     |
-| [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md) | Hardware Developers      | Control-board, firmware, desktop-software, transport, and bitmap compatibility matrix                                                        |
-| [docs/PRIVACY.md](docs/PRIVACY.md)             | Users & Administrators   | Privacy policy, telemetry opt-in details, and data retention                                                                                 |
-| [docs/openapi.json](docs/openapi.json)         | Tooling & Codegen        | Complete OpenAPI 3.1 specification                                                                                                           |
+| Document                                                                                 | Audience                 | Contents                                                                                                              |
+| ---------------------------------------------------------------------------------------- | ------------------------ | --------------------------------------------------------------------------------------------------------------------- |
+| [docs7/install/bare-metal.mdx](docs7/install/bare-metal.mdx)                             | Administrators           | Complete `config.json` and environment variable reference, optional static Web UI build, and systemd/Windows services |
+| [docs/MANUAL.md](docs/MANUAL.md)                                                         | Operators & Residents    | Plain-language user guide (also served in-app under **Help**)                                                         |
+| [docs7/api-reference/introduction.mdx](docs7/api-reference/introduction.mdx)             | Developers & Integrators | Authentication scopes, error conventions, working-copy lifecycle, and curl examples                                   |
+| [docs7/architecture/overview.mdx](docs7/architecture/overview.mdx)                       | Contributors             | Request lifecycle, DKS Cloud sync protocol, camera pipeline, security model, and directory structure                  |
+| [docs7/database/overview-and-encryption.mdx](docs7/database/overview-and-encryption.mdx) | Contributors             | PostgreSQL schema, AES-256-GCM encryption boundaries, and table reference                                             |
+| [docs/BITMAP.md](docs/BITMAP.md)                                                         | Hardware Developers      | Byte-level layout of Series-30 controller memory blocks                                                               |
+| [docs/BITMAP-1812.md](docs/BITMAP-1812.md)                                               | Hardware Developers      | Byte-level layout of DoorKing 1812 `data1812.BIN` images                                                              |
+| [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md)                                           | Hardware Developers      | Control-board, firmware, desktop-software, transport, and bitmap compatibility matrix                                 |
+| [docs/PRIVACY.md](docs/PRIVACY.md)                                                       | Users & Administrators   | Privacy policy, telemetry opt-in details, and data retention                                                          |
+| [docs7/openapi.json](docs7/openapi.json)                                                 | Tooling & Codegen        | Complete OpenAPI 3.1 specification                                                                                    |
 
 ## Security
 
@@ -191,7 +191,7 @@ node cli.ts emails           # inspect outbound email delivery history
 - **Step-up verification & server-admin separation:** Sensitive gate actions (sending changes, managing users or API keys, and editing DKS credentials) require a fresh WebAuthn passkey assertion, hardware biometric signature (`biometric_keys`), or MFA-verified OIDC session (and gates can opt into `requireStrongAdmin` to require strong sign-in for every admin action). Global operations such as `GET /api/admin/login-audit` and global bridge OTA uploads/deletes require `users.is_server_admin`, granted via `node cli.ts create-admin --server-admin` or `node cli.ts set-server-admin`.
 - **SSRF & direct-transport protection:** Outbound OIDC discovery, per-gate SMTP, and direct `network_tcp` gate connections resolve and pin DNS records while blocking loopback, link-local, and cloud metadata IP ranges. Direct TCP (`transports.network`, `allowedPorts` default `[1040, 1500]`) and RS-232 (`transports.serial`) links default to disabled (`false`), enforce CIDR/port/device allowlists, and keep direct-link target fields (`dksPhone`, `netHost`, `netPort`, `serialDevice`, `serialBaud`) restricted to `GET/PUT /api/gates/:phone/login`. Sending changes to DoorKing 1812 boards is an operator kill switch that defaults to off (`dks.enable1812Writes: false`, env `DKS_ENABLE_1812_WRITES`) until it has been verified on physical 1812 hardware.
 
-See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#security) for full details.
+See [docs7/architecture/auth-and-isolation.mdx](docs7/architecture/auth-and-isolation.mdx) for full details.
 
 ## Development & Tests
 
@@ -209,7 +209,7 @@ npm start                        # start the API server on http://127.0.0.1:8080
 CI (`.github/workflows/ci.yml`) also validates OpenAPI and structural rules:
 
 ```sh
-npx --yes @quobix/vacuum@0.43.0 lint -r .vacuum-ruleset.yaml --fail-severity error -d docs/openapi.json
+npx --yes @quobix/vacuum@0.43.0 lint -r .vacuum-ruleset.yaml --fail-severity error -d docs7/openapi.json
 npx --yes --package=@ast-grep/cli@0.51.3 -- ast-grep test --skip-snapshot-tests
 npx --yes --package=@ast-grep/cli@0.51.3 -- ast-grep scan
 ```
@@ -225,7 +225,7 @@ git config blame.ignoreRevsFile .git-blame-ignore-revs
 Contributions, bug reports, and pull requests are welcome. Before opening a pull request:
 
 1. Run `npm run format:check`, `npm run lint`, `npm run typecheck`, and `npm test` and confirm all pass.
-2. Update `docs/openapi.json` and `docs/API.md` if you add or modify any `/api/*` route, parameter, or response schema.
+2. Update `docs7/openapi.json` and matching `docs7/` guides if you add or modify any `/api/*` route, parameter, or response schema.
 3. Keep synthetic data only (never commit private hostnames, real phone numbers, IPs, or secrets).
 
 ## Related Repositories

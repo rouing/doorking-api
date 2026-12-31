@@ -1,0 +1,147 @@
+---
+title: 'API Reference Introduction'
+description: 'Conventions, authentication modes, Host/Origin checks, access levels, error codes, and curl examples for the DoorKing REST API.'
+---
+
+Every action in the DoorKing Web UI, Android app, Wear OS companion, Windows 11 desktop client, MCP server, and Alexa adapter calls this Fastify REST API. Endpoints are defined per area under `web/routes/` and joined in order by `createRoutes` in `web/modules.ts`.
+
+The authoritative machine-readable contract is OpenAPI 3.1 (`api/docs7/openapi.json`), served live at `GET /api/openapi.json` and `GET /api/docs/openapi.json` and browsable at `/api/docs` on your own instance.
+
+<Visibility for="agents">
+Critical API conventions for AI agents:
+- Use your own instance's `/api/docs` for live calls; Docs7 displays `https://gate.example.com` via `overlays/docs7-server.yaml` with `playground.display: "simple"` and `proxy: false`.
+- DoorKing enforces strict same-origin checks (`403 Forbidden origin` on non-GET cross-origin requests outside MCP public CORS paths and Apple social callback `POST /api/social/{id}/callback` with `Origin: null` or `https://appleid.apple.com`).
+- Default request body format is `Content-Type: application/json` (`10,000`-byte limit unless overridden). Exceptions: `application/x-www-form-urlencoded` on Alexa and MCP token/revoke/approve routes and `POST /api/social/{id}/callback`; `application/octet-stream` on bridge OTA release uploads; 32 KB limit on MCP dynamic registration (`/register`, `/oauth/register`).
+- REST error responses return `{ "error": string, "code"?: "UPPER_SNAKE_CASE" }`.
+- When an `Authorization` header is present, the cookie session (`sid`) is ignored.
+- Non-OpenAPI server utility routes: `GET /help`, `GET /privacy`, `GET /download`, `GET /.well-known/assetlinks.json`, `GET /api/openapi.json`, `GET /api/docs`, `GET /internal/caddy/ask`, `GET /internal/allowed-hosts`, and `POST /internal/mcp/verify-token`.
+</Visibility>
+
+<Info>
+  Hosted Docs7 shows synthetic server URL `https://gate.example.com` for copyable code examples. To
+  execute live authenticated requests, open `https://<your-host>/api/docs` on your own deployment.
+</Info>
+
+## Address, Host & Origin Rules
+
+- **Base URL:** `http://localhost:8080/api` (`server.port`) locally, or `https://<publicHost>/api` (and verified per-gate custom domains in `gate_domains`) behind an HTTPS reverse proxy.
+- **Host header check:** Requests must carry `Host` matching `localhost:<port>`, `127.0.0.1:<port>` (including dynamic port when launched with `--port 0`), an entry in `server.internalHosts` (`INTERNAL_HOSTS`), `server.publicHost`, or a verified domain in `gate_domains`. Other hosts receive `403 Forbidden host`.
+- **Origin header check:** Non-GET requests whose `Origin` header is not `http://localhost:<port>`, `http://127.0.0.1:<port>`, or `https://<allowed public or verified gate host>` receive `403 Forbidden origin`.
+- **Per-gate custom domains:** Requests arriving on a verified custom domain (such as `community.example.org`) automatically scope sign-in branding, initial session gate selection, WebAuthn RP ID, OIDC callbacks (`/api/sso/{id}/callback`), and SSO discovery to that gate.
+
+## Request Bodies & Limits
+
+By default, `POST` and `PUT` require `Content-Type: application/json` (`415` otherwise) with a JSON object body and a **10,000-byte** limit (`413 Request body too large`). Content-type, CORS, and Origin exceptions enforced in `web/requests.ts`:
+
+- **Form-encoded (`application/x-www-form-urlencoded`):** Required on Alexa OAuth routes (`/api/oauth/alexa/approve`, `/api/oauth/alexa/token`, `/api/oauth/alexa/revoke`) and MCP OAuth routes (`/token`, `/oauth/token`, `/revoke`, `/oauth/revoke`, `/oauth/approve`).
+- **Apple social callback (`POST /api/social/{id}/callback`):** Accepts `application/x-www-form-urlencoded` alongside JSON and allows `Origin: null` or `https://appleid.apple.com`.
+- **Binary upload (`application/octet-stream`):** Accepted alongside JSON on `POST /api/admin/bridge-ota/releases` and `POST /api/gates/{phone}/bridges/ota/releases`.
+- **MCP public CORS (`Access-Control-Allow-Origin: *`):** Enabled on `/.well-known/oauth-authorization-server`, `/register`, `/oauth/register`, `/token`, `/oauth/token`, `/revoke`, and `/oauth/revoke`.
+
+Route-specific body limits:
+
+| Route                                                                                  | Body Limit |
+| -------------------------------------------------------------------------------------- | ---------- |
+| `POST /register` & `POST /oauth/register`                                              | `32 KB`    |
+| `PUT /api/gates/{phone}/logo`                                                          | `1.5 MB`   |
+| `POST /api/gates/local-serial`                                                         | `512 KB`   |
+| `POST /api/gates/{phone}/login/local-serial`                                           | `512 KB`   |
+| `POST /api/gates/{phone}/local-sync/{leaseId}/complete`                                | `512 KB`   |
+| `POST /api/gates/{phone}/residents/import`                                             | `256 KB`   |
+| `POST /api/admin/bridge-ota/releases` & `POST /api/gates/{phone}/bridges/ota/releases` | `6 MB`     |
+
+Integer JSON fields enforce strict validation (`400` on non-integers, stringified numbers, booleans, or arrays). Resident `floor` accepts `""` or `null` to clear; CSV rows on `POST /api/gates/{phone}/residents/import` accept untyped row values.
+
+## Authentication Modes
+
+| Mode                      | Header / Cookie                                                      | Token Format                                                        | Lifetime & Scope                                                                                                                                |
+| ------------------------- | -------------------------------------------------------------------- | ------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Web cookie session**    | `Cookie: sid=...` (`HttpOnly`, `SameSite=Strict`, `Secure` on HTTPS) | Opaque token (SHA-256 hashed in `sessions`)                         | 30 min idle / 7 days max (`security.sessionIdleMinutes` / `sessionMaxHours`)                                                                    |
+| **Native bearer session** | `Authorization: Bearer dks_...`                                      | `dks_<64-hex>` (via `X-Client-Auth: bearer` on `POST /api/session`) | 90 days idle / 365 days max (`nativeSessionIdleDays` / `nativeSessionMaxDays`); also used for Alexa OAuth access tokens                         |
+| **Gate API key**          | `Authorization: Bearer dkg_...`                                      | `dkg_<12-hex>_<43-base64url>` (shown once on creation)              | Scoped to one gate, role (`admin`/`editor`/`readonly`), and optional `ApiKeyScope[]`; rejected on `webOnly` routes (`403`)                      |
+| **MCP OAuth 2.1 token**   | `Authorization: Bearer dkm_...`                                      | `dkm_<64-hex>` + rotating `dkr_<grantId>_<secret>_<mac>` refresh    | 1 hour access token backed by `oauth_grants.grant_data`; server-enforced `mcpGrant` scopes & per-relay limits; blocked from `/api/me/*` (`403`) |
+
+All 16 granular `ApiKeyScope` values: `gate:read`, `directory:read`, `directory:write`, `transactions:read`, `insights:read`, `history:read`, `settings:read`, `settings:write`, `gate:pull`, `gate:send`, `relays:read`, `relays:trigger`, `schedules:read`, `schedules:write`, `cameras:read`, `cameras:write`. Actions performed by an API key are recorded in gate History as `api:<key name>`.
+
+Every session carries `auth_class: "full" | "social_resident"`. Consumer social sign-in (`/api/social/*`) always creates a `social_resident` session (`strong_at = NULL`, `accountSecurityLocked = true`) limited to Resident Portal endpoints on gates where `allowSocialLogin !== false`. `POST /api/session/mint-bearer` is retired (`404`).
+
+## Access Levels
+
+| Level (`scope` in `ROUTES`) | Who May Call It                                                                       |
+| --------------------------- | ------------------------------------------------------------------------------------- |
+| `public`                    | Anyone (no credentials required)                                                      |
+| `user`                      | Any signed-in user                                                                    |
+| `gate`                      | Signed in with any role on `{phone}` (`admin`, `editor`, `readonly`); `404` otherwise |
+| `gate-editor`               | `admin` or `editor` role (or matching API key) on `{phone}`; `403` otherwise          |
+| `gate-admin`                | `admin` role (or `admin` API key) on `{phone}`; `403` otherwise                       |
+| `gate-resident`             | Resident Portal access (or `admin` role) on `{phone}`; `403` otherwise                |
+
+Routes marked **web only** refuse API keys regardless of role (`403`). Server-admin endpoints are `user`-scoped routes that check the account flag `isServerAdmin` (`users.is_server_admin = true`), returning `403 SERVER_ADMIN_REQUIRED` otherwise. Accounts flagged `must_change = true` receive `403` with `mustChangePassword: true` on all non-public routes except `PUT /api/me/password`.
+
+## Background Jobs & SSE
+
+Gate pulls and sends return `202` and execute asynchronously. Poll `GET /api/gates/{phone}/job` or subscribe to foreground Server-Sent Events:
+
+- `GET /api/gates/{phone}/events` (staff)
+- `GET /api/portal/gates/{phone}/events` (resident)
+
+Both streams send `: keepalive` every 25 seconds, re-verify session/key and gate/portal access every 4th tick (~100 s), and close immediately on revocation. Only one connection runs at a time per gate and per shared DKS login or direct link (`409` while running).
+
+For background Android sync alongside SSE, the server optionally sends silent FCM data messages (`web/push.ts`): `priority: "normal"`, `silent: true`, coalesced over a **2-second** window with `collapseKey: "gate-sync-<phone>"`, and `data: { type: "gate_sync", gatePhone, reason, sentAt }` where `reason` is `"job_done" | "relay_changed" | "buzz_done"`.
+
+## HTTP Status & Error Contract
+
+Responses use `{ "error": "message", "code"?: "UPPER_SNAKE_CASE" }`:
+
+For bridge and remote-admin error codes, see [Bridge and Remote Admin Error Codes](/architecture/transports#bridge-and-remote-admin-error-codes).
+
+| Status | Meaning                                                                                                                                 |
+| ------ | --------------------------------------------------------------------------------------------------------------------------------------- |
+| `400`  | Invalid input (including `MCP_GUARDRAIL_VIOLATION` and bridge OTA validation codes)                                                     |
+| `401`  | Not signed in, invalid/expired key or token, or DKS Cloud refused login                                                                 |
+| `403`  | Forbidden host/origin, insufficient role, `mustChangePassword`, `stepUp` required, `SERVER_ADMIN_REQUIRED`, or `CLOUD_WEB_DISABLED`     |
+| `404`  | Not found (gate, directory code, schedule, release, or `ALEXA_DISABLED` when Alexa is unconfigured)                                     |
+| `405`  | Wrong HTTP method (includes `Allow` header)                                                                                             |
+| `409`  | Conflict (connection/snapshot running, duplicate code/card, revert refused, `LAST_GATE_ADMIN`, `LAST_SERVER_ADMIN`, or bridge conflict) |
+| `413`  | Request body exceeded route limit                                                                                                       |
+| `415`  | `POST` or `PUT` missing the required `Content-Type` (`application/json` by default)                                                     |
+| `422`  | Unprocessable entity                                                                                                                    |
+| `429`  | Rate limit exceeded (sign-in throttling, passkey/SSO starts, or claim-code lockout)                                                     |
+| `500`  | Unexpected server error (fixed message; details remain in server logs)                                                                  |
+| `501`  | Not supported by the bridge's firmware                                                                                                  |
+| `502`  | Upstream failure (DKS Cloud, camera recorder, or bridge remote admin)                                                                   |
+| `503`  | Service unavailable (email off, missing `serialport` addon, `CLOUD_WEB_UNAVAILABLE`, or offline/busy bridge)                            |
+| `504`  | Gateway timeout (bridge remote admin timeout)                                                                                           |
+
+## End-to-End `curl` Example
+
+Store your gate API key in a mode `0600` header file rather than passing it on the command line:
+
+```bash
+printf 'Authorization: Bearer %s\n' "<your API key>" > key.hdr && chmod 600 key.hdr
+J='Content-Type: application/json'
+G='https://gate.example.com/api/gates/2145550100'
+
+curl -H @key.hdr "$G/residents/101"
+curl -H @key.hdr -X PUT -H "$J" -d '{"name":"Smith, J"}' "$G/residents/101"
+curl -H @key.hdr -X POST -H "$J" -d '{"what":"transactions"}' "$G/pull"
+curl -H @key.hdr "$G/job"
+curl -H @key.hdr "$G/data"
+```
+
+On Windows PowerShell, call `curl.exe` and pass JSON payloads from files via `-d "@body.json"`.
+
+## Utility & Internal Endpoints (Non-OpenAPI)
+
+| Method & Path                           | Access          | Purpose                                                                                          |
+| --------------------------------------- | --------------- | ------------------------------------------------------------------------------------------------ |
+| `GET /help`                             | `public`        | Operator guide rendered from `api/docs/MANUAL.md`                                                |
+| `GET /privacy`                          | `public`        | Privacy policy rendered from `api/docs/PRIVACY.md`                                               |
+| `GET /download`                         | `public`        | Signed Android APK download (`android.apkPath`; `404` when unset)                                |
+| `GET /.well-known/assetlinks.json`      | `public`        | Android Digital Asset Links (`android.packageName` & SHA-256 fingerprints)                       |
+| `GET /api/openapi.json`                 | `public`        | Live OpenAPI 3.1 specification (`docs7/openapi.json`)                                            |
+| `GET /api/docs`, `GET /api/docs/{file}` | `public`        | Self-hosted Swagger UI HTML and local static assets                                              |
+| `GET /internal/caddy/ask?domain=<host>` | Internal only   | O(1) Caddy On-Demand TLS domain verification (`200` allowed, `403` denied; no `X-Forwarded-For`) |
+| `GET /internal/allowed-hosts`           | Internal only   | Allowed host and custom-domain snapshot for `doorking-mcp`                                       |
+| `POST /internal/mcp/verify-token`       | Internal only   | Introspects `dkm_*` and `dkg_*` tokens for `doorking-mcp` (returns `404` externally)             |
+| `POST /api/session/mint-bearer`         | Retired (`404`) | Retired endpoint replaced by native OAuth 2.1 and `X-Client-Auth: bearer`                        |

@@ -156,7 +156,7 @@ export function createResidentOpen(deps: ResidentOpenDeps): ResidentOpenModule {
       restoreBuzzCooldown(key, prevBuzz);
       const failure = dk.gateCallFailure(err);
       const msg = dk.isDirectConnType(gate.connType)
-        ? dk.residentGateFailure(failure.status, failure.error, gate.connType)
+        ? dk.residentGateFailure(failure, gate.connType).error
         : failure.error;
       if (failure.status !== 409) {
         const onAuditErr = logged('gate', `Gate ${gate.phoneNumber}: failed buzz audit write`);

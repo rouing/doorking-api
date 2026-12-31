@@ -1126,13 +1126,13 @@ test(
           bearerRes.json.error,
           'Serial bridge gate connections are turned off on this server',
         );
-        assert.equal(bearerRes.json.code, undefined);
+        assert.equal(bearerRes.json.code, 'BRIDGES_OFF');
         assert.equal(cookieRes.status, 403, `cookie ${r.method} ${r.pattern}: ${cookieRes.text}`);
         assert.equal(
           cookieRes.json.error,
           'Serial bridge gate connections are turned off on this server',
         );
-        assert.equal(cookieRes.json.code, undefined);
+        assert.equal(cookieRes.json.code, 'BRIDGES_OFF');
         continue;
       }
 

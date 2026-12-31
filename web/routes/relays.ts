@@ -106,8 +106,8 @@ export function relaysRoutes(modules: Modules): Route[] {
             },
           ];
         } catch (err) {
-          const { status, error } = dk.gateCallFailure(err, { admin: gate.role === 'admin' });
-          return [status, { error }];
+          const { status, error, code } = dk.gateCallFailure(err, { admin: gate.role === 'admin' });
+          return [status, { error, ...(code ? { code } : {}) }];
         }
       });
     }),
@@ -256,9 +256,9 @@ export function relaysRoutes(modules: Modules): Route[] {
               recordCause: 'APP_INTERACTION',
             });
           }
-          const { status, error } = dk.gateCallFailure(err, { admin: gate.role === 'admin' });
+          const { status, error, code } = dk.gateCallFailure(err, { admin: gate.role === 'admin' });
           await record('failed', dk.scrubLinkTargets(error));
-          return [status, { error }];
+          return [status, { error, ...(code ? { code } : {}) }];
         }
         for (const [key, on] of Object.entries(desired)) {
           const relayNum = Number(key);
@@ -404,7 +404,9 @@ export function relaysRoutes(modules: Modules): Route[] {
               error: failure.error,
               ...(isLiveUnavailable
                 ? { code: dk.LIVE_RELAYS_UNAVAILABLE, reason: errReason ?? 'connection' }
-                : {}),
+                : failure.code
+                  ? { code: failure.code }
+                  : {}),
             },
           ];
         }

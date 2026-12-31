@@ -428,26 +428,52 @@ test('gateCallFailure / residentGateFailure: client statuses pass through, targe
   assert.equal(dk.gateCallFailure(Object.assign(new Error('x'), { status: 503 })).status, 503);
   assert.equal(dk.gateCallFailure(Object.assign(new Error('x'), { status: 400 })).status, 400);
   assert.equal(dk.gateCallFailure(Object.assign(new Error('x'), { status: 500 })).status, 502);
+  for (const [message, status, code] of [
+    [dk.BRIDGE_OFFLINE, 503, 'BRIDGE_OFFLINE'],
+    [dk.BRIDGE_NOT_READY, 503, 'BRIDGE_NOT_READY'],
+    [dk.BRIDGE_BUSY, 503, 'BRIDGE_BUSY'],
+    [dk.BRIDGE_IN_USE, 409, 'BRIDGE_IN_USE'],
+    [dk.BRIDGE_RADIO_UPDATE_MODE, 409, 'BRIDGE_RADIO_UPDATE_MODE'],
+  ] as const) {
+    assert.deepEqual(dk.gateCallFailure(linkError(message, status, undefined, code)), {
+      status,
+      error: message,
+      code,
+    });
+  }
+  assert.deepEqual(
+    dk.gateCallFailure(linkError(dk.BRIDGE_NO_ACK, 502, undefined, 'BRIDGE_NO_ACK')),
+    {
+      status: 502,
+      error: dk.BRIDGE_NO_ACK,
+    },
+  );
+  assert.deepEqual(
+    dk.gateCallFailure(
+      Object.assign(new Error('boom'), { status: 503, code: 'RATE_LIMIT_EXCEEDED' }),
+    ),
+    { status: 503, error: 'boom' },
+  );
   const raw = dk.gateCallFailure(
     new Error('connect ECONNREFUSED 10.0.0.5:1040 via /dev/ttyUSB0 or [fd00::1]:1040'),
   );
   assert.equal(raw.status, 502);
   assert.doesNotMatch(raw.error, /10\.0\.0\.5|ttyUSB0|fd00/);
-  assert.equal(
-    dk.residentGateFailure(403, 'x'),
-    'Direct gate connections are disabled for this gate on this server',
+  assert.deepEqual(dk.residentGateFailure({ status: 403, error: 'x' }), {
+    status: 403,
+    error: 'Direct gate connections are disabled for this gate on this server',
+  });
+  assert.deepEqual(dk.residentGateFailure({ status: 503, error: 'x' }), {
+    status: 503,
+    error: 'The gate serial driver is not available on this server',
+  });
+  assert.deepEqual(
+    dk.residentGateFailure({ status: 502, error: 'connect ECONNREFUSED 10.0.0.5:1040' }),
+    { status: 502, error: 'Could not reach the gate' },
   );
-  assert.equal(
-    dk.residentGateFailure(503, 'x'),
-    'The gate serial driver is not available on this server',
-  );
-  assert.equal(
-    dk.residentGateFailure(502, 'connect ECONNREFUSED 10.0.0.5:1040'),
-    'Could not reach the gate',
-  );
-  assert.equal(
-    dk.residentGateFailure(409, 'A gate connection is already running'),
-    'A gate connection is already running',
+  assert.deepEqual(
+    dk.residentGateFailure({ status: 409, error: 'A gate connection is already running' }),
+    { status: 409, error: 'A gate connection is already running' },
   );
 });
 
@@ -2413,18 +2439,39 @@ test('SB-3, UD-B9, residentGateFailure: bridge transport lockKey, push remapping
       connType: 'serial_bridge',
       bridgeDevice: deviceId,
     }),
-    (err: Error & { status?: number }) => err.status === 403 && err.message === dk.BRIDGES_OFF,
+    (err: Error & { status?: number; code?: string }) =>
+      err.status === 403 && err.message === dk.BRIDGES_OFF && err.code === 'BRIDGES_OFF',
   );
 
-  // residentGateFailure maps 503 on serial_bridge and 409 BRIDGE_REVOKED/NONE/IN_USE/BUSY to BRIDGE_OFFLINE_RESIDENT.
-  assert.equal(
-    dk.residentGateFailure(503, dk.BRIDGE_OFFLINE, 'serial_bridge'),
-    dk.BRIDGE_OFFLINE_RESIDENT,
+  // residentGateFailure projects the 5 B-1 codes and BRIDGE_NONE to 503 BRIDGE_OFFLINE; generic serial_bridge 503 and BRIDGES_OFF stay uncoded.
+  for (const [status, error, code] of [
+    [503, dk.BRIDGE_OFFLINE, 'BRIDGE_OFFLINE'],
+    [503, dk.BRIDGE_NOT_READY, 'BRIDGE_NOT_READY'],
+    [503, dk.BRIDGE_BUSY, 'BRIDGE_BUSY'],
+    [409, dk.BRIDGE_IN_USE, 'BRIDGE_IN_USE'],
+    [409, dk.BRIDGE_RADIO_UPDATE_MODE, 'BRIDGE_RADIO_UPDATE_MODE'],
+    [409, dk.BRIDGE_NONE, 'BRIDGE_NONE'],
+  ] as const) {
+    assert.deepEqual(dk.residentGateFailure({ status, error, code }, 'serial_bridge'), {
+      status: 503,
+      error: dk.BRIDGE_OFFLINE_RESIDENT,
+      code: 'BRIDGE_OFFLINE',
+    });
+  }
+  assert.deepEqual(dk.residentGateFailure({ status: 503, error: 'offline' }, 'serial_bridge'), {
+    status: 503,
+    error: dk.BRIDGE_OFFLINE_RESIDENT,
+  });
+  assert.deepEqual(
+    dk.residentGateFailure(
+      { status: 403, error: dk.BRIDGES_OFF, code: 'BRIDGES_OFF' },
+      'serial_bridge',
+    ),
+    {
+      status: 403,
+      error: 'Direct gate connections are disabled for this gate on this server',
+    },
   );
-  assert.equal(dk.residentGateFailure(503, dk.BRIDGE_BUSY), dk.BRIDGE_OFFLINE_RESIDENT);
-  assert.equal(dk.residentGateFailure(409, dk.BRIDGE_REVOKED), dk.BRIDGE_OFFLINE_RESIDENT);
-  assert.equal(dk.residentGateFailure(409, dk.BRIDGE_NONE), dk.BRIDGE_OFFLINE_RESIDENT);
-  assert.equal(dk.residentGateFailure(409, dk.BRIDGE_IN_USE), dk.BRIDGE_OFFLINE_RESIDENT);
 
   // DirectGateTransport push: TC-3 unsafe image refused before connecting, and post-body disconnect remaps to BRIDGE_LOST_DURING_SEND.
   const bridgeGate: dk.TransportGate = {

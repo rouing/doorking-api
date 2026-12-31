@@ -1,0 +1,38 @@
+---
+title: 'Troubleshooting'
+description: 'Quick fixes for common sign-in, sync, send, relay, camera, Serial Bridge, and DoorKing 1812 issues.'
+---
+
+Use this reference when an operator workflow fails or returns an unexpected error. Server logs are written as JSON Lines to `logs/server.jsonl` (or `journalctl -u doorking` under systemd).
+
+## Sign-In & Access
+
+| Symptom                            | Fix                                                                                                         |
+| ---------------------------------- | ----------------------------------------------------------------------------------------------------------- |
+| `403 Forbidden host`               | Open via `localhost:<port>`, `127.0.0.1:<port>`, `server.publicHost`, or a verified custom domain.          |
+| `403 Forbidden origin`             | Confirm `server.publicHost` matches the browser URL and use `https://` behind the reverse proxy.            |
+| `429 Too many failed sign-ins`     | Wait 15 minutes (limits: 5 per user+IP, 20 per IP, 50 per user globally).                                   |
+| `403 { mustChangePassword: true }` | Complete the required password change via `PUT /api/me/password`.                                           |
+| `403 { stepUp: true }`             | Confirm with a passkey, Android biometric key, or MFA-verified SSO session within `security.stepUpMinutes`. |
+
+## Pull, Working Copy & Send
+
+| Symptom                                       | Fix                                                                                                                                                                                                                                                                                      |
+| --------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `Anti-Passback Mismatch` or similar on pull   | Match **System Settings → Gate configuration** (`areaCodes`, `memorySize`, `antiPassBack`, `interface1816`) to the physical board.                                                                                                                                                       |
+| `Send` returns `409` with duplicates          | Resolve shared directory codes, entry codes, or card numbers shown on Residents/Vendors.                                                                                                                                                                                                 |
+| `Send` returns `409` with conflicts           | Open the conflict banner and pick `mine` or `gate` for each item.                                                                                                                                                                                                                        |
+| `BOARD_CHANGED_OUT_OF_BAND`                   | Another tool wrote to the board since the last pull; pull residents first or (gate admins only) pass `forceOverwrite: true`.                                                                                                                                                             |
+| `BRIDGE_IMAGE_UNSAFE` (`409` on `POST /send`) | A field contains `+++` followed by CRLF (the LoRa stick AT escape sequence). Edit the named section (`bridgeUnsafeSection`) before sending over `serial_bridge`. On pull, this fails asynchronously on `GET /job` with error text and no `errorCode`; pull once over Web Serial instead. |
+| `Send` disabled on DoorKing 1812 (`409`)      | `dks.enable1812Writes` (`DKS_ENABLE_1812_WRITES`) defaults to `false`. Working-copy edits continue to save normally.                                                                                                                                                                     |
+
+## Relays, Serial Bridge & Cameras
+
+| Symptom                                           | Fix                                                                                                                  |
+| ------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
+| `BRIDGE_OFFLINE` (`503`, including resident buzz) | Verify bridge power, network cable/Wi-Fi, and that `/api/bridge/v1` is not returning any `3xx` redirect.             |
+| `BRIDGE_NOT_READY`                                | Re-seat the USB-TO-LoRa stick (`1A86:55D3`) on the ESP32-P4 USB OTG port.                                            |
+| `BRIDGE_RADIO_NO_ENTRY` / `BRIDGE_RADIO_NO_REPLY` | Run **Recover radio** (`POST /bridges/{id}/radio/recover`) to exit AT command mode cleanly.                          |
+| `1812` relay shows `Unknown (comm error)`         | Status code `"2"` indicates an expansion relay board communication error; check power/cabling and tap **Refresh**.   |
+| Camera error after 3 tries                        | Check recorder `serial`, `username`, `password`, and P2P online status, plus `ffmpeg` availability.                  |
+| `503` on `rs232` gate                             | Install optional `npm install serialport` on the API host and verify `transports.serial.allowedDevices` permissions. |

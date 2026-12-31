@@ -109,7 +109,6 @@ export function scanBridgeImageForTrigger(
 }
 
 // --- SB-11 error texts ---
-export const BRIDGES_OFF = 'Serial bridge gate connections are turned off on this server';
 export const BRIDGE_OFFLINE =
   "The gate's bridge device is offline. Check its power and network cable; the gate can be reached again as soon as the bridge reconnects.";
 export const BRIDGE_NOT_READY =

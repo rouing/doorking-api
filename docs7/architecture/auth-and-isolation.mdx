@@ -1,0 +1,59 @@
+---
+title: 'Auth & Isolation'
+description: 'Session classes, WebAuthn passkeys, Android biometric keys, OAuth 2.1 MCP grants, Alexa Smart Home disabled state, and SSRF protection.'
+---
+
+DoorKing Gate Manager isolates authentication state across web browsers, native apps, API keys, delegated AI assistants, and optional Alexa Smart Home links.
+
+<Visibility for="agents">
+Critical auth & isolation invariants for AI agents:
+- Every session carries `auth_class: "full" | "social_resident"`. Consumer social sign-in (`/api/social/*`) always creates `"social_resident"` (`strong_at = NULL`, `accountSecurityLocked = true`), blocked from `/api/gates/*` and account security mutations (`403`).
+- Delegated MCP tokens (`dkm_<64-hex>`) carry server-enforced `mcpGrant` (`scopes` in `doorking:portal` | `doorking:read` | `doorking:stage` | `doorking:physical`, per-gate `relays`, `allowActivity`, optional `origin`). A `"social_resident"` session can authorize only `["doorking:portal"]`.
+- `POST /api/session/mint-bearer` is retired (`404`). Native apps use `POST /api/session` with `X-Client-Auth: bearer`; MCP clients use OAuth 2.1 + PKCE (`S256`).
+- All Alexa endpoints (`/api/oauth/alexa/*` and `/api/alexa/*`) return `404 ALEXA_DISABLED` unless `alexa` / `ALEXA_*` is configured.
+- Gate API keys (`dkg_*`) are rejected on every `webOnly` route (`403`) and outside their owning gate (except `GET /api/key-info`).
+</Visibility>
+
+## Authentication Flows
+
+- **Password hashing:** `scrypt` (`N=32768`, `r=8`, `p=1`, 64-byte key). Unknown usernames execute constant-time dummy verification.
+- **Session hashing:** Only SHA-256 hashes of `sid` cookies, `dks_*` native tokens, `dkm_*` MCP access tokens, `dkg_*` API keys, and `email_tokens` are stored in PostgreSQL.
+- **Passkeys (`@simplewebauthn/server`):** Discoverable WebAuthn credentials bound to the Relying Party ID (`server.publicHost`, verified custom domain, or `localhost`; Android callers verified against `android.sha256CertFingerprints`). Challenges expire in 5 minutes and require monotonic signature counters.
+- **Android hardware biometric keys (`biometric_keys`):** ECDSA P-256 public keys stored per `sessions.token_hash` (`ON DELETE CASCADE`). Used for cryptographic step-up (`POST /api/me/step-up/biometric/options` -> `POST /api/me/step-up`) and 2-digit push passkey approvals.
+- **Per-gate OIDC SSO (`gate_sso_providers`):** Staff roles only (enforced by database `CHECK` constraint). Blocks tenantless Microsoft Entra issuers (`/common`, `/organizations`, `/consumers`) and wildcard `roleMap` `"*"`.
+
+## Step-Up Enforcement
+
+Routes listed in `STEP_UP` (`web/requests.ts`) require `sessions.strong_at` or `sessions.password_step_up_until` within `security.stepUpMinutes` (default `180` minutes). Satisfied by:
+
+1. WebAuthn passkey assertion (browser or Windows 11 `webauthn.dll`).
+2. Hardware biometric key signature (Android).
+3. OIDC SSO sign-in with a configured `strong_acrs` MFA claim.
+4. Account password fallback only when the user has zero registered passkeys and password sign-in is enabled.
+
+## MCP OAuth 2.1 Authorization Server
+
+`doorking-api` hosts the PostgreSQL-backed OAuth 2.1 Authorization Server for `doorking-mcp`:
+
+- Discovery: `GET /.well-known/oauth-authorization-server` (RFC 8414).
+- Dynamic client registration: `POST /register` (alias `/oauth/register`, RFC 7591), stored in `oauth_clients`.
+- Authorization Code + PKCE (`S256`): `GET /authorize`, `GET /oauth/consent/{id}`, `POST /oauth/approve`.
+- Token exchange & rotation: `POST /token` issues 1-hour `dkm_<64-hex>` access tokens (`sessions.oauth_grant_id`) and HMAC-authenticated rotating `dkr_<grantId>_<secret>_<mac>` refresh tokens with replay detection.
+- Revocation: `POST /revoke` (RFC 7009) cascades child sessions.
+- Internal introspection: `POST /internal/mcp/verify-token` (restricted to loopback / `server.internalHosts` without `X-Forwarded-For`; returns deterministic `404` externally).
+
+## Optional Amazon Alexa Smart Home v3
+
+Alexa integration is **disabled by default**. Until `alexa` / `ALEXA_*` configuration is present, every route under `/api/oauth/alexa/*` and `/api/alexa/*` returns **`404` with `code: "ALEXA_DISABLED"`**.
+
+When enabled:
+
+- Linking uses OAuth 2.0 + mandatory PKCE `S256` (`/api/oauth/alexa/authorize`, `/consent/{consentId}`, `/approve`, `/token`, `/revoke`).
+- Consents and authorization codes expire after **10 minutes**; Alexa access tokens (`dks_*`) live **1 hour**; sliding refresh tokens (`dkr_*`) live **365 days**.
+- Endpoint IDs are opaque per-user HMAC digests; friendly names strip long digit sequences.
+- Optional Event Gateway LWA tokens (`alexa_event_grants`) are encrypted with `doorking.key` (`AES-256-GCM`) and queued via `alexa_event_outbox`.
+- `POST /api/alexa/endpoints/{endpointId}/unlock` pulses the granted relay; `POST /api/alexa/endpoints/{endpointId}/lock` confirms locked state without pulsing hardware.
+
+## SSRF & Network Isolation
+
+Per-gate OIDC discovery/JWKS/token requests, per-gate BYO SMTP delivery, outbound webhooks, and `network_tcp` gate sockets all resolve DNS once, validate resolved IPs against public unicast rules (or explicit `allowedCidrs`/`allowPrivateIps` for `network_tcp`), and pin the vetted IP for the socket connection to prevent SSRF and DNS rebinding.

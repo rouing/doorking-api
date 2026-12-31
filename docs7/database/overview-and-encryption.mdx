@@ -1,0 +1,53 @@
+---
+title: 'Database Overview & Encryption'
+description: 'PostgreSQL 18 storage model, critical local files, AES-256-GCM encrypted columns, and doorking.key handling.'
+---
+
+Everything outside physical gate panels and camera media files lives in **PostgreSQL** via the `pg` driver (`src/db.ts`), declared idempotently in `api/sql/schema.sql`.
+
+<Visibility for="agents">
+Critical database invariants for AI agents:
+- Authoritative declarative schema: `api/sql/schema.sql` (`63` tables, `72` foreign-key constraints).
+- Encrypted values use `v1:<iv>:<tag>:<ciphertext>` (AES-256-GCM, random 12-byte IV, keyed by 32-byte `doorking.key`).
+- Pending DoorKing 1812 working-copy secrets are stored encrypted in `gate_working_secrets.ciphertext` (never plaintext in `gate_settings` or `history`).
+- Session tokens, API keys, email tokens, OAuth access tokens, refresh tokens, and authorization codes store SHA-256 hashes only.
+- `api/sql/schema.sql` is applied on startup under `pg_advisory_xact_lock(hashtext('doorking_migrations:' || current_schema()))`.
+</Visibility>
+
+## Files & Storage Split
+
+| File                | Contents                                                     | Back Up       | Share |
+| ------------------- | ------------------------------------------------------------ | ------------- | ----- |
+| `config.json`       | Server settings and PostgreSQL credentials (`0600`)          | Yes           | Never |
+| `doorking.key`      | 32 random bytes as 64 hex chars (`0600`, `paths.keyFile`)    | Yes (with DB) | Never |
+| `~/.pgpass`         | CLI credentials for `psql`, `pg_dump`, `pg_restore` (`0600`) | No            | Never |
+| `media/<phone>/`    | Camera JPEG snapshots and MP4 video clips                    | Yes           | No    |
+| `logs/server.jsonl` | Structured JSON Lines server log                             | No            | No    |
+
+<Warning>
+  The server exits immediately if `config.json` or `doorking.key` is readable by group or world
+  users, or if PostgreSQL cannot be reached. Always back up `doorking.key` alongside your database
+  dump; neither can replace the other.
+</Warning>
+
+## AES-256-GCM Encryption at Rest
+
+Values encrypted with `doorking.key` are formatted as `v1:<iv>:<tag>:<ciphertext>` (base64 parts with a unique 12-byte random IV per write):
+
+- Gate master codes and DKS Cloud passwords (`managed_gates`)
+- Camera recorder passwords (`cameras`)
+- Per-gate OIDC SSO `client_secret` values (`gate_sso_providers`)
+- Per-gate BYO SMTP passwords (`gate_email_settings`)
+- Outbound webhook signing secrets (`webhooks.secret`)
+- Queued email bodies (`emails.body`, `emails.body_html`)
+- Auto-generated Web Push VAPID private key (`meta`)
+- Stored `.bin` gate images (`gate_files`, `gate_pull_archive_files`)
+- Pending DoorKing 1812 working-copy secrets (`gate_working_secrets.ciphertext`)
+- Alexa Event Gateway LWA tokens (`alexa_event_grants.lwa_access_token_enc`, `lwa_refresh_token_enc`)
+- Serial Bridge offline break-glass credentials (`bridge_local_users`)
+
+## Hashed Credentials & Conventions
+
+- Passwords use `scrypt$N$r$p$<salt>$<hash>` (never plaintext).
+- Session tokens (`sid`, `dks_*`, `dkm_*`), API keys (`dkg_*`), email links (`email_tokens`), and OAuth tokens/codes store SHA-256 hashes only.
+- Phone numbers are stored as digits only; usernames and emails are lowercased; timestamps use `TIMESTAMPTZ` (ISO 8601 UTC); JSON columns use `JSONB`; user identifier column is `username` (`user` is reserved in PostgreSQL).

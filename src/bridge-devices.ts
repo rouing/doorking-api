@@ -12,6 +12,8 @@ import { httpError } from './errors.ts';
 import { toText } from './text.ts';
 import { userKey } from './users.ts';
 
+export const BRIDGES_OFF = 'Serial bridge gate connections are turned off on this server';
+
 export type BridgeBoardVariant = 'p4-eth' | 'p4-wifi6' | 'p4-nano';
 export type BridgeKeySource = 'ecdsa_efuse' | 'nvs_sw';
 export type BridgeLinkType = 'ethernet' | 'wifi';
@@ -389,29 +391,29 @@ export async function touchBridgeSeen(
 
 /**
  * Validates whether gate `opts.phone` may choose `id` as its `serial_bridge` device (`SB-5`): the bridge must exist,
- * not be revoked, and belong to that gate. Returns `{ status, message }` when refused, or `null` when allowed.
+ * not be revoked, and belong to that gate. Returns `{ status, error, code? }` when refused, or `null` when allowed.
  */
 export async function bridgeChoiceRefusal(
   store: Store,
   id: unknown,
   opts: { phone: string; bridgeEnabled?: boolean },
-): Promise<{ status: number; message: string } | null> {
+): Promise<{ status: number; error: string; code?: string } | null> {
   if (opts.bridgeEnabled === false) {
-    return { status: 403, message: 'Serial bridge gate connections are turned off on this server' };
+    return { status: 403, error: BRIDGES_OFF, code: 'BRIDGES_OFF' };
   }
   const clean = toText(id).trim().replace(/[-\s]/g, '').toLowerCase();
   if (!DEVICE_ID_RE.test(clean)) {
-    return { status: 400, message: 'Choose a bridge device (its 16-character ID).' };
+    return { status: 400, error: 'Choose a bridge device (its 16-character ID).' };
   }
   const row = await getBridgeDevice(store, clean);
   if (!row || row.revoked_at !== null) {
     return {
       status: 400,
-      message: 'That bridge is not available. Register it on this gate first.',
+      error: 'That bridge is not available. Register it on this gate first.',
     };
   }
   if (row.gate_phone !== phoneDigits(opts.phone)) {
-    return { status: 409, message: 'That bridge belongs to another gate.' };
+    return { status: 409, error: 'That bridge belongs to another gate.' };
   }
   return null;
 }

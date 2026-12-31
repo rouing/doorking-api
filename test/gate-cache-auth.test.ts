@@ -340,7 +340,7 @@ test(
   }),
 );
 
-test('docs/openapi.json matches every /api/* and public MCP OAuth route (paths, methods, auth, API-key roles) and its references resolve', () => {
+test('docs7/openapi.json matches every /api/* and public MCP OAuth route (paths, methods, auth, API-key roles) and its references resolve', () => {
   const root = path.join(import.meta.dirname, '..');
   const routesDir = path.join(root, 'web', 'routes');
   const routeFiles = fs
@@ -348,7 +348,7 @@ test('docs/openapi.json matches every /api/* and public MCP OAuth route (paths, 
     .filter((f) => f.endsWith('.ts'))
     .sort();
   const spec = JSON.parse(
-    fs.readFileSync(path.join(root, 'docs', 'openapi.json'), 'utf8'),
+    fs.readFileSync(path.join(root, 'docs7', 'openapi.json'), 'utf8'),
   ) as OpenApiSpec;
   const IGNORED_META = new Set([
     'GET /api/openapi.json',
@@ -445,7 +445,7 @@ test('docs/openapi.json matches every /api/* and public MCP OAuth route (paths, 
   assert.deepStrictEqual(
     { missing, extra },
     { missing: [], extra: [] },
-    'every /api/* and public MCP OAuth route is in docs/openapi.json, and nothing extra',
+    'every /api/* and public MCP OAuth route is in docs7/openapi.json, and nothing extra',
   );
   for (const [k, role] of apiKeyRoutes) {
     const op = must(fromSpec.get(k));
@@ -489,7 +489,7 @@ test('docs/openapi.json matches every /api/* and public MCP OAuth route (paths, 
 test('OpenAPI GateCapabilities properties exist in client type declarations', async (t) => {
   const apiRoot = path.join(import.meta.dirname, '..');
   const spec = JSON.parse(
-    fs.readFileSync(path.join(apiRoot, 'docs', 'openapi.json'), 'utf8'),
+    fs.readFileSync(path.join(apiRoot, 'docs7', 'openapi.json'), 'utf8'),
   ) as OpenApiSpec;
   const expectedProps = Object.keys(spec.components.schemas.GateCapabilities.properties);
   const parseTsFile = (filePath: string, source: string): ts.SourceFile =>

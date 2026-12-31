@@ -748,7 +748,8 @@ export function gatesRoutes(modules: Modules): Route[] {
       }
       let bridgeClaim: dk.BridgeClaim | undefined;
       if (connType === 'serial_bridge') {
-        if (!config.transports.bridge.enabled) return [403, { error: dk.BRIDGES_OFF }];
+        if (!config.transports.bridge.enabled)
+          return [403, { error: dk.BRIDGES_OFF, code: 'BRIDGES_OFF' }];
         const verified = await verifyBridgeClaim(modules, session.user, {
           deviceId: body.bridgeDevice,
           claimCode: body.bridgeClaimCode,
@@ -1129,7 +1130,14 @@ export function gatesRoutes(modules: Modules): Route[] {
             phone: gate.phoneNumber,
             bridgeEnabled: config.transports.bridge.enabled,
           });
-          if (choiceRefusal) return [choiceRefusal.status, { error: choiceRefusal.message }];
+          if (choiceRefusal)
+            return [
+              choiceRefusal.status,
+              {
+                error: choiceRefusal.error,
+                ...(choiceRefusal.code ? { code: choiceRefusal.code } : {}),
+              },
+            ];
         }
         const {
           code: masterCode,

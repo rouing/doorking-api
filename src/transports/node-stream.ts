@@ -69,7 +69,7 @@ export function requireGateMasterCode(raw: unknown): string {
   return code;
 }
 
-/** Internal transport error codes carried on `LinkError.linkCode` (never `.code`, which `errorReply()` serializes). */
+/** Internal transport error codes carried on `LinkError.linkCode` (never `.code`; only `gateCallFailure` publishes an allow-listed subset). */
 export type LinkErrorCode =
   | 'WRITE_TIMEOUT'
   | 'CONNECTION_CLOSED'
@@ -95,7 +95,7 @@ export type LinkError = Error & { status: number; detail?: string; linkCode?: Li
  * @param message - Safe message.
  * @param status - HTTP status.
  * @param [detail] - The target and low-level cause.
- * @param [linkCode] - Internal transport classification (never exposed in HTTP JSON).
+ * @param [linkCode] - Internal transport classification (only `gateCallFailure` publishes an allow-listed subset).
  * @returns The error.
  */
 export function linkError(

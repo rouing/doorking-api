@@ -1,0 +1,45 @@
+---
+title: 'Requirements'
+description: 'Node.js, PostgreSQL, OS, ffmpeg, network, and credential prerequisites for self-hosting doorking-api.'
+---
+
+`doorking-api` is the headless Fastify REST API and background worker. Pair it with [`rouing/doorking-webui`](https://github.com/rouing/doorking-webui) (static React 19 + Material 3 PWA) and optionally [`rouing/doorking-mcp`](https://github.com/rouing/doorking-mcp) behind a single HTTPS origin.
+
+<Note>
+  For prebuilt multi-arch container deployments, use
+  [`rouing/doorking-docker`](https://github.com/rouing/doorking-docker). The pages in this section
+  cover bare-metal and VM installations using `config.json`.
+</Note>
+
+## System Prerequisites
+
+| Requirement                 | Details                                                                                                                                                                                 |
+| --------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Node.js 26 or later**     | Runs `.ts` files natively with no build step; includes `npm`. Verify with `node --version`.                                                                                             |
+| **PostgreSQL 14 or later**  | Local or remote database (PostgreSQL 18 used in Docker and CI). Configure access in [Database Setup](/install/database-setup).                                                          |
+| **Operating system**        | Linux (x64 or arm64, glibc such as Debian/Ubuntu) or Windows (x64 or ARM64).                                                                                                            |
+| **ffmpeg** _(cameras only)_ | Optional; place a static binary at `tools/bin/ffmpeg-linux-x64`, `tools/bin/ffmpeg-linux-arm64`, or `tools/bin/ffmpeg.exe`, or install `ffmpeg` on `PATH`.                              |
+| **Disk space**              | ~1 GB for app and tools; camera clips require ~62 MB per 2-minute video.                                                                                                                |
+| **Outbound network**        | Outgoing HTTPS (port `443`) to `dksdb.dksoftware.com` for DKS Cloud gates, and Dahua P2P cloud if using cameras. No inbound ports are needed when running behind a local reverse proxy. |
+
+## Gate Link Prerequisites
+
+- **DKS Cloud gates** (`dks_cellular`, `dks_data_ip`, `dks_voip`, `im_server_modem`): DKS Cloud username and password, each gate's 10-digit system phone number, and its 4-digit master code.
+- **Direct server transports** (`network_tcp`, `rs232`, `serial_bridge`): gate master code plus the matching `transports.*` switch enabled in `config.json`. Server-attached `rs232` also requires the optional `serialport` npm package.
+- **Local RS-232 / Web Serial** (`local_serial`, or on-site fallback): desktop Chromium browser (Chrome or Edge) over HTTPS or `http://localhost`, a USB-to-RS-232 adapter, and the gate master code. No server-side `serialport` package is required.
+
+## GitHub Packages Access
+
+Source installs download `@rouing/doorking-protocol` from GitHub Packages. Add a classic personal access token with `read:packages` scope to `~/.npmrc`:
+
+```ini
+//npm.pkg.github.com/:_authToken=<TOKEN>
+```
+
+Restrict permissions with `chmod 600 ~/.npmrc`. The repository's own `.npmrc` sets `@rouing:registry=https://npm.pkg.github.com` and never stores tokens.
+
+Local Docker builds of `api` pass `~/.npmrc` as a BuildKit secret so tokens never enter image layers:
+
+```bash
+DOCKER_BUILDKIT=1 docker build --secret id=npmrc,src="$HOME/.npmrc" .
+```

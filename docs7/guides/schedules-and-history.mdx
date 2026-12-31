@@ -1,0 +1,40 @@
+---
+title: 'Schedules, History & Pull Archive'
+description: 'Configure recurring transfers, review gate audit history, revert working-copy changes, and restore pull archive snapshots.'
+---
+
+DoorKing Gate Manager records every working-copy edit, pull, send, relay toggle, camera change, and security event in per-gate History alongside point-in-time pull archives and recurring transfer schedules.
+
+## Scheduled Transfers
+
+Manage recurring jobs under `/api/gates/{phone}/schedules`:
+
+- `GET /schedules` — lists schedules with `nextRun`, `lastRun`, `lastResult`, `lastError`, and `queued`.
+- `POST /schedules` / `PUT /schedules/{id}` (Admin) — configures `{ days: [0..6], time: "HH:MM", actions: ["send" | "residents" | "transactions" | "snapshots"], enabled? }` (`Sun = 0`).
+  - On `local_serial` gates (`capabilities.serverInitiated === false`), only `actions: ["snapshots"]` is permitted (`400` otherwise).
+  - On `series1812` while `capabilities.writesEnabled === false`, including `"send"` returns `409`.
+- `DELETE /schedules/{id}` (Admin) — removes a schedule.
+- `POST /schedules/{id}/run` (Admin) — queues execution immediately (`202`; `409` if already queued).
+
+Schedules execute with the gate's stored encrypted DKS login or direct link credentials.
+
+## Gate History & Revert Limits
+
+`GET /api/gates/{phone}/history` returns up to **500** newest-first events plus gate user metadata (`{ events, users }`).
+
+Recorded `action` values: `change`, `revert`, `note`, `pull`, `send`, `relay`, `camera`, `access`, `login`, `apikey`, `webhook`, `logo.upload`, `logo.settings`, `logo.delete`, `domain.set`, `domain.verify`, `domain.delete`, `sso.create`, `sso.update`, `sso.delete`, `sso.test`, `sso.apply_all`, `email.update`, `email.delete`, and `bridge`.
+
+### Reverting Changes (`POST /api/gates/{phone}/history/{id}/revert`)
+
+- Working-copy and preference edits (including directory-code digit changes, area-code changes, and previous reverts) are **revertible**. Every revert creates a new `revert` History entry.
+- Pulls, sends, relay commands, and camera updates are **not revertible**.
+- **Conflict refusal (`409`):** A revert is refused if the entry was already reverted or if a later edit modified the same resident, card, setting, or layout value.
+- **Active-send refusal (`409`):** Any revert that replaces the working copy as a whole (an area-code or directory-code digit change, a Reset to gate, a pull-archive restore, a revert of those at any depth, or an entry containing whole-file patches) is refused while a send or Web Serial lease is running on the gate.
+
+## Pull Archive
+
+Every residents pull saves a point-in-time encrypted snapshot of the board files (`gate_pull_archive` and `gate_pull_archive_files`, retaining up to 50 snapshots per gate):
+
+- `GET /api/gates/{phone}/pull-archive` — lists archived pulls (`id`, `pulledAt`, `actor`, `hash`, `residentsCount`, `cardsCount`).
+- `GET /api/gates/{phone}/pull-archive/{id}/diff` — diffs an archived pull against the current working copy.
+- `POST /api/gates/{phone}/pull-archive/{id}/restore` (Editor/Admin) — restores the working copy from archived pull `{id}` and logs History (`409` while a send or Web Serial lease is active).

@@ -1,0 +1,95 @@
+---
+title: 'Quick Start'
+description: 'Set up PostgreSQL, start doorking-api, create the first administrator account, and add your first DoorKing gate.'
+---
+
+This guide takes a fresh machine from clone to a running `doorking-api` server with its first managed gate. For production Docker Compose deployments, see [`rouing/doorking-docker`](https://github.com/rouing/doorking-docker).
+
+## First-Time Setup Steps
+
+<Steps>
+  <Step title="Install Node.js 26 and PostgreSQL">
+    Confirm Node.js 26 or later (`node --version`) and a running PostgreSQL instance (PostgreSQL 14+ supported; PostgreSQL 18 used in Docker and CI). Add a GitHub Packages read token to `~/.npmrc` so npm can install `@rouing/doorking-protocol`:
+
+    ```ini
+    //npm.pkg.github.com/:_authToken=<TOKEN>
+    ```
+
+    Run `chmod 600 ~/.npmrc`. The repository `.npmrc` sets `@rouing:registry=https://npm.pkg.github.com` without storing credentials.
+
+  </Step>
+  <Step title="Configure database credentials">
+    Copy `config.example.json` to `config.json`, set a strong random value for `database.password`, and lock file permissions:
+
+    ```bash
+    cp config.example.json config.json
+    chmod 600 config.json
+    ```
+
+    The server refuses to start if `config.json` or `doorking.key` is readable by group or world users.
+
+  </Step>
+  <Step title="Install packages and initialize the database">
+    ```bash
+    npm install
+    node cli.ts db-setup --test-db
+    ```
+
+    The CLI prompts for an admin PostgreSQL URL (or reads `DATABASE_ADMIN_URL`), creates the `doorking` role and databases, applies `sql/schema.sql`, and generates `doorking.key`. Omit `--test-db` on hosts that will not run `npm test`.
+
+  </Step>
+  <Step title="Start the server">
+    ```bash
+    node web/server.ts
+    ```
+
+    Wait for:
+
+    ```text
+    DoorKing REST API: http://localhost:8080  (config <root>/config.json, media in <root>/media)
+    ```
+
+    Validate configuration at any time without starting HTTP listeners via `node web/server.ts --check-config`.
+
+  </Step>
+  <Step title="Create the first admin account">
+    Create the first server admin directly from the CLI (recommended for API-only deployments):
+
+    ```bash
+    node cli.ts create-admin admin --server-admin
+    ```
+
+    `doorking-api` is headless and serves no static UI (`serve: false`). Browser-based first-time
+    setup (entering the one-time **setup code** printed in the startup console log with a password
+    of at least 12 characters) requires deploying `doorking-webui` first; see [Bare-Metal & Service
+    Setup](/install/bare-metal#optional-static-web-ui-build).
+
+  </Step>
+  <Step title="Add your first gate">
+    Call `POST /api/gates` (or use the Web UI once `doorking-webui` is deployed): choose the
+    **System family** (`series30`, `series4e`, or `series1812`) first, select a supported
+    **connection type**, enter the master code and connection credentials (DKS login or direct link
+    target), and save.
+
+    The server verifies connectivity with an initial residents pull and only saves the gate once that pull succeeds.
+
+  </Step>
+</Steps>
+
+## Next Steps
+
+<Columns cols={2}>
+  <Card title="HTTPS & Reverse Proxy" icon="shield" href="/install/https-and-proxy">
+    Expose the server securely through Caddy On-Demand TLS or NGINX for passkeys, PWA, and Web
+    Serial.
+  </Card>
+  <Card title="Working Copy Model" icon="git-compare" href="/guides/working-copy-model">
+    Learn how Pull, Stage, Conflicts, and Send protect your physical gate panels.
+  </Card>
+  <Card title="Configure Transports" icon="cable" href="/architecture/transports">
+    Enable direct TCP, RS-232, ESP32-P4 Serial Bridge, or browser-bridged Web Serial.
+  </Card>
+  <Card title="Verify with CLI & Tests" icon="terminal" href="/architecture/cli-and-testing">
+    Run `npm run typecheck`, `npm test`, and diagnostic CLI commands.
+  </Card>
+</Columns>

@@ -1,0 +1,58 @@
+---
+title: 'Cameras & Snapshots'
+description: 'Configure Dahua/Amcrest P2P cameras, live MJPEG streams, snapshot and video clip runs, and media retention.'
+---
+
+DoorKing Gate Manager optionally captures JPEG snapshots or 2-minute MP4 video clips from Dahua/Amcrest P2P recorders and links them to gate transactions by `minute` (`YYYYMMDD-HHMM`). Camera footage is stored on disk under `media/<phone>/`, outside PostgreSQL.
+
+## Camera Configuration (`/api/gates/{phone}/cameras`)
+
+- `GET /cameras` — returns `{ settings }` (`null` if unconfigured; never returns the recorder password).
+- `PUT /cameras` (Admin) — configures:
+  - `serial`, `username`, optional `password` (blank keeps saved encrypted password)
+  - `channels`: `[{ channel, name, relays? }]` (optional `relays` array linking channels to gate relays `0`–`18`)
+  - `clockOffset`, `mode` (`"snapshots"` or `"video"`), `frames` (`1`–`6`), `framesAfter` (`0`–`6`), `clipTries` (`1`–`5`)
+  - `events`: `"access"` or `"all"`
+  - `backfillHours` (`0`–`720`)
+  - `keepDays`: `15`, `30`, `60`, `90`, or `0` (forever)
+  - `enabled`
+- `DELETE /cameras` (Admin) — removes settings while preserving stored media files.
+- `POST /cameras/test` (Admin) — fetches one live test frame per channel.
+- `GET /cameras/live/{channel}` — streams live MJPEG (`?quality=high` for main stream; `502` on failure).
+
+## Snapshots & Background Runs
+
+- `GET /snapshots` — returns `{ snapshots, run }`, where `snapshots` is keyed by `<YYYYMMDD-HHMM>` with `status` (`done`, `partial`, `failed`, `removed`), `files`, `error`, and `attempts`.
+- `POST /snapshots/run` — starts a background capture run (`202`; `409` while running) for pending transactions or a specific `{ minute }`. Returns `400` if every transaction at that minute never receives footage (data transfers like RS-232/modem, Hold Begin/End, anti-passback maintenance, or non-admit system relay commands).
+- `POST /snapshots/stop` — requests stopping the active run.
+- `GET /snapshots/{minute}/{file}` — serves a JPEG or `.mp4` (supports HTTP `Range` requests; `minute` may be `live`).
+- `POST /snapshots/{minute}/{file}/refresh` — re-fetches a single frame or clip (`502` if unavailable, `409` during a run).
+- `DELETE /snapshots` (Admin) — deletes all stored media and snapshot log rows (`409` during a run).
+
+### The `run` Object
+
+Returned by `GET /api/gates/{phone}/snapshots` (or `null` before any run):
+
+```json
+{
+  "state": "running",
+  "startedAt": "2026-12-14T12:00:00.000Z",
+  "finishedAt": null,
+  "progress": {
+    "minutes": 5,
+    "minutesDone": 2,
+    "frames": 10,
+    "framesDone": 4,
+    "current": "20261214-1200",
+    "byMinute": {}
+  },
+  "result": null,
+  "log": [],
+  "error": null,
+  "stopping": false
+}
+```
+
+Valid `state` values are `"running"`, `"done"`, `"stopped"`, and `"failed"`. `stopping` is `true` after `POST /snapshots/stop` until cleanup finishes.
+
+Requires `ffmpeg` installed on `PATH` or in `tools/bin/` (see [Requirements](/install/requirements)).

@@ -3370,6 +3370,10 @@ test(
     // A revoked bridge cannot be chosen; forgetting the active one is refused, a revoked one is deleted.
     await dk.revokeBridgeDevice(store, idA, 'admin');
     assert.equal((await dk.bridgeChoiceRefusal(store, idA, { phone: '5550100' }))?.status, 400);
+    assert.deepEqual(
+      await dk.bridgeChoiceRefusal(store, idA, { phone: '5550100', bridgeEnabled: false }),
+      { status: 403, error: dk.BRIDGES_OFF, code: 'BRIDGES_OFF' },
+    );
     assert.equal(await dk.forgetBridgeDevice(store, idA, '5550101'), false);
     assert.equal(await dk.forgetBridgeDevice(store, idA, '5550100'), true);
     assert.equal(must(await dk.getGate(store, '5550100')).bridgeDevice, undefined);

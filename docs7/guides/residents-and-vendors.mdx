@@ -1,0 +1,43 @@
+---
+title: 'Residents & Vendors'
+description: 'Manage directory entries, entry codes, reserved card ranges, CSV import/export, bulk actions, and DoorKing 1812 slots.'
+---
+
+All resident and vendor endpoints operate on the gate's **working copy**. Shorter directory codes are zero-padded to the gate's configured digit count (`dirDigits`).
+
+## Managing Entries & Duplicates
+
+- **Create / edit / blank / delete:**
+  - `POST /api/gates/{phone}/residents` fills a vacant code or inserts a new entry (and can optionally invite/enable Resident Portal access when `email` or `portalEnabled` is provided).
+  - `PUT /api/gates/{phone}/residents/{code}` updates only supplied fields.
+  - `DELETE /api/gates/{phone}/residents/{code}` blanks the slot while keeping the directory code vacant.
+  - `DELETE /api/gates/{phone}/directory-codes/{code}` removes the code entirely.
+- **Duplicate detection:** Entry codes or card numbers held by another directory code are rejected with `409`. Any pre-existing duplicates pulled from the board are surfaced in `GET /api/gates/{phone}/residents` (`duplicates`) and block **Send to gate**.
+- **Suggested codes:** `GET /api/gates/{phone}/residents/suggest-code?count=1..100` proposes non-weak, non-colliding codes (4 digits on Series 30/4E, 5 digits on 1812).
+- **Local notes & PDF handouts:** Notes (`PUT /residents/{code}/note`, max 500 chars) stay in PostgreSQL and never write to the gate. `POST /residents/instructions.pdf` generates a pre-filled `ResidentInstructions.pdf`.
+- **Automatic tidy:** Every edit keeps memory layouts tidy (`tidyBoard`: directory sorted by name with empty slots first and vendors last; cards sorted numerically with no gaps; unused area codes pruned).
+
+## Area Codes & Reserved Card Ranges
+
+- **`areaCode`:** 3 digits, or 4 digits (`1` + area code) for long-distance dialing.
+- **Valid card numbers:** `00000`–`65405`.
+- **Reserved card values (do not assign):**
+  - `65406`–`65407` (`0xFF7E`–`0xFF7F`): unused reserved values. Existing stored bounds still read cleanly, and re-saving them returns `400`.
+  - `65408`–`65535` (`0xFF80`–`0xFFFF`): board status codes.
+
+## Bulk Operations & CSV Import
+
+- **Bulk actions (`POST /api/gates/{phone}/residents/bulk`):** Apply `setSecurityLevel`, `delete`, or `removeCode` across `1`–`500` codes in a single History entry (`setSecurityLevel` returns `409` on `series1812`).
+- **CSV / JSON import (`POST /api/gates/{phone}/residents/import`, 256 KB body limit):** Pass `dryRun: true` to preview `{ added, updated, errors, changes }` before applying. Profile-blocked fields (`cards`, `securityLevel`, `elevatorRef`, `floor`) return row errors (`400`) on import, whereas single-row/bulk routes return `409`.
+- **CSV export:** Exports DoorKing's 62-column `ResidentsExport.csv` format.
+- **Directory code digits (`PUT /api/gates/{phone}/dir-digits`):** Changing `digits` (`1`–`4`); decreasing requires `confirm: true` and wipes residents (returns `409` on `series1812`).
+
+## DoorKing 1812 Slot Differences
+
+On `series1812` gates (`100` slots, `dirDigits: 2`):
+
+- Slots `01`–`50` are **directory** entries (optional phone numbers allowed on codes `24`–`50`, up to 20 chars matching `[0-9*#,-()]`).
+- Slots `dev-51`–`dev-100` (`50`–`99` zero-indexed) are **device-only** slots for cards, transmitters, or keypad codes.
+- Omitting `directoryCode`/`slotIndex` during creation or import auto-assigns the next open slot (`0`–`49` for residents, `50`–`99` when `deviceOnly: true`).
+- Each slot holds **one** credential (`Card`, `Transmitter`, `Access code`, or `Other`), a relay mode (Momentary or Hold), and time zones `T0`–`T6` (`T0` excludes `T1`–`T6`; `T1`/`T2` exclude `T3`–`T6`).
+- Hidden directory toggle, multi-card lists, security levels, area codes, Tracker, elevators, and APB are unavailable on `series1812`.

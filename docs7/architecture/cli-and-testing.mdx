@@ -1,0 +1,42 @@
+---
+title: 'CLI & Testing'
+description: 'Command-line utilities for parsing board files, database setup, account administration, SSO checks, and automated tests.'
+---
+
+`node cli.ts` (`api/cli.ts`) runs directly on Node.js 26 without a compilation step and shares domain modules with the REST server.
+
+## Server Administration Commands
+
+| Command                                                | Purpose                                                                                            |
+| ------------------------------------------------------ | -------------------------------------------------------------------------------------------------- |
+| `node cli.ts db-setup [--test-db]`                     | Creates the PostgreSQL role and database(s), loads `sql/schema.sql`, and generates `doorking.key`. |
+| `node cli.ts create-admin <username> [--server-admin]` | Creates an admin account and grants admin on any unowned gates.                                    |
+| `node cli.ts set-server-admin <username> [--revoke]`   | Grants or revokes `users.is_server_admin` on an existing account.                                  |
+| `node cli.ts list-server-admins`                       | Lists all server administrator usernames.                                                          |
+| `node cli.ts reset-password <username>`                | Sets a temporary password (`must_change = true`) and revokes active sessions.                      |
+| `node cli.ts grant <username> <phone> <role>`          | Grants or updates gate access (`admin`, `editor`, or `readonly`; preserves at least one admin).    |
+| `node cli.ts test-email <address>`                     | Sends a test message using platform SMTP settings.                                                 |
+| `node cli.ts emails`                                   | Lists the last 20 outbox email records and delivery statuses.                                      |
+| `node cli.ts sso-check`                                | Contacts each enabled per-gate OIDC provider and shows its redirect addresses.                     |
+
+`cli.ts` also includes local binary parsers (`transactions`, `board`, `phones`, `cards`, `directory`, `rcvout`) and DKS Cloud diagnostic commands (`cloud-login`, `cloud-status`, `cloud-download`, `cloud-pull`).
+
+Pass `--config <file>` (or `DOORKING_CONFIG`) to target a non-default configuration file.
+
+## Test Suites & Isolation
+
+Run verification checks from `api/`:
+
+```bash
+npm run format:check
+npm run lint
+npm run typecheck
+npm test
+```
+
+- Tests use Node's built-in test runner (`node --test test/*.test.ts`).
+- Database tests use `TEST_DATABASE_URL`, or `config.json`'s credentials with `database.testName` (`doorking_test`).
+- Every test creates an isolated PostgreSQL schema (`t_<random>`) and drops it on teardown, so tests run safely alongside a live server and never contact DKS Cloud or physical gates.
+- Contract tests keep `docs7/openapi.json` synchronized with `ROUTES`, validate strict `camelCase` properties and `UPPER_SNAKE_CASE` error codes, verify `sql/schema.sql` table/foreign-key parity, and enforce normalized body parity between `api/docs/PRIVACY.md` and `api/docs7/privacy.mdx`.
+- OpenAPI linting uses `vacuum` against `api/.vacuum-ruleset.yaml` (target score: `100/100`).
+- Documentation linting uses `node scripts/validate-docs7.mjs`.

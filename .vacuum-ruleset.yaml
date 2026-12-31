@@ -1,4 +1,4 @@
-# High-signal OpenAPI structural ruleset for DoorKing (api/docs/openapi.json).
+# High-signal OpenAPI structural ruleset for DoorKing (api/docs7/openapi.json).
 # Focuses on real spec/schema/ref/parameter bugs without style noise (missing examples/descriptions).
 extends:
   - - vacuum:oas

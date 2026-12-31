@@ -1,0 +1,53 @@
+---
+title: 'Relays & Settings'
+description: 'Operate live relays, manage timed hold-open timers, edit board settings, and configure local gate preferences.'
+---
+
+Board setting edits (`PUT /api/gates/{phone}/settings`) and local preferences (`PUT /api/gates/{phone}/prefs`) never touch the physical gate immediately. Live relay commands (`PUT /api/gates/{phone}/relays` and `POST /relays/{relay}/pulse`) actuate hardware immediately.
+
+## Live Relay Control
+
+- **Read live state (`GET /api/gates/{phone}/relays`):** Returns `{ checkedAt, relays, timers }` for relays `0`–`18` on Series 30 or `0`–`7` on `series1812`. Returns `409` when `capabilities.liveRelays === false` (naming the board revision when `liveRelaysReason === "boardRevision"`), or `409`/`503` for offline/revoked/busy Serial Bridges.
+- **Hold / Release (`PUT /api/gates/{phone}/relays`, Admin):** Sets relays active (`true`) or released (`false`) with optional `holdMinutes` (`1`–`1440`) or `releaseAt` ISO timestamp.
+  - For **MCP grants**, `reason` (`>= 3` chars) is required, and holds must use `holdMinutes: 1..15` with no `releaseAt` (`400 MCP_GUARDRAIL_VIOLATION`).
+  - Release-only payloads (all values `false`) check base capabilities so a profile change never blocks releasing a held relay.
+- **Momentary pulse (`POST /api/gates/{phone}/relays/{relay}/pulse`, Editor/Admin):** Checks relay state first, skips opening if already active, pre-arms `relay_timers` for auto-release, pulses for `pulseSeconds` (`2`–`15`, default `4`), logs History, and emits `relay.changed`.
+- **Cancel auto-release timer (`DELETE /api/gates/{phone}/relays/{relay}/timer`, Admin):** Clears `release_at` without changing physical relay state (the hold stays recorded).
+- **Drop stale hold record (`DELETE /api/gates/{phone}/relays/{relay}/hold-record`, Admin, web only, step-up):** Clears the server's hold record without contacting the gate.
+
+<Warning>
+  Timed hold-open auto-releases in `relay_timers` are never abandoned after a fixed retry cap on any
+  live-relay connection type. Failed releases start retrying after **30 seconds** and double
+  (exponential backoff) up to a **30-minute** cap until released or cancelled (plus immediately on
+  reconnect when a Serial Bridge reports `serialReady`). Admins are alerted on the **3rd failed
+  attempt** and again every **24 hours** while the release keeps failing.
+</Warning>
+
+### DoorKing 1812 Relay Behavior
+
+- Supports **Hold open** and **Release** only (no native momentary opcode). Momentary buzzes hold and auto-release under `relay_timers`.
+- Status code `"2"` (`state: "Unknown"`) indicates an expansion relay board communication error; the UI disables tapping until resolved.
+- Live relays are supported on `dks_cellular` and `network_tcp` only. Direct TCP opens a fresh socket per call and disconnects immediately so the board resumes its own email notifications.
+
+## Board Settings (`GET` / `PUT /api/gates/{phone}/settings`)
+
+Settings cover Display messages, Hold Open schedules, Holidays, Security Levels, Facility Codes, Elevator Reference, Relay/Elevator mappings, and Anti-Pass Back (plus Call Forward, DND, Flash Codes, Board Email, and Email Notifications on 1812).
+
+- Every row carries `kind` (`text`, `number`, `bool`, `enum`, `timeRange`, `dayMask`, `relayMask`, `date`, `device`, `time`, `monthDay`, `bitMask`, or `floorMask`), `editable`, `secret`, `min`/`max`, `options`, and on 1812 `minFwRev`/`maxFwRev` and `help`.
+- All-bullet (`•`) secret values are ignored on save. Pending 1812 secret edits are AES-256-GCM encrypted in `gate_working_secrets` and masked in History.
+- Validation returns `400` for strike times outside `0..99` or invalid/overlapping Relay `0`–`2` entry-code ranges, and `409` for colliding tone-open digits or unsupported `requires` capabilities.
+- On 1812, relay names (`relay0Name`–`relay7Name`, max 15 chars) live in board settings (`PUT /settings`), not in `PUT /prefs`.
+
+## Local Gate Preferences (`GET` / `PUT /api/gates/{phone}/prefs`)
+
+Preferences live solely in PostgreSQL and perform sparse key-by-key merges for `gateConfig`, `tracker`, and `features`:
+
+| Key                 | Description                                                                                                                                                                                                          |
+| ------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `gateConfig`        | `{ siteName, memorySize, areaCodes, antiPassBack, interface1816 }`. Changing `areaCodes` converts the working copy (`409` if unsupported or on `series1812`).                                                        |
+| `relayLabels`       | `{ "<relay>": name }` (max 24 chars). Unconditionally returns `409` on `series1812` (use `PUT /settings`).                                                                                                           |
+| `deviceAssociation` | Up to 10 rows `[{ name, from, to }]` (codes `00000`–`65405`, non-overlapping).                                                                                                                                       |
+| `features`          | `{ floors, elevators }` UI visibility toggles.                                                                                                                                                                       |
+| `tracker`           | `{ enabled, tracker1, tracker2 }`; server preserves the command relay's previous strike time when reading `00`.                                                                                                      |
+| `residentPortal`    | Portal settings (`enabled`, `buzzEnabled`, `buzzRelays`, `pulseSeconds`, `maxRerollsPerDay`, `autoSendReroll`, `autoSendVisibility`, `showSnapshots`, `allowRequests`, `requirePasskeyForBuzz`, `allowSocialLogin`). |
+| `alerts`            | Up to 10 `extraRecipients` across the 6 alert categories and `repeatedDenied` (`threshold`: `2`–`20`, `windowMinutes`: `1`–`120`).                                                                                   |

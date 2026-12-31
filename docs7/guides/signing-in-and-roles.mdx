@@ -1,0 +1,43 @@
+---
+title: 'Signing In & Roles'
+description: 'Sign-in methods, passkeys, step-up confirmation, gate roles, User Settings, and session lifetimes.'
+---
+
+DoorKing Gate Manager has no public sign-up page. Gate administrators create staff accounts, send email invitations (valid 72 hours), or enable Resident Portal access on a directory entry.
+
+## Sign-In Methods
+
+- **Local password:** Minimum 12 characters (`scrypt` hashed). Temporary passwords force a replacement on first sign-in (`403` with `mustChangePassword: true` until updated via `PUT /api/me/password`).
+- **Email-first discovery:** Entering a username or email invokes `POST /api/auth/lookup` (or `POST /api/sso/discover`) to reveal matching per-gate staff SSO providers without exposing unrelated tenants.
+- **WebAuthn passkeys:** Discoverable sign-in with fingerprint, face, Windows Hello, or security key. Supports conditional autofill (`autocomplete="username webauthn"`), automatic passkey upgrade within 2 minutes of password sign-in, cross-device QR/one-time codes (10 min TTL, 5 tries), and 2-digit number-matching Android push approval.
+- **Per-gate staff OIDC SSO:** Strictly for `admin`, `editor`, and `readonly` roles. Resident accounts never use staff SSO.
+- **Resident Social Login:** Optional consumer sign-in (Google, Microsoft personal, Apple, Facebook, LinkedIn) when configured on the server and allowed on the gate (`allowSocialLogin`). Always issues an `auth_class: "social_resident"` session (`accountSecurityLocked: true`).
+
+Failed sign-ins are rate-limited over a 15-minute window: **5** per username+IP, **20** per IP, and **50** per username globally. Web cookie sessions (`sid`) expire after **30 minutes idle** (7 days max); native bearer sessions (`dks_*`) expire after **90 days idle** (365 days max).
+
+## Gate Roles
+
+| Role                       | Permissions                                                                                                                                                                                                                                                    |
+| -------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Admin** (`admin`)        | Full gate access: edit working copy, **Send to gate**, Reset to gate, pull, operate live relays, manage schedules, cameras, custom domains, SSO, webhooks, API keys, gate login, and gate users.                                                               |
+| **Editor** (`editor`)      | Edit working copy, revert history entries, pull, pulse live relays (`POST /relays/{relay}/pulse`), view cameras/live streams, and review suspicious reports and resident requests. Cannot send to gate, hold/release live relays, or change security settings. |
+| **Read only** (`readonly`) | View residents, vendors, settings, Activity, Insights, History, and cameras; pull from the gate; generate instructions PDFs.                                                                                                                                   |
+| **Resident** (`resident`)  | Resident Portal only for assigned directory unit(s): buzz enabled relays, view/reroll entry code, toggle visibility (Series 30/4E), view unit activity, report suspicious events, and submit change requests.                                                  |
+
+Gate admins manage **only** their assigned gates. Server administrators (`users.is_server_admin`) also manage global Serial Bridge OTA releases and server-wide sign-in audit logs (`GET /api/admin/login-audit`).
+
+## User Settings & Connected Devices
+
+- **Appearance & visible relays:** Dark mode toggle and per-gate `hiddenRelays` for Resident View, Android widgets/tiles, and Android Auto.
+- **Email & phone:** Changing email creates a `pendingEmail` requiring confirmation (valid 24 h) and step-up/password verification.
+- **Alert preferences (`alertPrefs`):** Independent **Email** and **Push** toggles across `gateFailures`, `suspiciousReports`, `residentRequests`, `residentChanges`, `repeatedDenied`, and `adminAudit` (off by default).
+- **Web Push & FCM:** Register or remove browser Web Push subscriptions and Android FCM tokens, and send test notifications (5 per 15 m).
+- **Passkeys & hardware biometric keys:** Rename/revoke WebAuthn passkeys and Android Keystore ECDSA P-256 fingerprint step-up keys.
+- **Connected AI & Voice Clients:** Review and revoke delegated MCP OAuth 2.1 tokens and Alexa Smart Home account links (`GET /api/me/ai-clients`, `DELETE /api/me/ai-clients/{id}`).
+- **Self-service account deletion:** `DELETE /api/me` with `{ "confirm": true }` removes your account and cascades credentials/sessions. Refused with `409` if you are the sole admin of a gate (`LAST_GATE_ADMIN`) or sole server admin (`LAST_SERVER_ADMIN`).
+
+## Step-Up Confirmation
+
+Sensitive actions (sending to gate, managing users/API keys/webhooks/schedules/gate login/SSO/domains/email/Serial Bridges, or deleting gate data) require a fresh strong confirmation within `security.stepUpMinutes` (default **180 minutes**). See [Auth & Isolation](/architecture/auth-and-isolation) for accepted step-up methods.
+
+**Related:** [System Settings](/guides/system-settings) · [Auth & Isolation](/architecture/auth-and-isolation)

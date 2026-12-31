@@ -1,0 +1,10 @@
+overlay: 1.0.0
+info:
+  title: DoorKing Gate Manager Docs7 Server Overlay
+  version: 1.0.0
+actions:
+  - target: $.servers[0]
+    description: Replace relative runtime server URL with synthetic example host for Docs7 code samples.
+    update:
+      url: https://gate.example.com
+      description: Your DoorKing Gate Manager instance (replace with your host)

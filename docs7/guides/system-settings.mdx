@@ -1,0 +1,47 @@
+---
+title: 'System Settings'
+description: 'Manage gate login, users, share invites, branding, custom domains, SSO, email, API keys, webhooks, and gate deletion.'
+---
+
+Gate administrators configure gate-level security, integrations, and hardware links under **System Settings**. Most mutations under `/api/gates/{phone}/*` require step-up confirmation and are **web only** (refused for API keys).
+
+## Gate Login & Board Profile (`/login`)
+
+- `GET /login` (Admin, web only) returns masked credential status, `systemFamily`, `boardInfo`, `boardModel`, `boardRevision`, `memPlus`, `connType`, `capabilities`, `profileCheck`, `relayHolds`, `firmwareRange`, and connection target fields (`dksPhone`, `netHost`, `netPort`, `serialDevice`, `serialBaud`, `bridge`). Secrets are never returned.
+- `PUT /login` updates DKS login credentials, profile metadata, or connection target fields:
+  - `systemFamily` is immutable (`400` if changed).
+  - Profile edits apply immediately inside the gate lock (`409` if removing an active APB, Tracker, 255-AC setting, selected `serialBaud`, or held relay).
+  - Changing DKS login alone validates synchronously (`200`). Changing `masterCode`, `connType`, or target fields triggers an asynchronous verification pull (`202 { checking: true }`).
+  - Changing `masterCode` on `local_serial` requires `POST /login/local-serial` (`512 KB` limit, step-up, with `verifiedImageB64`).
+
+## Gate Users & Share Invitations
+
+- `GET /users`, `POST /users`, `PUT /users/{username}`, `DELETE /users/{username}` — manage `admin`, `editor`, and `readonly` accounts on the gate (cannot remove or demote the last admin, `409`).
+- `POST /users/{username}/invite` — resends an email invitation.
+- `POST /users/{username}/force-password-reset` (step-up) — revokes all sessions and forces replacement (`must_change = true`).
+- `DELETE /users/{username}/mfa` (step-up) — removes all passkeys and biometric keys for the user and sends an alert email.
+- `POST /share`, `GET /share-invites`, `DELETE /share-invites/{id}` — recipient-accepted share invitations accepted via `POST /api/me/share-invites/{id}/accept`.
+
+## API Keys (`/api-keys`)
+
+Gate API keys (`dkg_<12-hex>_<43-base64url>`) belong to **one gate**, never to a user, and are shown once on creation:
+
+- `POST /api-keys` (step-up) accepts `name` (`1`–`40` chars), `role` (`readonly`, `editor`, `admin`), `expiresDays` (`0`, `30`, `90`, `365`), and optional granular `scopes: ApiKeyScope[]`.
+- `GET /api-keys` lists metadata only (never secrets). `DELETE /api-keys/{id}` revokes immediately.
+- API keys cannot call `webOnly` routes or `/api/me/*` (except `GET /api/key-info`).
+
+## Custom Branding, Domains & Outbound Email
+
+- **Branding (`/logo`, `/logo/settings`):** Upload `PNG`, `JPEG`, or `WebP` (`1.5 MB` JSON body limit) for `icon`, `icon_dark`, `banner`, or `banner_dark` slots (normalized to PNG via `ffmpeg`, served at `GET /api/branding/{token}`). Set `logoMode` (`with_name` or `replace_name`) and URL `slug`.
+- **Custom Domain (`/domain`, `/domain/verify`):** Bind an ASCII FQDN and verify DNS ownership before activating On-Demand TLS, `Host`/`Origin`, WebAuthn RP ID, and OIDC callbacks (rate-limited 10 per 15 m). See [Multi-Tenancy](/architecture/multi-tenancy) for host validation and verification rules.
+- **Outbound Email (`/email`, `/email/test`, `/emails`):** Switch between `default` (platform SMTP) and per-gate `smtp` (`25`, `465`, `587`, `2525`; DNS-pinned public unicast host; AES-256-GCM encrypted password; step-up). Test sends to the admin's verified account email (5 per 15 m).
+
+## Outbound Webhooks, Alerts & Audit
+
+- **Webhooks (`/webhooks`, `/webhooks/{id}/test`):** `POST` callbacks for subsets of `["relay.changed", "pull.completed", "send.completed", "send.failed", "suspicious.reported"]` (plus `webhook.test` sent by `POST /webhooks/{id}/test`), signed with `X-DoorKing-Timestamp` and `X-DoorKing-Signature` (`sha256=` HMAC-SHA256 over `${timestamp}.${body}`).
+- **Test alerts (`POST /alerts/test`):** Sends a test notification for any of the 6 alert categories.
+- **Login audit (`GET /login-audit`):** Gate-scoped sign-in log (`180`-day retention). Server admins also have `GET /api/admin/login-audit`.
+
+## Deleting Stored Gate Data (`POST /delete-data`)
+
+Requires `{ "confirm": true }`, `gate-admin`, `webOnly`, and step-up. Deletes the gate row (cascading gate-scoped database rows) and linked SSO `user_identities` inside a DB transaction, then removes `media/<phone>/` post-commit (reporting any filesystem failure in `filesError`). Physical panel data is **not** modified. Returns `409` while any job, relay call, snapshot run, or schedule is running. See [Migrations & Operations](/database/migrations-and-ops) for database layout details.

@@ -177,6 +177,15 @@ export default defineConfig(
     },
   },
 
+  // 4c. Standalone Docs7/Context7 validator walks caller-supplied repo paths.
+  {
+    files: ['scripts/validate-docs7.mjs'],
+    rules: {
+      // Validator traverses explicit repo roots (--docs-dir / --repo-root) with symlink rejection.
+      'security/detect-non-literal-fs-filename': 'off',
+    },
+  },
+
   // 5. Prettier compatibility (must be last)
   eslintConfigPrettier,
 );

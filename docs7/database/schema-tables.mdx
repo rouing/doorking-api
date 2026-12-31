@@ -1,0 +1,73 @@
+---
+title: 'Schema Tables'
+description: 'Complete domain grouping of all 63 PostgreSQL tables and key uniqueness and foreign-key indexes in api/sql/schema.sql.'
+---
+
+`api/sql/schema.sql` declares **63 tables** (61 application tables plus `meta` and `schema_migrations`) and **72 foreign-key constraints**.
+
+## Accounts, Auth & Multi-Tenancy
+
+| Table                               | Purpose                                                                                                                                |
+| ----------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
+| `meta`                              | Server-wide key/value metadata (including auto-generated Web Push VAPID keys).                                                         |
+| `users`                             | Local accounts, `scrypt` password hashes, `is_server_admin`, preferences, and WebAuthn handle.                                         |
+| `sessions`                          | SHA-256 hashed web/native/Wear/OAuth sessions, `auth_class`, `strong_at`, `password_step_up_until`, `oauth_grant_id`, and `mcp_grant`. |
+| `passkeys`                          | Discoverable WebAuthn public keys and monotonic signature counters.                                                                    |
+| `biometric_keys`                    | Android Keystore ECDSA P-256 public keys (`ON DELETE CASCADE` on `sessions.token_hash`).                                               |
+| `user_identities`                   | Linked staff OIDC SSO identities (`gate_sso_providers`).                                                                               |
+| `user_social_identities`            | Linked consumer social identities for Resident Portal users.                                                                           |
+| `gate_sso_providers`                | Per-gate OIDC providers with encrypted `client_secret`, `role_map`, and `strong_acrs`.                                                 |
+| `gate_logos`                        | Per-gate branding assets (`icon`, `icon_dark`, `banner`, `banner_dark`), tokens, `logo_mode`, and URL `slug`.                          |
+| `gate_domains`                      | Per-gate custom domain bindings (`status`: `pending` / `verified`, DNS verification token).                                            |
+| `gate_email_settings`               | Per-gate outbound email mode (`default` / `smtp`) and encrypted BYO SMTP password.                                                     |
+| `email_tokens`                      | SHA-256 hashed one-use email verification, reset, and invitation links.                                                                |
+| `emails`                            | Outbound email queue with encrypted `body`/`body_html` and worker lease columns (`locked_until`, `locked_by`).                         |
+| `fcm_tokens` & `push_subscriptions` | Android FCM and browser Web Push registrations.                                                                                        |
+| `login_audit`                       | Sign-in audit trail (`success` / `failed` / `rate_limited`, 180-day retention).                                                        |
+| `rate_limit_buckets`                | PostgreSQL-backed rate limiter store.                                                                                                  |
+
+## OAuth 2.1 (MCP & Alexa Smart Home)
+
+| Table                | Purpose                                                                                                   |
+| -------------------- | --------------------------------------------------------------------------------------------------------- |
+| `oauth_clients`      | RFC 7591 dynamic public PKCE clients for native MCP OAuth 2.1.                                            |
+| `oauth_grants`       | Shared Alexa/MCP grants (`client_type`: `'alexa'` / `'mcp'`), hashed refresh tokens, and `grant_data`.    |
+| `oauth_consents`     | Short-lived pending consent records (`10`-minute TTL for both MCP and Alexa).                             |
+| `oauth_auth_codes`   | Single-use PKCE authorization codes (`5`-minute TTL for MCP, `10`-minute TTL for Alexa).                  |
+| `alexa_event_grants` | Encrypted Login with Amazon (LWA) Event Gateway tokens (`lwa_access_token_enc`, `lwa_refresh_token_enc`). |
+| `alexa_event_outbox` | Durable proactive Alexa `ChangeReport` delivery outbox with worker lease fencing.                         |
+
+## Gates, Working Copy, Cloud & History
+
+| Table                                                                         | Purpose                                                                                                                       |
+| ----------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| `managed_gates`                                                               | Gate registry, encrypted master code / DKS login, `system_family`, `conn_type`, `board_model`, `bridge_device`.               |
+| `gate_access`                                                                 | Per-gate roles (`admin`, `editor`, `readonly`, `resident`) and staff `sso_mode`.                                              |
+| `gate_share_invites`                                                          | Recipient-accepted gate-share and Resident Portal invitations.                                                                |
+| `api_keys`                                                                    | Gate-scoped API keys (`secret_hash`, `role`, optional `scopes`).                                                              |
+| `prefs`                                                                       | Local gate preferences (`gateConfig`, `relayLabels`, `deviceAssociation`, `features`, `tracker`, `residentPortal`, `alerts`). |
+| `gate_files`                                                                  | Encrypted raw board files (`names.bin`, `phone.bin`, `cards.bin`, or `data1812.bin`).                                         |
+| `gate_working_secrets`                                                        | Encrypted pending Series 1812 working-copy secrets (`ciphertext`).                                                            |
+| `gate_residents`, `gate_cards`, `gate_settings`, `gate_state`, `gate_working` | Normalized working-copy rows, base-vs-working diffs, and raw extra bytes.                                                     |
+| `gate_pull_archive` & `gate_pull_archive_files`                               | Point-in-time archived residents pulls (up to 50 per gate).                                                                   |
+| `gate_cloud_operations`, `gate_cloud_operation_files`, `gate_cloud_snapshots` | DK Cloud portal operation tracking and retained pre-apply snapshots.                                                          |
+| `gate_jobs`                                                                   | Durable cross-process gate job locks and logs.                                                                                |
+| `history`                                                                     | Per-gate audit log with `fieldKey`/`secret` metadata and revertibility data.                                                  |
+| `relay_timers`                                                                | Active relay holds and timed hold-open auto-release schedules with worker leases.                                             |
+| `schedules` & `schedule_runs`                                                 | Recurring transfers and durable queued execution rows.                                                                        |
+| `tx_history` & `tx_pulls`                                                     | Pulled hardware transaction rows and last-pull watermarks.                                                                    |
+| `notes`                                                                       | Local resident/vendor notes (never written to the gate).                                                                      |
+
+## Cameras, Portal, Webhooks & Serial Bridges
+
+| Table                                                                                                  | Purpose                                                                                                                  |
+| ------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------ |
+| `cameras` & `snapshots`                                                                                | Recorder settings (encrypted password) and per-minute media status logs.                                                 |
+| `webhooks` & `webhook_deliveries`                                                                      | Outbound HMAC-SHA256 webhooks (encrypted `secret`) and delivery logs.                                                    |
+| `resident_portal`, `portal_events`, `resident_code_rerolls`, `resident_requests`, `suspicious_reports` | Resident Self-Service Portal unit bindings, synthetic `Portal Open` events, reroll quotas, requests, and flagged events. |
+| `bridge_devices`                                                                                       | Registered ESP32-P4 bridges (`board_variant`, `key_source`, `public_key_spki`, `radio_settings`, `revoked_at`).          |
+| `bridge_local_users`                                                                                   | AES-256-GCM encrypted offline break-glass Security 2 credentials.                                                        |
+| `bridge_audit_log`                                                                                     | Bridge security audit trail (grants, reveals, OTA events).                                                               |
+| `bridge_console_auth`                                                                                  | USB-C console Crockford Base32 sign-in challenges.                                                                       |
+| `bridge_ota_releases`                                                                                  | Global and gate-scoped bridge firmware OTA releases (`source`, `quarantined_at`).                                        |
+| `schema_migrations`                                                                                    | Applied numbered migration versions.                                                                                     |

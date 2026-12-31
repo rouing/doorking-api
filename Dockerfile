@@ -18,7 +18,8 @@ RUN --mount=type=secret,id=npmrc,target=/root/.npmrc npm ci --omit=dev && npm ca
 COPY index.ts cli.ts config.example.json ./
 COPY src ./src
 COPY sql ./sql
-COPY docs/MANUAL.md docs/PRIVACY.md docs/openapi.json docs/ResidentInstructions.pdf ./docs/
+COPY docs/MANUAL.md docs/PRIVACY.md docs/ResidentInstructions.pdf ./docs/
+COPY docs7/openapi.json ./docs7/openapi.json
 COPY web/app.ts web/auth.ts web/bridges.ts web/context.ts web/editing.ts \
      web/jobs.ts web/mail.ts web/migrations.ts web/modules.ts \
      web/push.ts web/requests.ts web/routing.ts web/server.ts \

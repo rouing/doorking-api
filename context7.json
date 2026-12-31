@@ -1,0 +1,14 @@
+{
+  "$schema": "https://context7.com/schema/context7.json",
+  "projectTitle": "DoorKing Gate Manager API",
+  "description": "Self-hosted Fastify REST API, PostgreSQL 18 store, board binary codecs, ESP32-P4 Serial Bridge host, OAuth 2.1 Authorization Server, and OpenAPI 3.1 reference for DoorKing Series 30, Series 4E, and 1812 Access Plus gates.",
+  "branch": "main",
+  "folders": ["docs7"],
+  "excludeFolders": ["research", "test", "node_modules"],
+  "rules": [
+    "All REST API error code values use UPPER_SNAKE_CASE; firmware wire reason codes stay lower_snake_case and are normalized at the API boundary.",
+    "Named JSON request and response properties use camelCase; fixed request bodies use additionalProperties false while responses remain open.",
+    "Clients consume server-published GateCapabilities from the API instead of hardcoding board-family rules for Series 30, Series 4E, or 1812 Access Plus.",
+    "Edits mutate the PostgreSQL working copy first; physical gate writes occur only via Send (manual, scheduled, portal reroll/visibility auto-send), relay hold/release/pulse and timed auto-release, Portal Open, Alexa unlock, or Web Serial."
+  ]
+}

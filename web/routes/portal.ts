@@ -583,21 +583,18 @@ export function portalRoutes(modules: Modules): Route[] {
               err !== null && typeof err === 'object' && 'code' in err ? err.code : undefined;
             const errStatus =
               err !== null && typeof err === 'object' && 'status' in err ? err.status : undefined;
-            if (
-              err instanceof Error &&
-              ((errStatus === 429 && errCode === 'RATE_LIMIT_EXCEEDED') ||
-                (errStatus === 503 && errCode === 'BRIDGE_OFFLINE'))
-            ) {
-              return [errStatus, { error: err.message }];
+            if (err instanceof Error && errStatus === 429 && errCode === 'RATE_LIMIT_EXCEEDED') {
+              return [429, { error: err.message, code: 'RATE_LIMIT_EXCEEDED' }];
             }
             const failure = dk.gateCallFailure(err);
-            const msg = dk.isDirectConnType(gate.connType)
-              ? dk.residentGateFailure(failure.status, failure.error, gate.connType)
-              : failure.error;
-            if (failure.status === 409) {
-              return [409, { error: msg, status: jobStatusFor(gate) }];
+            const reply = dk.isDirectConnType(gate.connType)
+              ? dk.residentGateFailure(failure, gate.connType)
+              : failure;
+            const body = { error: reply.error, ...(reply.code ? { code: reply.code } : {}) };
+            if (reply.status === 409) {
+              return [409, { ...body, status: jobStatusFor(gate) }];
             }
-            return [failure.status, { error: msg }];
+            return [reply.status, body];
           }
         },
       ),

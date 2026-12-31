@@ -1,0 +1,80 @@
+---
+title: 'Operations, Backups & Updates'
+description: 'Update, back up, restore, verify, and troubleshoot a running doorking-api deployment.'
+---
+
+Always capture a database backup before upgrading. The schema updates automatically on startup via advisory-locked migrations; there is no manual migration step.
+
+## Back Up
+
+Back up PostgreSQL together with `doorking.key`, `config.json`, and `media/` (store backups privately; `pg_dump` is safe while the server runs):
+
+```bash
+pg_dump -Fc -h 127.0.0.1 -U doorking -f doorking.dump doorking
+```
+
+Credentials are read from `~/.pgpass` (`chmod 600`). To restore into an empty database:
+
+```bash
+pg_restore -h 127.0.0.1 -U doorking -d doorking doorking.dump
+```
+
+Restore `doorking.key`, `config.json`, and `media/` alongside the dump, then restart the server.
+
+## Update
+
+<Steps>
+  <Step title="Pull code and update packages">
+    ```bash
+    git pull
+    npm install
+    ```
+
+    Preserve `config.json`, `doorking.key`, `logs/`, and `media/`. For Docker deployments, run `docker compose pull && docker compose up -d`.
+
+  </Step>
+  <Step title="Restart the API">
+    ```bash
+    sudo systemctl restart doorking
+    ```
+
+    If serving `doorking-webui` statically without Docker, rebuild `dist/` and copy it into `/var/www/doorking-web-ui` (no API restart needed).
+
+  </Step>
+  <Step title="Series 30 upgrade check">
+    After upgrading, pull residents once on every Series 30 gate before changing **Area codes** or sending edits. If a gate shows `10 Area Codes` while the board is still in 255 mode, switch it back to `255 Area Codes` first.
+  </Step>
+</Steps>
+
+<Warning>
+  Database migrations are forward-only and cannot be rolled back in place. Restore the pre-upgrade
+  database dump before running an older release, and release any held relays first.
+</Warning>
+
+## Email & Account CLI
+
+See [CLI & Testing](/architecture/cli-and-testing) for account administration, gate-access grant, `test-email`, `emails`, and `sso-check` commands.
+
+Per-gate outbound email (**Platform Default** or **Custom SMTP** on ports `25`, `465`, `587`, or `2525`) is configured under **System Settings → Email & Gate Alerts** and uses DNS-pinned SSRF-safe delivery.
+
+## Verify the Install
+
+```bash
+npm run typecheck
+npm test
+```
+
+Tests run inside isolated per-test schemas (`t_<random>`) in `doorking_test` (or `TEST_DATABASE_URL`) and never contact DKS Cloud or physical gates.
+
+## Common Startup & Config Issues
+
+| Symptom                               | Cause and Fix                                                                                                                 |
+| ------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| Syntax error on `.ts` files           | Node.js is older than 26; upgrade to Node 26+.                                                                                |
+| `Configuration error: ...`            | Fix the named key in `config.json`. If permissions error, run `chmod 600 config.json doorking.key`.                           |
+| `Database not available: ...`         | Confirm PostgreSQL is running and credentials work via `psql -h 127.0.0.1 -U doorking doorking`.                              |
+| `EADDRINUSE`                          | Port `8080` is occupied; stop the other process or pass `--port 8081`.                                                        |
+| `Forbidden host` / `Forbidden origin` | Access via `localhost:<port>`, `127.0.0.1:<port>`, or HTTPS `server.publicHost`.                                              |
+| 1812 send returns `409`               | `dks.enable1812Writes` (`DKS_ENABLE_1812_WRITES`) defaults to `false`.                                                        |
+| Direct TCP port refused               | Enable `transports.network.enabled` and verify `allowedPorts` (default `[1040, 1500]`), `allowedCidrs`, or `allowPrivateIps`. |
+| DKS Cloud login refused               | Confirm DKS user/password and outbound HTTPS access to `dksdb.dksoftware.com:443`.                                            |

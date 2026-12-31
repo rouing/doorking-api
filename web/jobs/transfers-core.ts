@@ -550,9 +550,10 @@ export function createTransfersCore(
               phone: gate.phoneNumber,
               bridgeEnabled: config.transports.bridge.enabled,
             });
-            if (bridgeRefusal) throw dk.httpError(bridgeRefusal.message, bridgeRefusal.status);
+            if (bridgeRefusal)
+              throw dk.httpError(bridgeRefusal.error, bridgeRefusal.status, bridgeRefusal.code);
             if (isBridgeStickUpdating(gate.bridgeDevice)) {
-              throw dk.httpError(BRIDGE_IN_USE, 409);
+              throw dk.httpError(BRIDGE_IN_USE, 409, 'BRIDGE_IN_USE');
             }
           }
         },

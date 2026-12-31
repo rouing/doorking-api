@@ -1,0 +1,75 @@
+---
+title: 'Database Setup'
+description: 'Configure PostgreSQL credentials, run cli.ts db-setup, and understand config.json and doorking.key.'
+---
+
+Every persistent record except camera media files lives in PostgreSQL. See [Overview & Encryption](/database/overview-and-encryption) for details on AES-256-GCM encryption and keeping the database paired with `doorking.key`.
+
+## Automated Setup
+
+<Steps>
+  <Step title="Create config.json">
+    Copy the template, enter a strong random `database.password`, and lock file permissions (the server refuses to start if readable by group or others):
+
+    ```bash
+    cp config.example.json config.json
+    chmod 600 config.json
+    ```
+
+    Defaults target `127.0.0.1:5432`, database `doorking`, user `doorking`, and test database `doorking_test`. You can also set `database.url` (or `DATABASE_URL`) or discrete `PGHOST`, `PGPORT`, `PGDATABASE`, `PGUSER`, and `PGPASSWORD` environment variables (useful for passwords with special characters).
+
+  </Step>
+  <Step title="Install dependencies and run db-setup">
+    ```bash
+    npm install
+    node cli.ts db-setup --test-db
+    ```
+
+    When prompted, supply a PostgreSQL admin URL (`CREATEROLE` + `CREATEDB`), or export `DATABASE_ADMIN_URL`. The admin login is never stored. Omit `--test-db` on production hosts that will not execute `npm test`.
+
+  </Step>
+  <Step title="Verify what db-setup created">
+    `cli.ts db-setup` is idempotent and performs three steps:
+    1. Creates the `doorking` login role from `config.json` (leaving an existing role's password unchanged).
+    2. Creates `doorking` (and optionally `doorking_test`), owned by that login with `PUBLIC` access revoked on both the database and `public` schema.
+    3. Applies `sql/schema.sql` and creates `doorking.key` (`0600`) if missing.
+  </Step>
+</Steps>
+
+## Manual SQL Setup
+
+If you prefer provisioning roles directly as the PostgreSQL superuser:
+
+```sql
+CREATE ROLE doorking LOGIN PASSWORD '<password>';
+CREATE DATABASE doorking OWNER doorking;
+CREATE DATABASE doorking_test OWNER doorking;
+REVOKE ALL ON DATABASE doorking, doorking_test FROM PUBLIC;
+```
+
+In each database, lock down the `public` schema:
+
+```sql
+REVOKE ALL ON SCHEMA public FROM PUBLIC;
+ALTER SCHEMA public OWNER TO doorking;
+```
+
+Apply the schema manually if desired (the server also applies idempotent `sql/schema.sql` DDL automatically at startup):
+
+```bash
+psql -h 127.0.0.1 -U doorking -d doorking -v ON_ERROR_STOP=1 -f sql/schema.sql
+```
+
+## `~/.pgpass` for CLI Backups
+
+Keep credentials out of shell history by storing them in `~/.pgpass` (`chmod 600`):
+
+```text
+127.0.0.1:5432:doorking:doorking:<password>
+```
+
+<Warning>
+  `doorking.key` and the PostgreSQL database are inseparable. Without `doorking.key`, encrypted
+  master codes, DKS logins, SMTP passwords, SSO client secrets, pending 1812 secrets, and stored
+  `.bin` gate images cannot be decrypted.
+</Warning>

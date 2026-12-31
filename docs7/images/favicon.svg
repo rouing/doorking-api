@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" role="img" aria-label="DoorKing">
+  <rect width="64" height="64" rx="14" fill="#0090ff"/>
+  <g fill="none" stroke="#ffffff" stroke-width="3.75" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M15 50V18.75M49 50V18.75"/>
+    <path d="M15 26.25q17-8.75 34 0M15 50h34"/>
+    <path d="M20.75 28.75V50M26.375 26.75V50M32 26V50M37.625 26.75V50M43.25 28.75V50"/>
+  </g>
+</svg>

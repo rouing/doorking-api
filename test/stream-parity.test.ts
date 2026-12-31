@@ -1,4 +1,4 @@
-// Contract-parity test validating @rouing/doorking-protocol + api/src/types.ts against api/docs/openapi.json.
+// Contract-parity test validating @rouing/doorking-protocol + api/src/types.ts against api/docs7/openapi.json.
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -30,7 +30,7 @@ interface OpenApiDoc {
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const OPENAPI = JSON.parse(
-  fs.readFileSync(path.join(ROOT, 'docs', 'openapi.json'), 'utf8'),
+  fs.readFileSync(path.join(ROOT, 'docs7', 'openapi.json'), 'utf8'),
 ) as OpenApiDoc;
 
 test('api/src/types.ts re-exports canonical protocol enums verbatim', () => {

@@ -6,6 +6,7 @@
  * relay calls the same shapes either way, so the jobs above do not care which link a gate uses.
  */
 
+import { BRIDGES_OFF } from '../bridge-devices.ts';
 import {
   DATA1812_FILE,
   maxRelaysFromData1812,
@@ -72,18 +73,18 @@ import {
   type SerialPortLoader,
 } from './serial-stream.ts';
 import { DEFAULT_ALLOWED_PORTS, canonicalNetHost, defaultNetPortFor } from './link-target.ts';
-import { linkError, requireGateMasterCode, scrubLinkTargets } from './node-stream.ts';
 import {
-  BRIDGE_BUSY,
+  linkError,
+  requireGateMasterCode,
+  scrubLinkTargets,
+  type LinkErrorCode,
+} from './node-stream.ts';
+import {
   BRIDGE_IMAGE_UNSAFE,
-  BRIDGE_IN_USE,
   BRIDGE_LOST_DURING_SEND,
   BRIDGE_NONE,
-  BRIDGE_NOT_READY,
   BRIDGE_OFFLINE,
   BRIDGE_OFFLINE_RESIDENT,
-  BRIDGE_REVOKED,
-  BRIDGES_OFF,
   SERIAL_BRIDGE_TIMING,
   scanBridgeImageForTrigger,
   type BridgeLinks,
@@ -367,7 +368,7 @@ export async function validateGateTarget(
       hooks.platform,
     );
   else if (gate.connType === 'serial_bridge' && !transports.bridge.enabled)
-    throw httpError(BRIDGES_OFF, 403);
+    throw httpError(BRIDGES_OFF, 403, 'BRIDGES_OFF');
 }
 
 /**
@@ -558,9 +559,9 @@ class DirectGateTransport implements GateTransport {
       return (signal) => open(this.gate, signal ?? opSignal);
     }
     if (this.kind === 'bridge') {
-      if (!this.transports.bridge.enabled) throw httpError(BRIDGES_OFF, 403);
-      if (!this.gate.bridgeDevice) throw httpError(BRIDGE_NONE, 409);
-      if (!this.bridges) throw httpError(BRIDGE_OFFLINE, 503);
+      if (!this.transports.bridge.enabled) throw httpError(BRIDGES_OFF, 403, 'BRIDGES_OFF');
+      if (!this.gate.bridgeDevice) throw httpError(BRIDGE_NONE, 409, 'BRIDGE_NONE');
+      if (!this.bridges) throw httpError(BRIDGE_OFFLINE, 503, 'BRIDGE_OFFLINE');
       const deviceId = this.gate.bridgeDevice;
       const bridges = this.bridges;
       const creditWindowBytes = this.transports.bridge.creditWindowBytes;
@@ -623,7 +624,8 @@ class DirectGateTransport implements GateTransport {
     );
     if (this.kind === 'bridge') {
       const unsafeSection = scanBridgeImageForTrigger(image);
-      if (unsafeSection) throw httpError(BRIDGE_IMAGE_UNSAFE(unsafeSection), 409);
+      if (unsafeSection)
+        throw httpError(BRIDGE_IMAGE_UNSAFE(unsafeSection), 409, 'BRIDGE_IMAGE_UNSAFE');
     }
     let bodyStarted = false;
     try {
@@ -1010,6 +1012,21 @@ export function createSeries1812Transport(gate: TransportGate, deps: TransportDe
 /** Client and configuration statuses passed through to the caller; anything else is a gate connection failure (502). */
 const PASSED_STATUSES = new Set([400, 403, 409, 503]);
 
+/** Bridge `LinkError.linkCode` values published in HTTP JSON by `gateCallFailure`. */
+const PUBLISHABLE_BRIDGE_LINK_CODES: ReadonlySet<LinkErrorCode> = new Set([
+  'BRIDGE_OFFLINE',
+  'BRIDGE_NOT_READY',
+  'BRIDGE_BUSY',
+  'BRIDGE_IN_USE',
+  'BRIDGE_RADIO_UPDATE_MODE',
+]);
+
+/** Bridge codes projected to a resident-safe `503 BRIDGE_OFFLINE` reply. */
+const RESIDENT_BRIDGE_OFFLINE_CODES: ReadonlySet<string> = new Set([
+  ...PUBLISHABLE_BRIDGE_LINK_CODES,
+  'BRIDGE_NONE',
+]);
+
 /**
  * The reply for a failed gate call: its own status when it is a client or configuration answer (400, 403, 409, 503),
  * else 502; gate admins also see the target detail of a direct-link error, everyone else a scrubbed message.
@@ -1021,42 +1038,68 @@ const PASSED_STATUSES = new Set([400, 403, 409, 503]);
 export function gateCallFailure(
   err: unknown,
   { admin = false }: { admin?: boolean } = {},
-): { status: number; error: string } {
-  const { status, detail, message } = err as { status?: number; detail?: string; message?: string };
-  const code = status !== undefined && PASSED_STATUSES.has(status) ? status : 502;
+): { status: number; error: string; code?: string } {
+  const {
+    status,
+    detail,
+    message,
+    code: errCode,
+    linkCode,
+  } = err as {
+    status?: number;
+    detail?: string;
+    message?: string;
+    code?: unknown;
+    linkCode?: unknown;
+  };
+  const httpStatus = status !== undefined && PASSED_STATUSES.has(status) ? status : 502;
   const text = String(message ?? err);
+  const bridgeCode =
+    typeof errCode === 'string' && errCode.startsWith('BRIDGE')
+      ? errCode
+      : typeof linkCode === 'string' && PUBLISHABLE_BRIDGE_LINK_CODES.has(linkCode as LinkErrorCode)
+        ? linkCode
+        : undefined;
   return {
-    status: code,
+    status: httpStatus,
     error: admin ? (detail ? `${text} (${detail})` : text) : scrubLinkTargets(text),
+    ...(bridgeCode !== undefined ? { code: bridgeCode } : {}),
   };
 }
 
 /**
  * A failed relay call as a resident sees it on a direct-link gate: a fixed message per status, never the target.
  *
- * @param status - From gateCallFailure.
- * @param message - From gateCallFailure (kept for 409, which says why the gate is busy).
- * @returns The resident message.
+ * @param failure - From gateCallFailure.
+ * @param connType - Gate connection type.
+ * @returns Resident-safe HTTP status, message, and optional code.
  */
 export function residentGateFailure(
-  status: number,
-  message: string,
+  failure: { status: number; error: string; code?: string },
   connType?: ConnType | 'serial_bridge',
-): string {
-  if (
-    (connType === 'serial_bridge' && status === 503) ||
-    message === BRIDGE_OFFLINE ||
-    message === BRIDGE_NOT_READY ||
-    message === BRIDGE_BUSY ||
-    message === BRIDGE_REVOKED ||
-    message === BRIDGE_NONE ||
-    message === BRIDGE_IN_USE
-  ) {
-    return BRIDGE_OFFLINE_RESIDENT;
+): { status: number; error: string; code?: string } {
+  const { status, error, code } = failure;
+  if (code !== undefined && RESIDENT_BRIDGE_OFFLINE_CODES.has(code)) {
+    return { status: 503, error: BRIDGE_OFFLINE_RESIDENT, code: 'BRIDGE_OFFLINE' };
   }
-  if (status === 409) return message;
-  if (status === 403) return 'Direct gate connections are disabled for this gate on this server';
-  if (status === 503) return 'The gate serial driver is not available on this server';
-  if (status === 400) return 'The gate connection settings are not valid. Contact management.';
-  return 'Could not reach the gate';
+  if (connType === 'serial_bridge' && status === 503) {
+    return { status: 503, error: BRIDGE_OFFLINE_RESIDENT };
+  }
+  if (status === 409) return { status: 409, error };
+  if (status === 403) {
+    return {
+      status: 403,
+      error: 'Direct gate connections are disabled for this gate on this server',
+    };
+  }
+  if (status === 503) {
+    return { status: 503, error: 'The gate serial driver is not available on this server' };
+  }
+  if (status === 400) {
+    return {
+      status: 400,
+      error: 'The gate connection settings are not valid. Contact management.',
+    };
+  }
+  return { status: 502, error: 'Could not reach the gate' };
 }

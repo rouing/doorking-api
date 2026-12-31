@@ -184,20 +184,20 @@ export async function bridgeGatePrecheck(
   modules: Modules,
   bridgeDevice: string | null | undefined,
   opts: { allowStartupGrace?: boolean } = {},
-): Promise<[number, { error: string }] | null> {
+): Promise<[number, { error: string; code: string }] | null> {
   const { bridgeLinks, config, store } = modules.context;
   if (!config.transports.bridge.enabled) {
-    return [403, { error: dk.BRIDGES_OFF }];
+    return [403, { error: dk.BRIDGES_OFF, code: 'BRIDGES_OFF' }];
   }
   if (!bridgeDevice) {
-    return [409, { error: dk.BRIDGE_NONE }];
+    return [409, { error: dk.BRIDGE_NONE, code: 'BRIDGE_NONE' }];
   }
   const row = await dk.getBridgeDevice(store, bridgeDevice);
   if (!row) {
-    return [409, { error: dk.BRIDGE_NONE }];
+    return [409, { error: dk.BRIDGE_NONE, code: 'BRIDGE_NONE' }];
   }
   if (row.revoked_at !== null) {
-    return [409, { error: dk.BRIDGE_REVOKED }];
+    return [409, { error: dk.BRIDGE_REVOKED, code: 'BRIDGE_REVOKED' }];
   }
   const live = bridgeLinks.statusOf(bridgeDevice);
   if (
@@ -205,16 +205,16 @@ export async function bridgeGatePrecheck(
     live?.radio === 'updating' ||
     live?.radio === 'replug_needed'
   ) {
-    return [409, { error: dk.BRIDGE_IN_USE }];
+    return [409, { error: dk.BRIDGE_IN_USE, code: 'BRIDGE_IN_USE' }];
   }
   if (!bridgeLinks.isOnline(bridgeDevice)) {
     if (opts.allowStartupGrace && modules.bridges.isInStartupGrace()) {
       return null;
     }
-    return [503, { error: dk.BRIDGE_OFFLINE }];
+    return [503, { error: dk.BRIDGE_OFFLINE, code: 'BRIDGE_OFFLINE' }];
   }
   if (!bridgeLinks.isReady(bridgeDevice)) {
-    return [503, { error: dk.BRIDGE_NOT_READY }];
+    return [503, { error: dk.BRIDGE_NOT_READY, code: 'BRIDGE_NOT_READY' }];
   }
   return null;
 }
@@ -240,7 +240,7 @@ export function createBridgeRouteHelpers(modules: Modules) {
 
   const ensureEnabled = () => {
     if (!config.transports.bridge.enabled) {
-      throw dk.httpError(dk.BRIDGES_OFF, 403);
+      throw dk.httpError(dk.BRIDGES_OFF, 403, 'BRIDGES_OFF');
     }
   };
 

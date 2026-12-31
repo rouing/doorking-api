@@ -1,0 +1,37 @@
+---
+title: 'Multi-Tenancy'
+description: 'Per-gate custom domains, branding isolation, scoped SSO, BYO SMTP email, and Resident Portal turnover wipes.'
+---
+
+Every gate in `doorking-api` acts as an isolated tenant. Roles, custom domains, branding assets, OIDC providers, outbound SMTP settings, webhooks, and Resident Portal accounts are strictly scoped to their owning gate (`phone`).
+
+## Custom Domains (`gate_domains`)
+
+Gate administrators bind a dedicated hostname (such as `community.example.org`) via `PUT /api/gates/{phone}/domain`:
+
+- **Validation rules:** ASCII FQDN only. Blocks IP literals, punycode (`xn--`), reserved suffixes, all-numeric TLDs, all configured `PUBLIC_HOST` / `PUBLIC_HOSTS`, `customDomains.cnameTarget`, and their subdomains. Rate-limited to 10 requests per 15 minutes.
+- **Verification (`POST /api/gates/{phone}/domain/verify`):** Checks live DNS with a 5-second resolver timeout:
+  - `CNAME` chain (up to 5 hops) to `server.customDomains.cnameTarget`, **or**
+  - strict `A`/`AAAA` subset match against `server.customDomains.aTargets`.
+  - Plus `_doorking-verify.<domain>` `TXT` token match when `requireTxt` is `true` (default).
+- **Atomic activation:** Verified domains immediately activate for:
+  - `Host` and `Origin` checks
+  - Caddy On-Demand TLS via internal `GET /internal/caddy/ask?domain=<host>`
+  - `GET /internal/allowed-hosts` consumed by `doorking-mcp`
+  - WebAuthn Relying Party ID binding
+  - Per-gate OIDC `redirectUris`
+  - Gate-scoped outbound emails and sign-in branding
+- Pending unverified claims expire automatically after **7 days**.
+
+## Branding (`gate_logos`)
+
+Each gate may upload `PNG`, `JPEG`, or `WebP` assets (`PUT /api/gates/{phone}/logo`, `1.5 MB` body limit) across four slots: `icon`, `icon_dark`, `banner`, and `banner_dark`. Assets are validated by magic bytes (SVG rejected), normalized to PNG via `ffmpeg` when available (`<= 256x256` icons, `<= 1024x256` banners), and served by opaque 32-hex token at `GET /api/branding/{token}` with `immutable` caching and sandboxed CSP headers.
+
+## Tenant-Scoped SSO & Outbound Email
+
+- **Per-gate SSO (`gate_sso_providers`):** A provider configured on Gate A grants or restricts staff access **only** on Gate A. Bare hub sign-in never exposes gate SSO buttons before email-first lookup; verified custom domains display their own gate's providers directly.
+- **Per-gate BYO SMTP (`gate_email_settings`):** Gate-scoped emails (`emails.gate_phone IS NOT NULL`) use either platform defaults (with optional `fromName` and `replyTo`) or the gate's own SMTP server on ports `25`, `465`, `587`, or `2525` (`smtps`, `starttls`, or `auto`). Account-wide platform emails (`gate_phone IS NULL`) always use `config.json`'s `email` section.
+
+## Resident Portal Turnover Wipe
+
+When a unit is reassigned or portal access is disabled, `syncResidentPortal` wipes the previous resident's unit linkage and removes orphaned sessions, passkeys, social identities, and push tokens if the account has no access to any other gate.

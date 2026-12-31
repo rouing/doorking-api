@@ -63,7 +63,10 @@ jobs:
         run: npm test
 
       - name: OpenAPI lint (vacuum)
-        run: npx --yes @quobix/vacuum@0.43.0 lint -r .vacuum-ruleset.yaml --fail-severity error -d docs/openapi.json
+        run: npx --yes @quobix/vacuum@0.43.0 lint -r .vacuum-ruleset.yaml --fail-severity error -d docs7/openapi.json
+
+      - name: Docs7 validation
+        run: node scripts/validate-docs7.mjs
 
       - name: Static checks (ast-grep)
         run: |

@@ -520,6 +520,19 @@ test('bridge HTTP GET 426, shouldUpgradeCallback, PUBLIC_HOST unset, BRIDGE_ENAB
     });
     assert.equal(meRes.status, 403);
     assert.equal(meRes.body.error, dk.BRIDGES_OFF);
+    assert.equal(meRes.body.code, 'BRIDGES_OFF');
+
+    await dk.run(store, "UPDATE managed_gates SET conn_type = 'serial_bridge' WHERE phone = $1", [
+      '5551234567',
+    ]);
+    const pullOff = await httpRequest(port, 'POST', '/api/gates/5551234567/pull', {
+      host: 'bridge.example.test',
+      cookie,
+      body: { what: 'residents' },
+    });
+    assert.equal(pullOff.status, 403);
+    assert.equal(pullOff.body.error, dk.BRIDGES_OFF);
+    assert.equal(pullOff.body.code, 'BRIDGES_OFF');
   });
 
   // PUBLIC_HOST unset
@@ -533,7 +546,7 @@ test('bridge HTTP GET 426, shouldUpgradeCallback, PUBLIC_HOST unset, BRIDGE_ENAB
   });
 
   // Enabled: shouldUpgradeCallback, wrong Host, Host:443, and auth failure modes
-  await withBridgeApp({ publicHost: 'bridge.example.test' }, async ({ port }) => {
+  await withBridgeApp({ publicHost: 'bridge.example.test' }, async ({ port, store }) => {
     // Plain request with Upgrade header on /api/health is served normally (shouldUpgradeCallback)
     const healthUpgrade = await httpRequest(port, 'GET', '/api/health', {
       host: 'bridge.example.test',
@@ -547,6 +560,73 @@ test('bridge HTTP GET 426, shouldUpgradeCallback, PUBLIC_HOST unset, BRIDGE_ENAB
       Host: 'bridge.example.test',
       Authorization: `DKS-Bridge ${keys.deviceId}`,
     });
+    const { cookie: adminCookie } = await signInUser(port, store, 'portaladmin');
+    await dk.registerGate(
+      store,
+      {
+        phoneNumber: '5551234567',
+        systemFamily: 'series30',
+        connType: 'local_serial',
+        masterCode: '1234',
+        dksUser: '',
+        dksPassword: '',
+      },
+      'portaladmin',
+    );
+    await dk.run(store, "UPDATE managed_gates SET conn_type = 'serial_bridge' WHERE phone = $1", [
+      '5551234567',
+    ]);
+    await dk.setPrefs(store, '5551234567', {
+      residentPortal: { enabled: true, buzzEnabled: true, buzzRelays: [0] },
+    });
+    const pullNone = await httpRequest(port, 'POST', '/api/gates/5551234567/pull', {
+      host: 'bridge.example.test',
+      cookie: adminCookie,
+      body: { what: 'residents' },
+    });
+    assert.equal(pullNone.status, 409);
+    assert.equal(pullNone.body.error, dk.BRIDGE_NONE);
+    assert.equal(pullNone.body.code, 'BRIDGE_NONE');
+
+    const buzzOffline = await httpRequest(port, 'POST', '/api/portal/gates/5551234567/buzz', {
+      host: 'bridge.example.test',
+      cookie: adminCookie,
+      body: { relay: 0 },
+    });
+    assert.equal(buzzOffline.status, 503);
+    assert.equal(buzzOffline.body.error, dk.BRIDGE_OFFLINE_RESIDENT);
+    assert.equal(buzzOffline.body.code, 'BRIDGE_OFFLINE');
+
+    await dk.registerGate(
+      store,
+      {
+        phoneNumber: '5551234568',
+        systemFamily: 'series30',
+        connType: 'local_serial',
+        masterCode: '1234',
+        dksUser: '',
+        dksPassword: '',
+      },
+      'portaladmin',
+    );
+    await dk.run(
+      store,
+      "UPDATE managed_gates SET conn_type = 'network_tcp', net_host = '192.168.1.50', net_port = 1040 WHERE phone = $1",
+      ['5551234568'],
+    );
+    await dk.setPrefs(store, '5551234568', {
+      residentPortal: { enabled: true, buzzEnabled: true, buzzRelays: [0] },
+    });
+    const buzzMasked = await httpRequest(port, 'POST', '/api/portal/gates/5551234568/buzz', {
+      host: 'bridge.example.test',
+      cookie: adminCookie,
+      body: { relay: 0 },
+    });
+    assert.equal(buzzMasked.status, 403);
+    assert.deepEqual(buzzMasked.body, {
+      error: 'Direct gate connections are disabled for this gate on this server',
+    });
+
     assert.equal(wrongPath.httpStatus, 404);
 
     // Wrong host -> 403
@@ -1195,6 +1275,147 @@ test('malformed upgrades do not leak unauth counters and DELETE /api/gates/:phon
       assert.equal(delRes.status, 200);
       assert.equal(await closePromise, dk.BRIDGE_CLOSE_CODES.NORMAL);
     } finally {
+      try {
+        sim.ws?.terminate();
+      } catch {
+        /* ignore */
+      }
+      await tlsProxy.close();
+    }
+  });
+});
+
+test('attached ready bridge: GET /relays publishes BRIDGE_BUSY and buzz projects busy/stick_update/radio_update_mode to 503 BRIDGE_OFFLINE', async () => {
+  await withBridgeApp({ publicHost: 'bridge.example.test' }, async ({ port, store }) => {
+    const tlsProxy = await createTlsProxy(port, 'bridge.example.test');
+    const sim = new TypedSimDevice({
+      connectHost: '127.0.0.1',
+      connectPort: tlsProxy.port,
+      rejectUnauthorized: false,
+      boardVariant: 'p4-eth',
+      keySource: 'ecdsa_efuse',
+    });
+    const realDateNow = Date.now;
+    try {
+      const { cookie: adminCookie } = await signInUser(port, store, 'relayadmin');
+      await dk.registerGate(
+        store,
+        {
+          phoneNumber: '5551234567',
+          systemFamily: 'series30',
+          connType: 'local_serial',
+          masterCode: '1234',
+          dksUser: '',
+          dksPassword: '',
+        },
+        'relayadmin',
+      );
+      await dk.setPrefs(store, '5551234567', {
+        residentPortal: { enabled: true, buzzEnabled: true, buzzRelays: [0] },
+      });
+
+      await sim.connect();
+      await sim.waitFor('welcome');
+
+      const claimRes = await httpRequest(port, 'POST', '/api/gates/5551234567/bridges', {
+        host: 'bridge.example.test',
+        cookie: adminCookie,
+        body: { deviceId: sim.deviceId, name: 'Relay Ack Bridge', claimCode: sim.claimCode },
+      });
+      assert.equal(claimRes.status, 201);
+      await dk.run(
+        store,
+        "UPDATE managed_gates SET conn_type = 'serial_bridge', bridge_device = $1 WHERE phone = $2",
+        [sim.deviceId, '5551234567'],
+      );
+
+      const ws = must(sim.ws);
+      ws.send(
+        JSON.stringify({
+          type: 'status',
+          uptimeS: 10,
+          link: 'ethernet',
+          serialReady: true,
+          serialBaud: 19200,
+          rxBytes: 0,
+          txBytes: 0,
+          dropped: 0,
+          radio: 'ok',
+          linked: true,
+          localUserGen: 0,
+        }),
+      );
+      await new Promise((r) => setTimeout(r, 50));
+
+      let nextAckReason: string | undefined;
+      let advanceNowOnAck = false;
+      // TypedSimDevice auto-acks session open as 'open'; replace its listener to simulate busy/update acks.
+      ws.removeAllListeners('message');
+      ws.on('message', (data, isBinary) => {
+        if (isBinary) return;
+        const text = (
+          Array.isArray(data)
+            ? Buffer.concat(data)
+            : Buffer.isBuffer(data)
+              ? data
+              : Buffer.from(data)
+        ).toString('utf8');
+        const msg = JSON.parse(text) as { type?: string; state?: string; id?: number };
+        if (msg.type === 'session' && msg.state === 'open' && typeof msg.id === 'number') {
+          if (advanceNowOnAck) {
+            const target = realDateNow() + 30_000;
+            Date.now = () => target;
+          }
+          ws.send(
+            JSON.stringify({
+              type: 'session_ack',
+              id: msg.id,
+              state: 'busy',
+              ...(nextAckReason ? { reason: nextAckReason } : {}),
+            }),
+          );
+        }
+      });
+
+      // GET /relays with busy ack -> 503 BRIDGE_BUSY
+      nextAckReason = 'radio_command';
+      advanceNowOnAck = true;
+      try {
+        const relaysBusy = await httpRequest(port, 'GET', '/api/gates/5551234567/relays', {
+          host: 'bridge.example.test',
+          cookie: adminCookie,
+        });
+        assert.equal(relaysBusy.status, 503);
+        assert.equal(relaysBusy.body.code, 'BRIDGE_BUSY');
+      } finally {
+        Date.now = realDateNow;
+      }
+
+      // POST /buzz with busy, stick_update, radio_update_mode -> 503 BRIDGE_OFFLINE_RESIDENT / BRIDGE_OFFLINE
+      for (const [reason, expireNow] of [
+        ['radio_command', true],
+        ['stick_update', false],
+        ['radio_update_mode', false],
+      ] as const) {
+        nextAckReason = reason;
+        advanceNowOnAck = expireNow;
+        try {
+          const buzz = await httpRequest(port, 'POST', '/api/portal/gates/5551234567/buzz', {
+            host: 'bridge.example.test',
+            cookie: adminCookie,
+            body: { relay: 0 },
+          });
+          assert.equal(buzz.status, 503, `reason=${reason} body=${JSON.stringify(buzz.body)}`);
+          assert.deepEqual(buzz.body, {
+            error: dk.BRIDGE_OFFLINE_RESIDENT,
+            code: 'BRIDGE_OFFLINE',
+          });
+        } finally {
+          Date.now = realDateNow;
+        }
+      }
+    } finally {
+      Date.now = realDateNow;
       try {
         sim.ws?.terminate();
       } catch {

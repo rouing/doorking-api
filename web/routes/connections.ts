@@ -269,7 +269,11 @@ export function connectionsRoutes(modules: Modules): Route[] {
           }
           if (gate.connType === 'serial_bridge') {
             const unsafeSection = scanBridgeFilesForTrigger(prepared.files);
-            if (unsafeSection) return [409, { error: dk.BRIDGE_IMAGE_UNSAFE(unsafeSection) }];
+            if (unsafeSection)
+              return [
+                409,
+                { error: dk.BRIDGE_IMAGE_UNSAFE(unsafeSection), code: 'BRIDGE_IMAGE_UNSAFE' },
+              ];
           }
           const jobOrigin = session.apiKey ? 'api_key' : session.mcpGrant ? 'mcp' : 'web';
           void startSend(gate, prepared, claim, { jobOrigin }, { forceOverwrite });

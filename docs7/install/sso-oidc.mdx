@@ -1,0 +1,50 @@
+---
+title: 'Single Sign-On (OIDC)'
+description: 'Configure per-gate Microsoft Entra ID, Google Workspace, Okta, and custom OpenID Connect providers for staff access.'
+---
+
+Gate administrators configure OpenID Connect (OIDC) SSO per gate under **System Settings → Single sign-on (SSO)** (stored in `gate_sso_providers` with AES-256-GCM encrypted `client_secret`). Staff roles (`admin`, `editor`, `readonly`) can use SSO; Resident Portal accounts never use staff SSO.
+
+Requires `server.publicHost` over HTTPS (see [HTTPS & Reverse Proxy](/install/https-and-proxy)). Callback URLs follow `https://<host>/api/sso/g-<8-hex>/callback`.
+
+## Provider Settings
+
+- **Issuer URL (`issuer`):** Exact `https://` issuer matching `<issuer>/.well-known/openid-configuration`. Use **Test Discovery** (`POST /api/gates/{phone}/sso/{id}/test`) to verify discovery and JWKS through the SSRF-hardened DNS-pinned fetcher.
+- **Redirect URIs (`redirectUris`):** Register every callback URI shown on the provider card (primary `PUBLIC_HOST` and the gate's verified custom domain).
+- **Allowed email domains (`allowedDomains`):** Required for automatic email matching (invites or linking). For Google Workspace, the server also enforces the `hd` claim.
+- **Auto-create (`autoCreate`):** Provisions new staff users from `allowedDomains` onto **that gate only** (`readonly` by default, or mapped via `roleMap`).
+- **Visibility (`showOnLogin`):** Defaults to `false` (email-first lookup via `POST /api/auth/lookup`). Bare hub sign-in always stays email-first; verified custom domains display their gate's enabled providers directly.
+- **Max auth age (`maxAgeHours`):** Requests `max_age` and verifies ID token `auth_time`.
+- **Passwords & enforcement (`passwords`, `ssoMode`):** Lockout checks refuse disabling or deleting a provider if any linked user would lose all remaining sign-in methods.
+- **Strong MFA (`strongAcrs`):** ID token `acr` values accepted as step-up confirmation.
+- **Native Google Sign-In (`nativeGoogle`):** Enables Android Credential Manager ID-token verification (`POST /api/sso/google-nonce` and `POST /api/sso/google-id-token`).
+
+## Provider Presets
+
+<Tabs>
+  <Tab title="Microsoft Entra ID">
+    1. Create a **single-tenant** App Registration (**Accounts in this organizational directory only**).
+    2. Add a **Web** redirect URI matching every entry in `redirectUris`.
+    3. Set `issuer` to `https://login.microsoftonline.com/<tenant-id>/v2.0`. Tenantless `/common`, `/organizations`, and `/consumers` issuers are blocked.
+    4. Copy the client secret **Value** (rotate before expiration, max 2 years).
+    5. Under **Token configuration**, add optional ID token claim `auth_time` (and optionally `email`). For `maxAgeHours`, configure Conditional Access **sign-in frequency** on the app.
+  </Tab>
+  <Tab title="Google Workspace">
+    1. In Google Auth Platform, set Audience to **Internal**.
+    2. Create a **Web application** OAuth client with every URI from `redirectUris`.
+    3. Set `issuer` to `https://accounts.google.com` and populate `allowedDomains` with your Workspace domain(s).
+  </Tab>
+  <Tab title="Okta / Auth0 / Keycloak / Authentik">
+    Register a web application using Authorization Code flow + PKCE (`client_secret_post`) with the provider card's `redirectUris`. Use exact issuer URLs:
+    - Okta: `https://<org>.okta.com`
+    - Auth0: `https://<tenant>.auth0.com/` (include trailing slash)
+    - Keycloak: `https://<host>/realms/<realm>`
+    - Authentik: `https://<host>/application/o/<slug>/`
+  </Tab>
+</Tabs>
+
+Verify discovery from the server CLI at any time:
+
+```bash
+node cli.ts sso-check
+```

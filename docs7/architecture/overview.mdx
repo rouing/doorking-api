@@ -1,0 +1,73 @@
+---
+title: 'Architecture Overview'
+description: 'Multi-repository architecture, Fastify server structure, data flows, and component boundaries for DoorKing Gate Manager.'
+---
+
+`doorking-api` is the headless Fastify 5 REST API (Node.js 26 native TypeScript, PostgreSQL 18) at the center of the DoorKing Gate Manager ecosystem. Every client communicates with it over a single-origin HTTPS API contract defined in `docs7/openapi.json`.
+
+## System Topology
+
+```mermaid
+flowchart TB
+  subgraph Clients["Clients & Integrations"]
+    WebUI["Web UI / PWA\n(React 19 + floor/material)"]
+    Android["Android & Wear OS\n(Compose M3 + Glance Wear)"]
+    WinUI["Windows 11\n(WinUI 3 + .NET 10)"]
+    MCP["doorking-mcp\n(stdio / Streamable HTTP)"]
+    Alexa["doorking-alexa\n(AWS Lambda v3)"]
+  end
+
+  Proxy["Reverse Proxy\n(Caddy On-Demand TLS / NGINX / K8s)"]
+
+  subgraph API["doorking-api (Fastify 5 + Node.js 26, Single Replica)"]
+    Routes["web/routes/* + Auth / Step-Up"]
+    Workers["Background Jobs, Schedules, Outbox, Relay Timers"]
+    BridgeWS["/api/bridge/v1 (In-Memory BridgeLinks)"]
+  end
+
+  DB[("PostgreSQL 18\n(AES-256-GCM)")]
+  Media[("media/<phone>/\n(Snapshots & MP4s)")]
+  DKS["DKS Cloud SOAP"]
+  Direct["Direct TCP / RS-232"]
+  Bridge["ESP32-P4 Serial Bridge\n(19200 8N1 USB LoRa)"]
+
+  Clients --> Proxy
+  Proxy --> Routes
+  Proxy --> BridgeWS
+  Routes --> DB
+  Routes --> Media
+  Workers --> DB
+  Workers --> DKS
+  Workers --> Direct
+  BridgeWS <--> Bridge
+  Workers --> BridgeWS
+```
+
+## Multi-Repository Suite
+
+| Repository                    | Stack                                    | Role                                                                               |
+| ----------------------------- | ---------------------------------------- | ---------------------------------------------------------------------------------- |
+| `rouing/doorking-api`         | Fastify 5 + Node.js 26 + PostgreSQL 18   | REST API, DKS SOAP & direct transports, binary codecs, OAuth 2.1 AS, camera runner |
+| `rouing/doorking-webui`       | React 19 + `floor/material` + Vite 8 PWA | Static browser SPA with Web Serial (`local_serial`) and bridge provisioning        |
+| `rouing/doorking-mcp`         | `@rouing/doorking-mcp` (Node.js 26)      | REST-backed MCP server (stdio + Streamable HTTP, `HostRegistry`, OAuth 2.1)        |
+| `rouing/doorking-protocol`    | `@rouing/doorking-protocol` (ESM TS)     | Browser-safe Series 30/4E & 1812 byte streams, bridge-host helpers, API contracts  |
+| `rouing/doorking-android`     | Kotlin + Compose M3 (`:app`, `:wear`)    | Native Android, Glance Wear widgets, Android Auto IoT, AppFunctions                |
+| `rouing/doorking-win`         | WinUI 3 + Windows App SDK + .NET 10      | Native Windows 11 desktop client (DPAPI, `webauthn.dll`, Windows Hello)            |
+| `rouing/doorking-lora-bridge` | ESP32-P4 Rev 3.x (ESP-IDF v6.1.1)        | RS-232/LoRa USB-to-WSS bridge (`p4-eth`, `p4-wifi6`, `p4-nano`; IP101GRI RMII PHY) |
+| `rouing/doorking-docker`      | Docker Compose + Caddy + PostgreSQL 18   | Production Compose stack consuming multi-arch GHCR images                          |
+| `rouing/doorking-alexa`       | Node.js 26 ARM64 AWS Lambda (SAM)        | Optional Alexa Smart Home v3 adapter                                               |
+| `rouing/doorking-docs`        | Docs7 portal                             | Unified platform documentation portal across clients, hardware, and deployment     |
+
+## Internal Layering & Layout
+
+- `index.ts` — re-exports core modules under `src/`.
+- `src/` — domain logic, codecs, transports, crypto, database store, OAuth 2.1, and workers (no imports from `web/`).
+- `web/` — Fastify server bootstrap (`web/server.ts`), route registration (`web/modules.ts`), request guards (`web/requests.ts`), and area route handlers (`web/routes/`).
+- `sql/schema.sql` — idempotent declarative PostgreSQL schema (see [Schema Tables](/database/schema-tables)) applied on startup alongside numbered migrations in `sql/migrations/`.
+- `cli.ts` — command-line tool for local parsing, DKS diagnostics, DB setup, and admin commands.
+- `docs7/` — Docs7 documentation site, OpenAPI 3.1 contract (`docs7/openapi.json`), and overlay (`docs7/overlays/docs7-server.yaml`).
+- `docs/` — preserved runtime files (`MANUAL.md`, `PRIVACY.md`, `ResidentInstructions.pdf`), hardware specs (`COMPATIBILITY.md`, `BITMAP*.md`/`*.MD`), and proxy config templates (`config/`).
+
+## Server Logging
+
+Structured JSON Lines logs are written to `logs/server.jsonl` (rotated/configurable via `paths.logs` / `LOGS_DIR`). Passwords, session tokens, API keys, Wi-Fi credentials, and raw radio command replies are excluded from logs.

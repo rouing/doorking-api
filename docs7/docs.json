@@ -1,0 +1,208 @@
+{
+  "$schema": "https://context7.com/schema/docs7.json",
+  "theme": "mint",
+  "name": "DoorKing Gate Manager API",
+  "description": "Self-hosted Fastify REST API, PostgreSQL 18 store, board protocols, and OpenAPI 3.1 reference for DoorKing telephone-entry gates.",
+  "colors": {
+    "primary": "#00639b",
+    "light": "#96ccff",
+    "dark": "#004a76"
+  },
+  "logo": {
+    "light": "/images/logo-light.svg",
+    "dark": "/images/logo-dark.svg"
+  },
+  "favicon": "/images/favicon.svg",
+  "icons": {
+    "library": "lucide"
+  },
+  "appearance": {
+    "default": "system"
+  },
+  "styling": {
+    "eyebrows": "breadcrumbs",
+    "codeblocks": {
+      "theme": {
+        "light": "github-light-default",
+        "dark": "github-dark-default"
+      }
+    }
+  },
+  "filterSidebar": true,
+  "feedback": {
+    "thumbsRating": true
+  },
+  "seo": {
+    "indexing": "navigable",
+    "trailingSlash": false,
+    "organization": {
+      "name": "DoorKing Gate Manager",
+      "url": "https://doorking-docs.docs7.io",
+      "sameAs": [
+        "https://github.com/rouing/doorking-docs",
+        "https://github.com/rouing/doorking-api"
+      ]
+    }
+  },
+  "navbar": {
+    "links": [
+      {
+        "label": "Platform Docs",
+        "href": "https://doorking-docs.docs7.io"
+      },
+      {
+        "label": "GitHub",
+        "href": "https://github.com/rouing/doorking-api",
+        "type": "github"
+      }
+    ]
+  },
+  "agentSetup": [
+    {
+      "title": "Copy agent prompt",
+      "description": "Start an AI agent with this site's llms.txt index.",
+      "copy": "Read https://doorking-api.docs7.io/llms.txt before working with DoorKing Gate Manager API."
+    },
+    {
+      "title": "View llms.txt",
+      "description": "Machine-readable page index for AI coding agents.",
+      "href": "/llms.txt"
+    },
+    {
+      "title": "View full Markdown",
+      "description": "Complete site content combined in one Markdown document.",
+      "href": "/llms-full.txt"
+    }
+  ],
+  "footer": {
+    "socials": {
+      "github": "https://github.com/rouing/doorking-api"
+    },
+    "links": [
+      {
+        "header": "Documentation",
+        "items": [
+          {
+            "label": "Platform Portal",
+            "href": "https://doorking-docs.docs7.io"
+          },
+          {
+            "label": "API Reference",
+            "href": "https://doorking-api.docs7.io"
+          },
+          {
+            "label": "MCP Server",
+            "href": "https://doorking-mcp.docs7.io"
+          },
+          {
+            "label": "Shared Protocol",
+            "href": "https://doorking-protocol.docs7.io"
+          }
+        ]
+      }
+    ]
+  },
+  "api": {
+    "playground": {
+      "display": "simple",
+      "proxy": false
+    },
+    "examples": {
+      "defaults": "all",
+      "languages": ["curl", "typescript", "python"],
+      "autogenerate": true
+    }
+  },
+  "navigation": {
+    "tabs": [
+      {
+        "tab": "Guides",
+        "icon": "book-open",
+        "groups": [
+          {
+            "group": "Overview",
+            "pages": ["index", "quickstart"]
+          },
+          {
+            "group": "Installation & Deployment",
+            "pages": [
+              "install/requirements",
+              "install/database-setup",
+              "install/bare-metal",
+              "install/https-and-proxy",
+              "install/sso-oidc",
+              "install/operations"
+            ]
+          },
+          {
+            "group": "Operator Manual",
+            "pages": [
+              "guides/signing-in-and-roles",
+              "guides/working-copy-model",
+              "guides/residents-and-vendors",
+              "guides/activity-and-insights",
+              "guides/relays-and-settings",
+              "guides/schedules-and-history",
+              "guides/cameras",
+              "guides/resident-portal",
+              "guides/system-settings",
+              "guides/troubleshooting"
+            ]
+          },
+          {
+            "group": "Legal & Policies",
+            "pages": ["privacy"]
+          }
+        ]
+      },
+      {
+        "tab": "Architecture & Data",
+        "icon": "database",
+        "groups": [
+          {
+            "group": "System Architecture",
+            "pages": [
+              "architecture/overview",
+              "architecture/auth-and-isolation",
+              "architecture/multi-tenancy",
+              "architecture/transports",
+              "architecture/cli-and-testing"
+            ]
+          },
+          {
+            "group": "PostgreSQL 18 Database",
+            "pages": [
+              "database/overview-and-encryption",
+              "database/schema-tables",
+              "database/migrations-and-ops"
+            ]
+          }
+        ]
+      },
+      {
+        "tab": "Board Protocols",
+        "icon": "cpu",
+        "groups": [
+          {
+            "group": "Hardware Support",
+            "pages": ["boards/compatibility", "boards/bitmaps"]
+          }
+        ]
+      },
+      {
+        "tab": "API Reference",
+        "icon": "code",
+        "openapi": {
+          "source": "openapi.json",
+          "overlays": ["overlays/docs7-server.yaml"]
+        },
+        "groups": [
+          {
+            "group": "API Fundamentals",
+            "pages": ["api-reference/introduction"]
+          }
+        ]
+      }
+    ]
+  }
+}

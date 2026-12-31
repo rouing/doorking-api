@@ -1,0 +1,49 @@
+---
+title: 'Migrations & Ops'
+description: 'Advisory-locked schema migrations, migration history, cascading gate deletion, and database inspection commands.'
+---
+
+`openStore` calls `runMigrations` (`src/migrations.ts`), which serializes schema updates per PostgreSQL schema with `pg_advisory_xact_lock(hashtext('doorking_migrations:' || current_schema()))`.
+
+## Greenfield vs. Existing Databases
+
+- **Greenfield database:** Applies `api/sql/schema.sql` once and seeds baseline migration versions into `schema_migrations`.
+- **Existing database:** Runs each pending numbered migration inside its own advisory-locked transaction (re-checking `schema_migrations` after acquiring the lock), then applies idempotent `IF NOT EXISTS` DDL from `api/sql/schema.sql`.
+
+### Numbered Migration History
+
+| Version | Name                                         | Summary                                                                                                                                                                                  |
+| ------- | -------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `0001`  | `0001_backfill_pull_archive_files`           | Splits inline `gate_pull_archive` blobs into `gate_pull_archive_files` with parity verification.                                                                                         |
+| `0002`  | `0002_emails_body_html`                      | Adds `emails.body_html` and splits legacy encrypted MIME JSON envelopes.                                                                                                                 |
+| `0003`  | `0003_history_prefs_board_model_and_secrets` | Creates `gate_working_secrets`, backfills `history.what`/`board_model`/`area_code_mode`, migrates `secrets1812.json`.                                                                    |
+| `0004`  | `0004_step_up_and_console_auth`              | Adds `sessions.password_step_up_until`, `bridge_console_auth.request_id`, and pending uniqueness index.                                                                                  |
+| `0005`  | `0005_backfill_history_field_keys`           | Backfills explicit `fieldKey` and `secret` flags on `history.data->'details'`.                                                                                                           |
+| `0006`  | `0006_normalize_sql_naming_and_identity`     | Converts 6 `BIGSERIAL` PKs to `BIGINT GENERATED ALWAYS AS IDENTITY` and normalizes 38 index names to `_idx`/`_uniq`.                                                                     |
+| `0007`  | `0007_managed_gates_conn_type_check`         | Adds `CHECK` constraint enforcing the 8 canonical `CONN_TYPES` values.                                                                                                                   |
+| `0008`  | `0008_oauth_alexa`                           | Adds Alexa OAuth tables (`oauth_grants`, `oauth_consents`, `oauth_auth_codes`, `alexa_event_grants`) and session columns.                                                                |
+| `0009`  | `0009_audit_hardening_foundational`          | Adds `gate_share_invites`, `rate_limit_buckets`, `gate_jobs`, `schedule_runs`, `alexa_event_outbox`, `oauth_clients`, worker lease columns, and closed-enum `CHECK` constraints.         |
+| `0010`  | `0010_purge_legacy_mcp_sessions`             | Purges legacy non-OAuth `sessions.mcp_grant` rows minted prior to native OAuth 2.1.                                                                                                      |
+| `0011`  | `0011_dk_cloud_overlay`                      | Adds `managed_gates.dk_cloud_enabled` and `dk_cloud_entry_system_id` (Series 30 SOAP gates only) plus `gate_cloud_operations`, `gate_cloud_operation_files`, and `gate_cloud_snapshots`. |
+
+## Deleting a Gate's Data
+
+`POST /api/gates/{phone}/delete-data` runs `deleteGateData` (`src/gate-list.ts`) inside a single database transaction:
+
+1. Deletes `user_identities` tied to the gate's `gate_sso_providers`.
+2. Deletes the `managed_gates` row; PostgreSQL `ON DELETE CASCADE` removes gate-scoped rows across `bridge_devices`, `bridge_ota_releases` (gate-scoped), `prefs`, `history`, `schedules`, `schedule_runs`, `cameras`, `snapshots`, `notes`, `tx_history`, `tx_pulls`, `gate_files`, `gate_residents`, `gate_cards`, `gate_settings`, `gate_state`, `gate_working`, `gate_working_secrets`, `gate_sso_providers`, `gate_access`, `gate_share_invites`, `api_keys`, `relay_timers`, `gate_pull_archive`, `gate_cloud_operations`, `gate_cloud_snapshots`, `alexa_event_outbox`, `webhooks`, `resident_portal`, `portal_events`, `resident_code_rerolls`, `resident_requests`, `suspicious_reports`, `gate_logos`, `gate_domains`, and `gate_email_settings`.
+3. `ON DELETE SET NULL` clears `sessions.gate`, `emails.gate_phone`, `login_audit.gate_phone`, and `gate_jobs.phone`.
+
+After the transaction commits, the route handler removes `media/<phone>/` on disk outside the DB transaction. If filesystem removal fails, the database deletion remains committed and the response includes `filesError` with the error message.
+
+`bridge_audit_log` rows remain (no foreign key to `managed_gates`). User accounts and `meta` are unaffected.
+
+## Inspecting with `psql`
+
+Safe to run while `doorking-api` is active (avoid printing encrypted columns):
+
+```bash
+psql -h 127.0.0.1 -U doorking doorking -c "SELECT phone, COUNT(*) FROM tx_history GROUP BY phone"
+```
+
+Database tests create and drop isolated `t_<random>` schemas inside `doorking_test` (or `TEST_DATABASE_URL`) so production data is never touched.
