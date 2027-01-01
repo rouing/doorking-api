@@ -114,7 +114,8 @@ function truncateRecord(record: LogRecord): LogRecord {
   };
 }
 
-function redactSecretText(text: string): string {
+/** Strips tokens, URL credentials, and emails from arbitrary text before logging. */
+export function redactSecretText(text: string): string {
   let out = text;
   if (/dk[gsmr]_|whsec_/i.test(out)) {
     for (const rule of TOKEN_TEXT) {

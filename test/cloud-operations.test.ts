@@ -2659,3 +2659,175 @@ test(
     assert.deepEqual(previewOf(stD, null), []);
   }),
 );
+
+test(
+  'transmit proof required only when op or unfinished chain changed Tracker; stored wrong verify_mismatch clears without Tracker row',
+  withStore(async (store) => {
+    await seedCloudGate(store, GATE_1_PHONE, ENTRY_1);
+    const off = { enabled: false, tracker1: false, tracker2: false };
+    const on = { enabled: true, tracker1: true, tracker2: false };
+    const residentStep = {
+      stepId: 's_res',
+      kind: 'add_resident' as const,
+      data: { directoryCode: '992', name: 'RESIDENT' },
+    };
+    const trackerOnStep = {
+      stepId: 's_tracker_on',
+      kind: 'update_system_info' as const,
+      data: { trackerEnabled: true },
+      expectedBefore: syntheticContent().systemInfo,
+    };
+    const previewOf = (st: CloudPendingSendState, savedTracker: typeof off | null) =>
+      appendTrackerPreviewRow([], {
+        nonBinaryPending: st.nonBinaryPending,
+        lastVerifiedTracker: st.lastVerifiedTracker,
+        savedTracker,
+        repairTrackerTarget: st.repairTrackerTarget,
+        latestWriterStatus: st.latestWriter?.status ?? null,
+      });
+
+    // 1) Real sequence: one add_resident, saved Off, portal Off, no earlier op, transmitCompleted=false.
+    // Matching board settles as verified, and clears non_binary_intent so it never serves as false Tracker proof.
+    const realOp = await createAndApply(store, {
+      phone: GATE_1_PHONE,
+      entrySystemId: ENTRY_1,
+      tracker: off,
+      stepPlan: [residentStep],
+    });
+    await run(
+      store,
+      'UPDATE gate_cloud_operations SET before_chain_tracker = $2::jsonb WHERE operation_id = $1',
+      [realOp.opId, JSON.stringify(off)],
+    );
+    await markTransmitPending(store, realOp.opId, { accountFenceUntil: FUTURE_FENCE });
+    await markTransmitting(store, realOp.opId);
+    await markVerifying(store, realOp.opId, { transmitCompleted: false, evidenceComplete: true });
+    const realSettled = await settleVerified(store, {
+      operationId: realOp.opId,
+      phone: GATE_1_PHONE,
+      expectedStatus: 'verifying',
+      pulledFiles: { 'names.bin': syntheticGate().names },
+    });
+    assert.equal(realSettled.status, 'verified');
+    assert.equal(realSettled.nonBinaryIntent, null);
+    assert.equal(await getProvenTrackerIntent(store, GATE_1_PHONE, ENTRY_1), null);
+    const afterReal = await getCloudPendingSendState(store, GATE_1_PHONE, ENTRY_1, {
+      overlayEnabled: true,
+      supportsTracker: true,
+      savedTracker: off,
+    });
+    assert.equal(afterReal.portalReconcilePending, false);
+    assert.equal(afterReal.nonBinaryPending, false);
+    assert.deepEqual(previewOf(afterReal, off), []);
+
+    // 2) Same sequence WITH a Tracker step stays verify_mismatch (tracker_transmit_unproven).
+    await run(store, 'DELETE FROM gate_cloud_operations WHERE phone = $1', [GATE_1_PHONE]);
+    const trackedOp = await createAndApply(store, {
+      phone: GATE_1_PHONE,
+      entrySystemId: ENTRY_1,
+      tracker: on,
+      stepPlan: [residentStep, trackerOnStep],
+    });
+    await run(
+      store,
+      'UPDATE gate_cloud_operations SET before_chain_tracker = $2::jsonb WHERE operation_id = $1',
+      [trackedOp.opId, JSON.stringify(off)],
+    );
+    await markTransmitPending(store, trackedOp.opId, { accountFenceUntil: FUTURE_FENCE });
+    await markTransmitting(store, trackedOp.opId);
+    await markVerifying(store, trackedOp.opId, {
+      transmitCompleted: false,
+      evidenceComplete: true,
+    });
+    const trackedSettled = await settleVerified(store, {
+      operationId: trackedOp.opId,
+      phone: GATE_1_PHONE,
+      expectedStatus: 'verifying',
+      pulledFiles: { 'names.bin': syntheticGate().names },
+    });
+    assert.equal(trackedSettled.status, 'verify_mismatch');
+    assert.equal(trackedSettled.errorDetail?.reason, 'tracker_transmit_unproven');
+
+    // 3) Follow-up resident-only op in the same unfinished chain still requires transmit proof.
+    const followOp = await createAndApply(store, {
+      phone: GATE_1_PHONE,
+      entrySystemId: ENTRY_1,
+      tracker: off,
+      stepPlan: [residentStep],
+    });
+    await run(
+      store,
+      'UPDATE gate_cloud_operations SET before_chain_tracker = $2::jsonb WHERE operation_id = $1',
+      [followOp.opId, JSON.stringify(off)],
+    );
+    await markTransmitPending(store, followOp.opId, { accountFenceUntil: FUTURE_FENCE });
+    await markTransmitting(store, followOp.opId);
+    await markVerifying(store, followOp.opId, { transmitCompleted: false, evidenceComplete: true });
+    const followSettled = await settleVerified(store, {
+      operationId: followOp.opId,
+      phone: GATE_1_PHONE,
+      expectedStatus: 'verifying',
+      pulledFiles: { 'names.bin': syntheticGate().names },
+    });
+    assert.equal(followSettled.status, 'verify_mismatch');
+    assert.equal(followSettled.errorDetail?.reason, 'tracker_transmit_unproven');
+
+    // 4) Stored wrong verify_mismatch (no Tracker step in it or its chain):
+    // next preview shows no Tracker row, and next matching send verifies and cleans the gate.
+    await run(store, 'DELETE FROM gate_cloud_operations WHERE phone = $1', [GATE_1_PHONE]);
+    const wrongOp = await createAndApply(store, {
+      phone: GATE_1_PHONE,
+      entrySystemId: ENTRY_1,
+      tracker: off,
+      stepPlan: [residentStep],
+    });
+    await run(
+      store,
+      `UPDATE gate_cloud_operations
+       SET status = 'verify_mismatch',
+           before_chain_tracker = $2::jsonb,
+           error_code = 'CLOUD_PARTIAL_APPLY',
+           error_detail = '{"recovery":"check_pull","reason":"state_mismatch"}'::jsonb
+       WHERE operation_id = $1`,
+      [wrongOp.opId, JSON.stringify(off)],
+    );
+    const pendingWrong = await getCloudPendingSendState(store, GATE_1_PHONE, ENTRY_1, {
+      overlayEnabled: true,
+      supportsTracker: true,
+      savedTracker: off,
+    });
+    assert.equal(pendingWrong.portalReconcilePending, true);
+    assert.equal(pendingWrong.nonBinaryPending, false);
+    assert.deepEqual(previewOf(pendingWrong, off), []);
+
+    const retryOp = await createAndApply(store, {
+      phone: GATE_1_PHONE,
+      entrySystemId: ENTRY_1,
+      tracker: off,
+      stepPlan: [residentStep],
+    });
+    await run(
+      store,
+      'UPDATE gate_cloud_operations SET before_chain_tracker = $2::jsonb WHERE operation_id = $1',
+      [retryOp.opId, JSON.stringify(off)],
+    );
+    await markTransmitPending(store, retryOp.opId, { accountFenceUntil: FUTURE_FENCE });
+    await markTransmitting(store, retryOp.opId);
+    await markVerifying(store, retryOp.opId, { transmitCompleted: false, evidenceComplete: true });
+    const retrySettled = await settleVerified(store, {
+      operationId: retryOp.opId,
+      phone: GATE_1_PHONE,
+      expectedStatus: 'verifying',
+      pulledFiles: { 'names.bin': syntheticGate().names },
+    });
+    assert.equal(retrySettled.status, 'verified');
+    const cleanAfter = await getCloudPendingSendState(store, GATE_1_PHONE, ENTRY_1, {
+      overlayEnabled: true,
+      supportsTracker: true,
+      savedTracker: off,
+    });
+    assert.equal(cleanAfter.portalReconcilePending, false);
+    assert.equal(cleanAfter.nonBinaryPending, false);
+    assert.deepEqual(previewOf(cleanAfter, off), []);
+  }),
+);

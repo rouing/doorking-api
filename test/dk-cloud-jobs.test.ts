@@ -586,6 +586,8 @@ test("slow recovery does not delay another gate's relay release", async () => {
           progress: { completed: 0, total: 0 },
           appliedSteps: [],
           dataCommSessionId: null,
+          sendReceiptId: null,
+          sessionLog: null,
           sendTriggered: false,
           activeSendSlots: [],
           applyCompleted: false,

@@ -177,10 +177,11 @@ async function openSession(
   request: SessionParams,
   startSession: StartSession,
 ): Promise<string> {
+  const freshRequest: SessionParams = { ...request, userTime: new Date().toLocaleString('en-US') };
   const reply =
     startSession.operation === 'StartSessionSeries4e'
-      ? client.startSessionSeries4e(startSession.params(request))
-      : client.startSessionSeries30(startSession.params(request));
+      ? client.startSessionSeries4e(startSession.params(freshRequest))
+      : client.startSessionSeries30(startSession.params(freshRequest));
   const sessionId = String(await reply).trim();
   if (!sessionId || /error|fail|invalid/i.test(sessionId))
     throw new Error(`${startSession.operation}: ${sessionId}`);
@@ -1220,11 +1221,12 @@ async function openSession1812(
   request: Session1812Params,
   connType: ConnType,
 ): Promise<string> {
+  const freshRequest: Session1812Params = { ...request, userTime: formatCtime(new Date()) };
   const isModem = connType === 'im_server_modem';
   const operation = isModem ? 'StartSessionSystem1812' : 'StartSessionSystem1812Cell';
   const reply = isModem
-    ? client.startSessionSystem1812(request)
-    : client.startSessionSystem1812Cell(request);
+    ? client.startSessionSystem1812(freshRequest)
+    : client.startSessionSystem1812Cell(freshRequest);
   const sessionId = String(await reply).trim();
   if (!sessionId || /error|fail|invalid/i.test(sessionId))
     throw new Error(`${operation}: ${sessionId}`);

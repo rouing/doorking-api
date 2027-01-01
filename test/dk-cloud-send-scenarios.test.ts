@@ -2085,7 +2085,9 @@ test(
 
       fake.transmitError = { code: 'TIMEOUT', message: 'Wait failed', sendTriggered: true };
       const pushed = await transport.push(dummyReq, { files: plan.files, plan, actor: 'admin' });
+      assert.equal(pushed.status, 'Verifying');
       assert.equal(must(pushed.cloudOperation).status, 'verifying');
+      assert.match(pushed.transmitWarning ?? '', /result is unknown/);
       await run(store, 'UPDATE gate_cloud_operations SET status = $2 WHERE operation_id = $1', [
         must(pushed.operationId),
         'verified',
@@ -2594,5 +2596,185 @@ test(
       webhookHold.restore();
       await waitForAppIdle({ ...modules, jobs: customJobs });
     }
+  }),
+);
+
+test(
+  'auto check-pull runs after transmitWarning: match verifies, mismatch reports warning without send-again, pull error marks transmit_unknown',
+  withStore(async (store) => {
+    const files = synthFiles();
+    const gate = await seedCloudGate(store, files);
+    const portal = makeSynthPortal();
+    const tmpCfg = path.join(os.tmpdir(), `dk-cloud-warn-${crypto.randomUUID()}.json`);
+    fs.writeFileSync(tmpCfg, '{}', { mode: 0o600 });
+    let config;
+    try {
+      config = loadConfig({ file: tmpCfg, env: {}, args: [] });
+    } finally {
+      fs.rmSync(tmpCfg, { force: true });
+    }
+    const modules = createModules(
+      { config, store, cameras: createCameraRunner(), mailer: null },
+      () => 0,
+    );
+    const sessionConfig = {
+      siteName: '',
+      memorySize: '1000',
+      areaCodes: '255 Area Codes',
+      antiPassBack: 'N',
+      interface1816: 'N',
+      dialDelay: '0',
+      modelNumber: '1835',
+      memPlus: 'Y' as const,
+    };
+
+    const runCase = async (
+      editName: string,
+      warning: string,
+      pullImpl: () => Promise<{ files: typeof files }>,
+      opts?: { leaveBeforeChainNull?: boolean },
+    ): Promise<{
+      state: string;
+      error?: string;
+      errorCode?: string;
+      recovery?: string;
+      log: string[];
+      opId: string;
+    }> => {
+      await run(store, 'DELETE FROM gate_cloud_operations WHERE phone = $1', [GATE_PHONE]);
+      await editResidentName(store, GATE_PHONE, '101', editName);
+      const prepared = await prepareSend(store, GATE_PHONE);
+      let opId = '';
+      const customJobs = createJobs({
+        ...modules.context,
+        ...modules.editing,
+        ...modules.mail,
+        ...modules.push,
+        ...modules.snapshots,
+        ...modules.webhooks,
+        transportFor: () => ({
+          ...makeDummyInner(files),
+          push: async () => {
+            opId = await seedOpAtStatus(store, prepared.storedFiles, portal, 'verifying');
+            if (!opts?.leaveBeforeChainNull) {
+              await run(
+                store,
+                'UPDATE gate_cloud_operations SET before_chain_tracker = $2::jsonb WHERE operation_id = $1',
+                [opId, JSON.stringify({ enabled: false, tracker1: false, tracker2: false })],
+              );
+            }
+            const op = must(await getCloudOperation(store, opId));
+            return {
+              status: 'Verifying',
+              operationId: opId,
+              cloudOperation: op,
+              transmitWarning: warning,
+            };
+          },
+          pull: async () => pullImpl(),
+        }),
+      });
+      try {
+        const claim = await customJobs.acquireAccount(gate, { send: true });
+        await customJobs.startSend(
+          gate,
+          {
+            ...prepared,
+            connType: gate.connType,
+            preparedAt: new Date(),
+            sendBlockers: [],
+            counts: [0, 0],
+            changes: [],
+            sessionConfig,
+            diffHash: '0'.repeat(64),
+          },
+          claim,
+        );
+        await waitForAppIdle({ ...modules, jobs: customJobs });
+        const pub = customJobs.publicJobFor(gate);
+        return {
+          state: pub.state,
+          error: pub.error,
+          errorCode: pub.errorCode,
+          recovery: pub.recovery,
+          log: pub.log,
+          opId,
+        };
+      } finally {
+        await waitForAppIdle({ ...modules, jobs: customJobs });
+      }
+    };
+
+    const edited = await (async () => {
+      await editResidentName(store, GATE_PHONE, '101', 'ALICE EDITED');
+      const c = await readCacheFiles(store, GATE_PHONE);
+      return {
+        'names.bin': c['names.bin']?.data ?? Buffer.alloc(0),
+        'phone.bin': c['phone.bin']?.data ?? Buffer.alloc(0),
+        'cards.bin': c['cards.bin']?.data ?? Buffer.alloc(0),
+      };
+    })();
+
+    // 1) Board matches -> succeeds and settles verified even with reported failure.
+    const matched = await runCase(
+      'ALICE EDITED',
+      'DoorKing accepted the send, but reported it failed: Busy signal.',
+      async () => ({ files: edited }),
+    );
+    assert.equal(matched.state, 'done');
+    assert.ok(matched.log.some((l) => /Reading the gate to check\./.test(l)));
+    assert.equal((await getCloudOperation(store, matched.opId))?.status, 'verified');
+
+    // 2) Board differs -> fails with specific warning, no "send again", recovery check_pull.
+    const mismatched = await runCase(
+      'ALICE MISMATCH',
+      'DoorKing accepted the send, but reported it failed: Busy signal.',
+      async () => ({ files }),
+    );
+    assert.equal(mismatched.state, 'failed');
+    assert.equal(mismatched.errorCode, 'CLOUD_PARTIAL_APPLY');
+    assert.equal(mismatched.recovery, 'check_pull');
+    assert.match(mismatched.error ?? '', /Busy signal/);
+    assert.doesNotMatch(mismatched.error ?? '', /send again/i);
+
+    // 3) Check pull itself fails -> transmit_unknown with check_pull and Do not send again / Pull residents.
+    const pullFailed = await runCase(
+      'ALICE PULLFAIL',
+      'DoorKing accepted the send, but no final log entry arrived in time; the result is unknown.',
+      async () => {
+        throw new Error('Line busy');
+      },
+    );
+    assert.equal(pullFailed.state, 'failed');
+    assert.equal(pullFailed.errorCode, 'CLOUD_TRANSMIT_UNKNOWN');
+    assert.equal(pullFailed.recovery, 'check_pull');
+    assert.match(pullFailed.error ?? '', /result is unknown/);
+    assert.match(pullFailed.error ?? '', /Do not send again/);
+    assert.match(pullFailed.error ?? '', /Pull residents/);
+    assert.equal((await getCloudOperation(store, pullFailed.opId))?.status, 'transmit_unknown');
+
+    // 4) Matching binary pull with unproven Tracker preserves transmitWarning and avoids "send again".
+    const trackerUnproven = await runCase(
+      'ALICE TRACKER',
+      'DoorKing accepted the send, but no final log entry arrived in time; the result is unknown.',
+      async () => {
+        const c = await readCacheFiles(store, GATE_PHONE);
+        return {
+          files: {
+            'names.bin': c['names.bin']?.data ?? Buffer.alloc(0),
+            'phone.bin': c['phone.bin']?.data ?? Buffer.alloc(0),
+            'cards.bin': c['cards.bin']?.data ?? Buffer.alloc(0),
+          },
+        };
+      },
+      { leaveBeforeChainNull: true },
+    );
+    assert.equal(trackerUnproven.state, 'failed');
+    assert.equal(trackerUnproven.errorCode, 'CLOUD_PARTIAL_APPLY');
+    assert.equal(trackerUnproven.recovery, 'check_pull');
+    assert.match(trackerUnproven.error ?? '', /result is unknown/);
+    assert.match(trackerUnproven.error ?? '', /Tracker settings/);
+    assert.doesNotMatch(trackerUnproven.error ?? '', /send again/i);
+    assert.equal((await getCloudOperation(store, trackerUnproven.opId))?.status, 'verify_mismatch');
   }),
 );

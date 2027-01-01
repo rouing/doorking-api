@@ -1924,17 +1924,6 @@ export function cloudSendBlockers(
   return out;
 }
 
-/**
- * Internal transfer mode (§2.5.3): `delta` only when the latest-writer operation on this
- * binding is `'verified'` and preflight confirmed the live portal matched `base`.
- */
-export function selectTransferMode(
-  latestWriterStatus: string | null,
-  portalMatchesBase: boolean,
-): 'delta' | 'full' {
-  return latestWriterStatus === 'verified' && portalMatchesBase ? 'delta' : 'full';
-}
-
 function toResidentBeforeState(row: Resident): ResidentBeforeState {
   return {
     fields: {
@@ -3835,7 +3824,7 @@ export interface CloudStepPlanResult {
   /** Starting state of every existing owner touched by `steps`, recorded once. */
   owners: PlannedOwnerBefore[];
   blockers: SendBlocker[];
-  transferMode: 'delta' | 'full';
+  transferMode: 'full';
   portalMatchesBase: boolean;
 }
 
@@ -4216,7 +4205,7 @@ export function planCloudSteps(
     unknownPortal.length === 0 &&
     compareStates(baseForCompare, portalState, 'portal', false).length === 0 &&
     sameMultiset(baseForCompare.unassignedCards, portalState.unassignedCards);
-  const transferMode = selectTransferMode(options.latestWriterStatus ?? null, portalMatchesBase);
+  const transferMode = 'full' as const;
 
   if (blockers.length > 0) {
     return { steps: [], owners: [], blockers, transferMode, portalMatchesBase };

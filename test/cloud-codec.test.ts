@@ -35,7 +35,6 @@ import {
   planCloudSteps,
   projectPortalState,
   resolveTrackerTarget,
-  selectTransferMode,
   validatePlannedSteps,
   verifyCloudSend,
   verifyPostApplyIntent,
@@ -1828,7 +1827,7 @@ test('tab switch keeps notes', () => {
 
 // --- 5. Item 6 required test (base Tracker -> delta) ---
 
-test('Tracker-only edit on a matching portal uses delta', () => {
+test('Tracker-only edit on a matching portal plans full', () => {
   const { bufs, portal } = baseBoardAndPortal();
   const base = projectBoardToCloudState(bufs, decodeBoard(bufs));
   const work = projectBoardToCloudState(bufs, decodeBoard(bufs), {
@@ -1842,7 +1841,7 @@ test('Tracker-only edit on a matching portal uses delta', () => {
   });
   assert.deepEqual(plan.blockers, []);
   assert.equal(plan.portalMatchesBase, true);
-  assert.equal(plan.transferMode, 'delta');
+  assert.equal(plan.transferMode, 'full');
   // AA-10: turning master Tracker on sets both hidden child flags explicitly.
   assert.equal(plan.steps.length, 2);
   assert.equal(plan.steps[0]?.kind, 'update_system_info');
@@ -1861,7 +1860,6 @@ test('Tracker-only edit on a matching portal uses delta', () => {
   });
   assert.equal(driftedPlan.portalMatchesBase, false);
   assert.equal(driftedPlan.transferMode, 'full');
-  assert.equal(selectTransferMode('partial_apply', true), 'full');
 });
 
 // --- 6. Additional refusal, verification, and duplicate-before-blank coverage ---

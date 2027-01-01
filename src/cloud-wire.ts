@@ -542,7 +542,12 @@ export interface SidecarOperationState {
     currentStep?: string;
   };
   appliedSteps: AppliedStepRecord[];
+  /** Matched `SessionLog.aspx` `SessionID` once pinned (never the Send page receipt). */
   dataCommSessionId: string | null;
+  /** Send page `#hdnDataCommSessionID` receipt proving DoorKing accepted the send. */
+  sendReceiptId: string | null;
+  /** Bounded text of the matched `SessionLog.aspx` row while running or once settled. */
+  sessionLog: string | null;
   sendTriggered: boolean;
   activeSendSlots: string[];
   /** True once the sidecar finished executing the apply plan; never resets to `false`. */

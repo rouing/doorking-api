@@ -187,6 +187,8 @@ export interface PushResult {
   boardInfo?: BoardInfo;
   operationId?: string;
   cloudOperation?: CloudOperationRecord;
+  /** Set when transmit ended failed/ambiguous/timed out after DoorKing accepted the send, so auto-check runs and reports it on mismatch or pull failure. */
+  transmitWarning?: string;
 }
 
 /** The download stamps a direct send expects the board to report (read from the base `names.bin`); null skips the check. */

@@ -20364,7 +20364,7 @@
           },
           "clockWarning": {
             "type": "boolean",
-            "description": "True when the next DK Cloud send will run a full transfer that sets the board clock."
+            "description": "Always true for DK Cloud sends: every send transfers everything and sets the gate clock."
           }
         }
       },

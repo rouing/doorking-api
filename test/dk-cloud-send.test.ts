@@ -94,6 +94,7 @@ import {
   sanitizeConflicts,
   settleCloudVerification,
   type GateTransport,
+  type PushResult,
   type SettleCloudVerificationInput,
 } from '../src/transports/index.ts';
 import type { AreaCodeMode, BoardFiles } from '../src/types.ts';
@@ -10520,6 +10521,423 @@ test(
           return true;
         },
       );
+    });
+  }),
+);
+
+test(
+  'transmit progress streams deduplicated redacted DoorKing lines, heartbeats, failure last line, and no-row timeout',
+  withStore(async (store) => {
+    const files = synthFiles();
+    const gate = await seedCloudGate(store, files);
+    const portal = makeSynthPortal();
+
+    const runScenario = async (
+      polls: Array<(opId: string, now: number) => SidecarOperationState>,
+      advanceClock: (pollIdx: number, current: number) => number,
+    ): Promise<{
+      statusLines: string[];
+      result?: PushResult;
+      error?: unknown;
+    }> => {
+      await run(store, `DELETE FROM gate_cloud_operations WHERE phone = $1`, [GATE_PHONE]);
+      let fakeNow = Date.now();
+      let currentOpId = '';
+      let txPoll = 0;
+      const server = http.createServer((req, res) => {
+        const chunks: Buffer[] = [];
+        req.on('data', (c: Buffer) => chunks.push(c));
+        req.on('end', () => {
+          const urlPath = (req.url ?? '/').split('?')[0] ?? '/';
+          const send = (status: number, body: unknown) => {
+            res.writeHead(status, { 'content-type': 'application/json' });
+            res.end(JSON.stringify(body));
+          };
+          if (req.method === 'POST' && urlPath === '/internal/v1/operations') {
+            const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8')) as {
+              operationId: string;
+            };
+            currentOpId = parsed.operationId;
+            return send(202, makeSidecarAcceptedResponse(currentOpId, 'preflight'));
+          }
+          if (urlPath.endsWith('/projection')) {
+            const phase = (req.url ?? '').includes('applied') ? 'applied' : 'preflight';
+            return send(200, makeSidecarProjectionResponse(currentOpId, phase, portal));
+          }
+          if (req.method === 'POST' && urlPath.endsWith('/apply')) {
+            return send(202, makeSidecarAcceptedResponse(currentOpId, 'applied'));
+          }
+          if (urlPath.endsWith('/card-notes')) {
+            if (req.method === 'POST') {
+              return send(202, makeSidecarAcceptedResponse(currentOpId, 'applied'));
+            }
+            return send(200, {
+              operationId: currentOpId,
+              phase: 'applied',
+              status: 'done',
+              completed: 1,
+              total: 1,
+              applyCompleted: true,
+              appliedSteps: [],
+              grantUntil: fakeNow + 300_000,
+              owners: [
+                {
+                  tab: 'resident',
+                  directoryCode: '101',
+                  cards: [{ device: '00508', notes: '' }],
+                },
+              ],
+            });
+          }
+          if (req.method === 'POST' && urlPath.endsWith('/transmit')) {
+            return send(202, makeSidecarAcceptedResponse(currentOpId, 'transmitting'));
+          }
+          if (req.method === 'GET' && urlPath === `/internal/v1/operations/${currentOpId}`) {
+            const next = polls[Math.min(txPoll, polls.length - 1)];
+            if (!next) return send(404, makeSidecarErrorResponse('OPERATION_NOT_FOUND', 'gone'));
+            if (txPoll > 0) fakeNow = advanceClock(txPoll, fakeNow);
+            const state = next(currentOpId, fakeNow);
+            txPoll += 1;
+            return send(200, state);
+          }
+          return send(404, makeSidecarErrorResponse('OPERATION_NOT_FOUND', 'gone'));
+        });
+      });
+      const listened = Promise.withResolvers<void>();
+      server.listen(0, '127.0.0.1', () => listened.resolve());
+      await listened.promise;
+      const addr = server.address();
+      if (!addr || typeof addr === 'string') throw new Error('Expected TCP address');
+      const statusLines: string[] = [];
+      try {
+        const url = `http://127.0.0.1:${addr.port}`;
+        const client = createCloudSidecarClient({ sidecarUrl: url, sidecarToken: TEST_TOKEN });
+        const transport = createDkCloudOverlayTransport(gate, makeDummyInner(), {
+          config: makeCloudConfig(url),
+          store,
+          client,
+          decodeWorking: decodeS30,
+          vocab: CAPTURED_VOCAB,
+          pollIntervalMs: 1,
+          now: () => fakeNow,
+        });
+        const plan = await transport.planSend({
+          store,
+          phone: GATE_PHONE,
+          caps: CLOUD_CAPS,
+          prefs: {},
+          prepareSend: allowUneditedSend,
+          decodeWorking: decodeS30,
+        });
+        try {
+          const result = await transport.push(dummyReq, {
+            files: plan.files,
+            plan,
+            actor: 'admin',
+            onStatus: (line) => statusLines.push(line),
+          });
+          return { statusLines, result };
+        } catch (error) {
+          return { statusLines, error };
+        }
+      } finally {
+        const closed = Promise.withResolvers<void>();
+        server.close(() => closed.resolve());
+        await closed.promise;
+      }
+    };
+
+    const baseState = (opId: string, now: number, overrides: Partial<SidecarOperationState>) =>
+      makeSidecarOperationState({
+        operationId: opId,
+        phase: 'transmitting',
+        sendTriggered: true,
+        applyCompleted: true,
+        appliedSteps: [],
+        progress: { completed: 0, total: 1 },
+        grantUntil: now + 300_000,
+        ...overrides,
+      });
+
+    // 1. Waiting heartbeat + growing multi-line CRLF/LF log + dedupe + redaction + Succeeded
+    const preflightReady: (opId: string, now: number) => SidecarOperationState = (opId, now) =>
+      baseState(opId, now, {
+        phase: 'preflight_ready',
+        sendTriggered: false,
+        applyCompleted: false,
+      });
+    const appliedReady: (opId: string, now: number) => SidecarOperationState = (opId, now) =>
+      baseState(opId, now, { phase: 'applied', sendTriggered: false, applyCompleted: true });
+    const ok = await runScenario(
+      [
+        preflightReady,
+        appliedReady,
+        (opId, now) => baseState(opId, now, { sendReceiptId: '7000001', dataCommSessionId: null }),
+        (opId, now) => baseState(opId, now, { sendReceiptId: '7000001', dataCommSessionId: null }),
+        (opId, now) =>
+          baseState(opId, now, {
+            sendReceiptId: '7000001',
+            dataCommSessionId: '900000010',
+            sessionLog: 'Sending All Data: 1-2-3\r\nToken dkg_0123456789ab_example_token\n',
+          }),
+        (opId, now) =>
+          baseState(opId, now, {
+            phase: 'transmit_complete',
+            terminalStatus: 'completed',
+            grantUntil: null,
+            sendReceiptId: '7000001',
+            dataCommSessionId: '900000010',
+            sessionLog:
+              'Sending All Data: 1-2-3\r\nToken dkg_0123456789ab_example_token\nSession Complete: Success',
+          }),
+      ],
+      (idx, cur) => (idx === 3 ? cur + 31_000 : cur),
+    );
+    assert.equal(ok.error, undefined);
+    assert.equal(ok.result?.status, 'Complete');
+    assert.equal(
+      ok.statusLines.filter((l) => l === 'DoorKing accepted the send. Waiting for DoorKing log…')
+        .length,
+      1,
+    );
+    assert.equal(
+      ok.statusLines.some((l) => /Still waiting for DoorKing \(31 s\)/.test(l)),
+      true,
+    );
+    assert.equal(ok.statusLines.filter((l) => l === 'Sending All Data: 1-2-3').length, 1);
+    assert.equal(
+      ok.statusLines.some((l) => l.includes('dkg_0123456789ab_example_token')),
+      false,
+    );
+    assert.equal(ok.statusLines.includes('Session Complete: Success'), true);
+
+    // 2. Failure shows DoorKing's own last line in message
+    const failed = await runScenario(
+      [
+        preflightReady,
+        appliedReady,
+        (opId, now) =>
+          baseState(opId, now, {
+            phase: 'failed',
+            terminalStatus: 'failed',
+            grantUntil: null,
+            sendReceiptId: '7000002',
+            dataCommSessionId: '900000011',
+            sessionLog: 'Sending All Data: 1-2-3\r\nBusy signal',
+            error: {
+              code: 'CLOUD_TRANSPORT_ERROR',
+              message: 'Failed to communicate with DK Cloud.',
+              details: { reason: 'session_log_failed', sessionLogLastLine: 'Busy signal' },
+            },
+          }),
+      ],
+      (_idx, cur) => cur,
+    );
+    assert.equal(failed.error, undefined);
+    assert.equal(failed.result?.status, 'Verifying');
+    assert.equal(failed.result?.cloudOperation?.status, 'verifying');
+    assert.match(failed.result?.transmitWarning ?? '', /DoorKing accepted the send/);
+    assert.match(failed.result?.transmitWarning ?? '', /Busy signal/);
+
+    // 3. Timeout without a row returns Verifying with unknown-result warning so auto check-pull runs
+    const timedOut = await runScenario(
+      [
+        preflightReady,
+        appliedReady,
+        (opId, now) =>
+          baseState(opId, now, {
+            phase: 'failed',
+            terminalStatus: 'failed',
+            grantUntil: null,
+            sendReceiptId: '7000003',
+            dataCommSessionId: null,
+            error: {
+              code: 'TIMEOUT',
+              message: 'DK Cloud operation timed out.',
+              details: { sessionLogMatched: false },
+            },
+          }),
+      ],
+      (_idx, cur) => cur,
+    );
+    assert.equal(timedOut.error, undefined);
+    assert.equal(timedOut.result?.status, 'Verifying');
+    assert.equal(timedOut.result?.cloudOperation?.status, 'verifying');
+    assert.match(timedOut.result?.transmitWarning ?? '', /DoorKing accepted the send/);
+    assert.match(timedOut.result?.transmitWarning ?? '', /result is unknown/);
+
+    // 4. Missing receipt + unrecognized post-trigger failed error uses neutral wording and default warning
+    const noReceipt = await runScenario(
+      [
+        preflightReady,
+        appliedReady,
+        (opId, now) => baseState(opId, now, { sendReceiptId: null, dataCommSessionId: null }),
+        (opId, now) =>
+          baseState(opId, now, {
+            phase: 'failed',
+            terminalStatus: 'failed',
+            grantUntil: null,
+            sendReceiptId: null,
+            dataCommSessionId: null,
+            error: {
+              code: 'CLOUD_INCOMPLETE_READ',
+              message: 'Session log grid missing',
+            },
+          }),
+      ],
+      (_idx, cur) => cur,
+    );
+    assert.equal(noReceipt.error, undefined);
+    assert.equal(noReceipt.result?.status, 'Verifying');
+    assert.equal(
+      noReceipt.statusLines.some((l) =>
+        /Send was started; DoorKing has not confirmed it yet/.test(l),
+      ),
+      true,
+    );
+    assert.equal(
+      noReceipt.statusLines.some((l) => /DoorKing accepted the send/.test(l)),
+      false,
+    );
+    assert.match(
+      noReceipt.result?.transmitWarning ?? '',
+      /Send was started; DoorKing has not confirmed it yet, and the result of the send is unknown\./,
+    );
+  }),
+);
+
+test(
+  'two consecutive verified DK Cloud sends both plan full, and matching preflight clears trackerUnsent even without transmit proof',
+  withStore(async (store) => {
+    const files = synthFiles();
+    const gate = await seedCloudGate(store, files);
+    const off = { enabled: false, tracker1: false, tracker2: false };
+    await setPrefs(store, GATE_PHONE, { tracker: off, trackerUnsent: true });
+
+    const state1 = series30Adapter.directory.decodeWorking(files, 255);
+    const edit1 = series30Adapter.directory.buildFiles(files, 255, {
+      ...state1,
+      residents: state1.residents.map((r) =>
+        r.directoryCode === '101' ? { ...r, name: 'ALICE ONE' } : r,
+      ),
+    });
+    await saveCacheFiles(store, GATE_PHONE, edit1, 255);
+    const portal1 = makeSynthPortal();
+    const portalAfter1 = makeSynthPortal({
+      overrides: {
+        residents: [
+          makePortalResident({
+            id: 'res-101',
+            directoryCode: '101',
+            name: 'ALICE ONE',
+            areaCode: '',
+            phone: '555-0100',
+            entryCode: '',
+            securityLevel: '01',
+            elevatorRefno: '1',
+            cards: [{ device: '00508', notes: '' }],
+          }),
+        ],
+      },
+    });
+    await withFakeSidecar(portal1, async (url, fake) => {
+      fake.appliedProjection = portalAfter1;
+      const client = createCloudSidecarClient({ sidecarUrl: url, sidecarToken: TEST_TOKEN });
+      const transport = createDkCloudOverlayTransport(gate, makeDummyInner(), {
+        config: makeCloudConfig(url),
+        store,
+        client,
+        decodeWorking: decodeS30,
+        vocab: CAPTURED_VOCAB,
+        pollIntervalMs: 5,
+      });
+      const plan1 = await transport.planSend({
+        store,
+        phone: GATE_PHONE,
+        caps: CLOUD_CAPS,
+        prefs: await getPrefs(store, GATE_PHONE),
+        prepareSend,
+        decodeWorking: decodeS30,
+      });
+      const pushed1 = await transport.push(dummyReq, {
+        files: plan1.files,
+        plan: plan1,
+        actor: 'admin',
+      });
+      const op1 = must(pushed1.cloudOperation);
+      assert.equal(op1.transferMode, 'full');
+      const s1 = await settleS30({
+        store,
+        operation: op1,
+        expectedStatus: 'verifying',
+        pulledFiles: edit1,
+        modeEvidence: (f) => series30Adapter.directory.modeEvidence?.(f) ?? null,
+        checkRoundTrip: (f, m) => series30Adapter.directory.checkRoundTrip(f, m),
+      });
+      assert.equal(s1.ok, true);
+      assert.equal((await getCloudOperation(store, op1.operationId))?.status, 'verified');
+      assert.equal((await getPrefs(store, GATE_PHONE)).trackerUnsent, undefined);
+
+      // Re-set trackerUnsent for a second send whose preflight matches portal Off; second send must still plan full.
+      await setPrefs(store, GATE_PHONE, { tracker: off, trackerUnsent: true });
+      const edit2 = series30Adapter.directory.buildFiles(edit1, 255, {
+        ...series30Adapter.directory.decodeWorking(edit1, 255),
+        residents: series30Adapter.directory
+          .decodeWorking(edit1, 255)
+          .residents.map((r) => (r.directoryCode === '101' ? { ...r, name: 'ALICE TWO' } : r)),
+      });
+      await saveCacheFiles(store, GATE_PHONE, edit2, 255);
+      fake.preflightProjection = portalAfter1;
+      fake.appliedProjection = makeSynthPortal({
+        overrides: {
+          residents: [
+            makePortalResident({
+              id: 'res-101',
+              directoryCode: '101',
+              name: 'ALICE TWO',
+              areaCode: '',
+              phone: '555-0100',
+              entryCode: '',
+              securityLevel: '01',
+              elevatorRefno: '1',
+              cards: [{ device: '00508', notes: '' }],
+            }),
+          ],
+        },
+      });
+      const plan2 = await transport.planSend({
+        store,
+        phone: GATE_PHONE,
+        caps: CLOUD_CAPS,
+        prefs: await getPrefs(store, GATE_PHONE),
+        prepareSend,
+        decodeWorking: decodeS30,
+      });
+      assert.equal(plan2.cloud?.clockWarning, true);
+      const pushed2 = await transport.push(dummyReq, {
+        files: plan2.files,
+        plan: plan2,
+        actor: 'admin',
+      });
+      const op2 = must(pushed2.cloudOperation);
+      assert.equal(op2.transferMode, 'full');
+      await run(
+        store,
+        'UPDATE gate_cloud_operations SET transmit_completed = FALSE WHERE operation_id = $1',
+        [op2.operationId],
+      );
+      const op2Reloaded = must(await getCloudOperation(store, op2.operationId));
+      const s2 = await settleS30({
+        store,
+        operation: op2Reloaded,
+        expectedStatus: 'verifying',
+        pulledFiles: edit2,
+        modeEvidence: (f) => series30Adapter.directory.modeEvidence?.(f) ?? null,
+        checkRoundTrip: (f, m) => series30Adapter.directory.checkRoundTrip(f, m),
+      });
+      assert.equal(s2.ok, true);
+      assert.equal((await getCloudOperation(store, op2.operationId))?.status, 'verified');
+      assert.equal((await getPrefs(store, GATE_PHONE)).trackerUnsent, undefined);
     });
   }),
 );

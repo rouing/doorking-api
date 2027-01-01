@@ -88,6 +88,8 @@ export interface FakeOperationStateInput {
   dataCommSessionId?: string | null;
   sendTriggered?: boolean;
   activeSendSlots?: string[];
+  sendReceiptId?: string | null;
+  sessionLog?: string | null;
   applyCompleted?: boolean;
   terminalStatus?: SidecarOperationState['terminalStatus'];
   grantUntil?: number | null;
@@ -113,6 +115,8 @@ export function makeSidecarOperationState(input: FakeOperationStateInput): Sidec
     progress: input.progress ?? { completed: 0, total: 0 },
     appliedSteps: input.appliedSteps ?? [],
     dataCommSessionId: input.dataCommSessionId ?? null,
+    sendReceiptId: input.sendReceiptId ?? null,
+    sessionLog: input.sessionLog ?? null,
     sendTriggered: input.sendTriggered ?? false,
     activeSendSlots: input.activeSendSlots ?? [],
     applyCompleted: input.applyCompleted ?? DEFAULT_APPLY_COMPLETED_PHASES.has(input.phase),
@@ -298,17 +302,24 @@ export function assertNestedShapeMatches(
   expected: unknown,
   context: string,
   fieldKey = '',
-  options?: { allowAnyDetails?: boolean; allowNullableFields?: ReadonlySet<string> },
+  options?: {
+    allowAnyDetails?: boolean;
+    allowNullableFields?: ReadonlySet<string>;
+    allowNullableStringFields?: ReadonlySet<string>;
+  },
 ): void {
   const aType = jsonTypeOf(actual);
   const eType = jsonTypeOf(expected);
   if (fieldKey === 'details' && options?.allowAnyDetails && aType === 'object') {
     return;
   }
-  if (fieldKey === 'dataCommSessionId' && (aType === 'string' || aType === 'null')) {
+  if (options?.allowNullableFields?.has(fieldKey) && (aType === eType || aType === 'null')) {
     return;
   }
-  if (options?.allowNullableFields?.has(fieldKey) && (aType === eType || aType === 'null')) {
+  if (
+    options?.allowNullableStringFields?.has(fieldKey) &&
+    (aType === 'string' || aType === 'null')
+  ) {
     return;
   }
   assert.equal(aType, eType, `${context}: expected type ${eType}, got ${aType}`);
@@ -500,7 +511,10 @@ export function assertMatchesContractResponse(
       match.responseBody,
       `${route} (200, phase=${phase}, vs ${match.name})`,
       '',
-      { allowAnyDetails: true },
+      {
+        allowAnyDetails: true,
+        allowNullableStringFields: new Set(['dataCommSessionId', 'sendReceiptId', 'sessionLog']),
+      },
     );
     operationStateResponseSchema.parse(actual);
     return;

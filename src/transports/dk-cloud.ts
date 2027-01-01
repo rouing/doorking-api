@@ -74,13 +74,14 @@ import type {
   SidecarOperationState,
 } from '../cloud-wire.ts';
 import {
+  DEFAULT_CLOUD_LEASE_FENCE_MARGIN_MS,
   computeCloudPhaseDeadlines,
   computeLeaseGrantWindow,
   type CloudWebConfig,
 } from '../config.ts';
 import { isDbError, markDbError, type Store } from '../db.ts';
 import type { WorkingState } from '../gate-state.ts';
-import { logger } from '../logging.ts';
+import { logger, redactSecretText } from '../logging.ts';
 import type {
   AreaCodeMode,
   BoardFiles,
@@ -95,6 +96,90 @@ import type { GateTransport, PushOptions, PushResult, TransportGate } from './in
 import { lockKeyOf, wirePhoneOf } from './index.ts';
 
 const DEFAULT_POLL_INTERVAL_MS = 500;
+const TRANSMIT_WAIT_HEARTBEAT_MS = 30_000;
+const MAX_TRANSMIT_LOG_LINES = 100;
+const MAX_TRANSMIT_LOG_LINE_CHARS = 300;
+const TRANSMIT_NO_ROW_UNKNOWN_MSG =
+  'DoorKing accepted the send, but the result is unknown (no final log entry arrived in time). Do not send again. Click Pull residents to check what the gate holds.';
+const TRANSMIT_RUNNING_UNKNOWN_MSG =
+  'DoorKing accepted the send, but the result is unknown (DoorKing did not finish in time). Do not send again. Click Pull residents to check what the gate holds.';
+
+function hasAcceptanceEvidence(
+  state: Pick<SidecarOperationState, 'sendReceiptId' | 'dataCommSessionId'> | null | undefined,
+): boolean {
+  return (
+    state !== null &&
+    state !== undefined &&
+    (state.sendReceiptId !== null || state.dataCommSessionId !== null)
+  );
+}
+
+function boundLogLine(raw: string): string {
+  const safe = redactSecretText(raw.trim());
+  return safe.length > MAX_TRANSMIT_LOG_LINE_CHARS
+    ? safe.slice(0, MAX_TRANSMIT_LOG_LINE_CHARS)
+    : safe;
+}
+
+function lastTextLine(raw: string | null | undefined): string {
+  if (!raw) return '';
+  const lines = raw
+    .split(/\r\n|\r|\n/)
+    .map((line) => line.trim())
+    .filter((line) => line !== '');
+  return boundLogLine(lines.at(-1) ?? '');
+}
+
+/** Reports new DoorKing SessionLog lines (redacted, bounded, deduplicated) and waiting heartbeats. */
+function createTransmitProgressReporter(
+  onStatus: ((line: string) => void) | undefined,
+  now: () => number,
+): (state: SidecarOperationState) => void {
+  if (!onStatus) return () => {};
+  const seenLines = new Set<string>();
+  let emittedLines = 0;
+  let overflowNoted = false;
+  let waitStartedAt: number | null = null;
+  let lastHeartbeatAt: number | null = null;
+
+  return (state) => {
+    const accepted = hasAcceptanceEvidence(state);
+    if ((accepted || state.sendTriggered) && state.dataCommSessionId === null) {
+      const ts = now();
+      if (waitStartedAt === null) {
+        waitStartedAt = ts;
+        lastHeartbeatAt = ts;
+        onStatus(
+          accepted
+            ? 'DoorKing accepted the send. Waiting for DoorKing log…'
+            : 'Send was started; DoorKing has not confirmed it yet. Waiting for DoorKing log…',
+        );
+      } else if (lastHeartbeatAt !== null && ts - lastHeartbeatAt >= TRANSMIT_WAIT_HEARTBEAT_MS) {
+        lastHeartbeatAt = ts;
+        const elapsedSec = Math.round((ts - waitStartedAt) / 1000);
+        onStatus(`Still waiting for DoorKing (${elapsedSec} s)`);
+      }
+      return;
+    }
+
+    if (!state.sessionLog) return;
+    const lines = state.sessionLog.split(/\r\n|\r|\n/);
+    for (const rawLine of lines) {
+      const trimmed = rawLine.trim();
+      if (trimmed === '' || seenLines.has(trimmed)) continue;
+      if (emittedLines >= MAX_TRANSMIT_LOG_LINES) {
+        if (!overflowNoted) {
+          overflowNoted = true;
+          onStatus('… (further DoorKing log lines omitted)');
+        }
+        return;
+      }
+      seenLines.add(trimmed);
+      emittedLines += 1;
+      onStatus(boundLogLine(trimmed));
+    }
+  };
+}
 
 /** Marks genuine database failures while leaving logical state mismatches unmarked. */
 async function runDb<T>(fn: () => Promise<T>): Promise<T> {
@@ -325,6 +410,7 @@ async function pollOperation(
     getFenceMs?: () => number;
     ignoreStateError?: boolean;
     onRenewLeaseIfLow?: (state: SidecarOperationState) => Promise<void>;
+    onState?: (state: SidecarOperationState) => void;
   },
 ): Promise<PollResult> {
   const currentFenceMs = () => options.getFenceMs?.() ?? fenceUntil.getTime();
@@ -344,6 +430,7 @@ async function pollOperation(
       await sleep(options.pollIntervalMs);
       continue;
     }
+    options.onState?.(state);
     if (session.sawStateConflict()) {
       return { kind: 'reached', state };
     }
@@ -584,6 +671,7 @@ async function resolveCommand(input: {
   waitUntilFence: boolean;
   ignoreStateError?: boolean;
   onRenewLeaseIfLow?: (fenceMs: number, state: SidecarOperationState) => Promise<number>;
+  onState?: (state: SidecarOperationState) => void;
   commandError?: unknown;
   recordedSteps?: AppliedStepRecord[];
 }): Promise<ResolveOutcome> {
@@ -628,6 +716,7 @@ async function resolveCommand(input: {
       continue;
     }
 
+    input.onState?.(state);
     if (session.sawStateConflict()) {
       return { kind: 'pending', state };
     }
@@ -678,6 +767,7 @@ async function resolveCommand(input: {
         getFenceMs: () => fenceMs,
         ignoreStateError,
         onRenewLeaseIfLow: renewIfLow,
+        onState: input.onState,
       });
       if (polled.kind === 'reached') {
         return {
@@ -1197,13 +1287,22 @@ export async function settleCloudVerification<TLater = unknown>(
       expectedStatus: input.expectedStatus,
       pulledFiles: input.pulledFiles,
       onSettle: async (tx, op) => {
-        if (op.status === 'verified' && op.nonBinaryIntent !== null) {
-          const prefs = await getPrefs(tx, op.phone);
-          if (
-            prefs.trackerUnsent &&
-            sameTrackerIntent(trackerIntentFromPrefs(prefs), op.nonBinaryIntent)
-          ) {
-            await setPrefs(tx, op.phone, { trackerUnsent: undefined });
+        if (op.status === 'verified') {
+          const matchedPreflight =
+            input.operation.nonBinaryIntent !== null &&
+            input.operation.beforeChainTracker !== null &&
+            sameTrackerIntent(input.operation.nonBinaryIntent, input.operation.beforeChainTracker)
+              ? input.operation.nonBinaryIntent
+              : null;
+          const confirmedIntent = op.nonBinaryIntent ?? matchedPreflight;
+          if (confirmedIntent !== null) {
+            const prefs = await getPrefs(tx, op.phone);
+            if (
+              prefs.trackerUnsent &&
+              sameTrackerIntent(trackerIntentFromPrefs(prefs), confirmedIntent)
+            ) {
+              await setPrefs(tx, op.phone, { trackerUnsent: undefined });
+            }
           }
         }
         later = await input.onVerified(
@@ -1348,7 +1447,7 @@ export class DkCloudOverlayTransport implements GateTransport {
         lastVerifiedTracker: pendingState.lastVerifiedTracker,
         savedTracker,
         repairTrackerTarget: pendingState.repairTrackerTarget,
-        clockWarning: pendingState.latestWriter?.status !== 'verified',
+        clockWarning: true,
       },
     };
   }
@@ -1800,8 +1899,7 @@ export class DkCloudOverlayTransport implements GateTransport {
           },
           onCommit: forceOverwrite
             ? async (tx, snapshot) => {
-                const clockNote =
-                  planned.transferMode === 'full' ? ' (full send; sets the gate clock)' : '';
+                const clockNote = ' (full send; sets the gate clock)';
                 await addEvent(tx, phone, {
                   user: actor,
                   action: 'send',
@@ -1957,12 +2055,6 @@ export class DkCloudOverlayTransport implements GateTransport {
               errCode === 'CLOUD_INCOMPLETE_READ' &&
               applyReason === 'portal_contract_unverified'
             ) {
-              const missing = Array.isArray(applyEvidence.errorDetail?.missing)
-                ? applyEvidence.errorDetail.missing
-                : [];
-              if (missing.includes('sendSessionEvents.delta')) {
-                return 'Changes-only DK Cloud sends are not yet supported. No changes were sent or saved in DK Cloud.';
-              }
               return 'DK Cloud cannot complete this change yet because a required portal check is not verified. No changes were sent or saved in DK Cloud.';
             }
             return (
@@ -2133,7 +2225,12 @@ export class DkCloudOverlayTransport implements GateTransport {
           binding,
           transferMode: planned.transferMode,
           deadlineAt: transmitDeadlines.deadlineAt,
-          settleDeadlineAt: transmitDeadlines.accountFenceUntil,
+          settleDeadlineAt: new Date(
+            Math.max(
+              transmitDeadlines.deadlineAt.getTime(),
+              transmitDeadlines.accountFenceUntil.getTime() - DEFAULT_CLOUD_LEASE_FENCE_MARGIN_MS,
+            ),
+          ),
           grantUntil: transmitGrantMs,
         });
       } catch (err) {
@@ -2141,6 +2238,7 @@ export class DkCloudOverlayTransport implements GateTransport {
         transmitCommandError = err;
       }
 
+      const reportTransmitProgress = createTransmitProgressReporter(onStatus, now);
       const transmitOutcome = await resolveCommand({
         session,
         command: 'transmit',
@@ -2148,6 +2246,7 @@ export class DkCloudOverlayTransport implements GateTransport {
         pollIntervalMs,
         now,
         waitUntilFence: true,
+        onState: reportTransmitProgress,
         commandError: transmitCommandError,
       });
       if (transmitOutcome.kind !== 'evidence') {
@@ -2162,12 +2261,22 @@ export class DkCloudOverlayTransport implements GateTransport {
         }),
       );
 
+      const matchedSessionLog =
+        txEvidence.dataCommSessionId !== null ||
+        transmitOutcome.state?.error?.details?.sessionLogMatched === true;
+      const accepted = hasAcceptanceEvidence(transmitOutcome.state) || matchedSessionLog;
+      const unknownMessage = accepted
+        ? matchedSessionLog
+          ? TRANSMIT_RUNNING_UNKNOWN_MSG
+          : TRANSMIT_NO_ROW_UNKNOWN_MSG
+        : 'Send was started; DoorKing has not confirmed it yet, and the result is unknown. Do not send again. Click Pull residents to check what the gate holds.';
+
       if (settledTx.status === 'transmit_unknown') {
-        throw new DkCloudOperationError(
-          'CLOUD_TRANSMIT_UNKNOWN',
-          'DK Cloud transmission status is unknown. Pull residents to check what the gate holds.',
-          { recovery: 'check_pull', operationId },
-        );
+        onStatus?.(unknownMessage);
+        throw new DkCloudOperationError('CLOUD_TRANSMIT_UNKNOWN', unknownMessage, {
+          recovery: 'check_pull',
+          operationId,
+        });
       }
       if (settledTx.status !== 'verifying') {
         throw nonVerifiedError(settledTx, {
@@ -2177,14 +2286,42 @@ export class DkCloudOverlayTransport implements GateTransport {
             'DK Cloud did not start the gate transmission before any portal write. Retry to send.',
         });
       }
+      let transmitWarning: string | undefined;
+      if (txEvidence.kind === 'authoritative' && txEvidence.phase === 'failed') {
+        const failReason = txEvidence.errorDetail?.reason;
+        const prefix = accepted
+          ? 'DoorKing accepted the send, but'
+          : 'Send was started; DoorKing has not confirmed it yet, and';
+        if (failReason === 'session_log_failed') {
+          const detailLastLine =
+            typeof txEvidence.errorDetail?.sessionLogLastLine === 'string'
+              ? boundLogLine(txEvidence.errorDetail.sessionLogLastLine)
+              : '';
+          const lastLine = detailLastLine || lastTextLine(transmitOutcome.state?.sessionLog);
+          transmitWarning = lastLine
+            ? `${prefix} reported it failed: ${lastLine}.`
+            : `${prefix} reported it failed.`;
+        } else if (failReason === 'ambiguous_session_log') {
+          transmitWarning = `${prefix} multiple new send entries appeared at the same time; the result is unknown.`;
+        } else if (txEvidence.errorCode === 'TIMEOUT') {
+          transmitWarning = matchedSessionLog
+            ? `${prefix} did not finish in time; the result is unknown.`
+            : `${prefix} no final log entry arrived in time; the result is unknown.`;
+        } else {
+          transmitWarning = `${prefix} the result of the send is unknown.`;
+        }
+      }
 
       return {
         status:
-          txEvidence.kind === 'authoritative' && txEvidence.phase === 'transmit_complete'
+          !transmitWarning &&
+          txEvidence.kind === 'authoritative' &&
+          txEvidence.phase === 'transmit_complete'
             ? 'Complete'
             : 'Verifying',
         operationId,
         cloudOperation: settledTx,
+        ...(transmitWarning !== undefined && { transmitWarning }),
       };
     } catch (err) {
       primaryError = err;

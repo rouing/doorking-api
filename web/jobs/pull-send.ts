@@ -615,6 +615,7 @@ export function createPullSend(deps: JobsDeps, connections: LockManager, core: T
     options: {
       operation?: CloudOperationRecord;
       expectedStatus?: 'verifying' | 'transmit_unknown';
+      transmitWarning?: string;
     } = {},
   ): Promise<
     | { kind: 'settled'; ok: true; resolvedMode: dk.AreaCodeMode }
@@ -718,8 +719,13 @@ export function createPullSend(deps: JobsDeps, connections: LockManager, core: T
         log('Board data matched, but Tracker settings were not confirmed sent');
         throw new dk.DkCloudOperationError(
           'CLOUD_PARTIAL_APPLY',
-          'Board data matched, but DK Cloud did not finish sending the Tracker settings. Send again to apply them.',
-          { recovery: 'retry', operationId: targetOp.operationId },
+          options.transmitWarning
+            ? `${options.transmitWarning} Board data matched, but we could not confirm whether the Tracker settings were sent. Check the gate in DK Cloud or pull residents again later.`
+            : 'Board data matched, but we could not confirm whether DK Cloud finished sending the Tracker settings. Check the gate in DK Cloud or send again.',
+          {
+            recovery: options.transmitWarning ? 'check_pull' : 'retry',
+            operationId: targetOp.operationId,
+          },
         );
       }
       return { kind: 'settled', ok: true, resolvedMode: settled.resolvedMode };
@@ -727,9 +733,11 @@ export function createPullSend(deps: JobsDeps, connections: LockManager, core: T
     log('Check pull held: base, working copy, and concurrent edits were left unchanged');
     throw new dk.DkCloudOperationError(
       'CLOUD_PARTIAL_APPLY',
-      'Check pull did not match the prepared DK Cloud send. Base, working copy, and concurrent edits were left unchanged.',
+      options.transmitWarning
+        ? `${options.transmitWarning} The gate did not match the prepared changes. Check the gate or pull residents again later.`
+        : 'Check pull did not match the prepared DK Cloud send. Base, working copy, and concurrent edits were left unchanged.',
       {
-        recovery: 'retry',
+        recovery: options.transmitWarning ? 'check_pull' : 'retry',
         conflicts: settled.conflicts,
         operationId: targetOp.operationId,
       },
@@ -1081,7 +1089,11 @@ export function createPullSend(deps: JobsDeps, connections: LockManager, core: T
             plan: prepared,
           }),
         });
-        log('Send finished; pulling residents to check');
+        log(
+          pushed.transmitWarning
+            ? 'Send ended without confirmation from DoorKing. Reading the gate to check.'
+            : 'Send finished; pulling residents to check',
+        );
         await owner.confirm();
         let files: dk.BoardFiles;
         let boardInfo: dk.BoardInfo | undefined;
@@ -1110,11 +1122,12 @@ export function createPullSend(deps: JobsDeps, connections: LockManager, core: T
               logger('gate')
                 .warn`Gate ${gate.phoneNumber}: failed to record transmit_unknown for ${pushed.cloudOperation.operationId}: ${reason}`;
             }
+            const pullFailMsg = pushed.transmitWarning
+              ? `${pushed.transmitWarning} Do not send again. Click Pull residents to check what the gate holds.`
+              : 'Send finished, but the verification pull failed. Pull residents to check the gate.';
             throw new dk.DkCloudOperationError(
               'CLOUD_TRANSMIT_UNKNOWN',
-              recorded
-                ? 'Send finished, but the verification pull failed. Pull residents to check the gate.'
-                : 'Send finished, but the verification pull failed and the unknown result could not be saved. Pull residents to check the gate.',
+              recorded ? pullFailMsg : `${pullFailMsg} (The unknown result could not be saved.)`,
               {
                 recovery: 'check_pull',
                 operationId: pushed.cloudOperation.operationId,
@@ -1131,6 +1144,9 @@ export function createPullSend(deps: JobsDeps, connections: LockManager, core: T
           await settleResidentsPull(gate, files, log, {
             operation: pushed.cloudOperation,
             expectedStatus: 'verifying',
+            ...(pushed.transmitWarning !== undefined && {
+              transmitWarning: pushed.transmitWarning,
+            }),
           });
           return;
         }

@@ -1414,8 +1414,8 @@ export async function markTransmitting(
 }
 
 /**
- * Monotonically persists a newly observed receipt ID or `transmit_complete` flag while staying in
- * `transmitting` (never replaces an existing `data_comm_session_id` or clears `transmit_completed`).
+ * Monotonically persists a newly matched SessionLog `SessionID` (never the Send page receipt)
+ * or `transmit_complete` flag while staying in `transmitting`.
  */
 export async function recordTransmitEvidence(
   store: Store,
@@ -1568,14 +1568,19 @@ export async function settleVerified(
     const currentOp = mapOperationRow(current);
     const trackerIntent = currentOp.nonBinaryIntent;
     const transmitCompleted = currentOp.transmitCompleted;
-    const provenOnGate =
-      trackerIntent !== null && !transmitCompleted
-        ? await getProvenTrackerIntent(tx, digits, currentOp.entrySystemId, {
-            excludeOperationId: currentOp.operationId,
-          })
-        : null;
-    const trackerProven =
-      trackerIntent === null || transmitCompleted || sameTrackerIntent(trackerIntent, provenOnGate);
+    const needsTrackerProof =
+      trackerIntent !== null &&
+      !transmitCompleted &&
+      (operationChangesTracker(currentOp) ||
+        (await unfinishedChainChangesTracker(tx, digits, currentOp.entrySystemId, {
+          excludeOperationId: currentOp.operationId,
+        })));
+    const provenOnGate = needsTrackerProof
+      ? await getProvenTrackerIntent(tx, digits, currentOp.entrySystemId, {
+          excludeOperationId: currentOp.operationId,
+        })
+      : null;
+    const trackerProven = !needsTrackerProof || sameTrackerIntent(trackerIntent, provenOnGate);
 
     if (!trackerProven) {
       if (!input.pulledFiles) {
@@ -1614,17 +1619,22 @@ export async function settleVerified(
       return operation;
     }
 
+    // Without transmit proof, an operation that did not touch Tracker still settles verified,
+    // but clears non_binary_intent so it never serves as proof of an unconfirmed Tracker state.
+    const clearUnconfirmedIntent =
+      trackerIntent !== null && !transmitCompleted && !needsTrackerProof;
     const row = await one<OperationRow>(
       tx,
       `UPDATE gate_cloud_operations
        SET status = 'verified',
            evidence_complete = TRUE,
+           non_binary_intent = CASE WHEN $4 THEN '{}'::jsonb ELSE non_binary_intent END,
            error_code = NULL,
            error_detail = NULL,
            updated_at = now()
        WHERE operation_id = $1 AND phone = $2 AND status = $3
        RETURNING ${OPERATION_COLUMNS}`,
-      [input.operationId, digits, input.expectedStatus],
+      [input.operationId, digits, input.expectedStatus, clearUnconfirmedIntent],
     );
     if (!row) {
       return throwTransitionError(tx, input.operationId, [input.expectedStatus]);
@@ -1650,6 +1660,29 @@ export async function settleVerified(
        )`,
       [digits, row.entry_system_id, input.operationId],
     );
+    const closedRows = await all<OperationRow>(
+      tx,
+      `SELECT ${OPERATION_COLUMNS}
+       FROM gate_cloud_operations
+       WHERE phone = $1
+         AND entry_system_id = $2
+         AND status = 'verify_mismatch'
+         AND non_binary_intent <> '{}'::jsonb`,
+      [digits, row.entry_system_id],
+    );
+    const spuriousMismatchIds = closedRows
+      .map(mapOperationRow)
+      .filter((op) => op.beforeChainTracker !== null && !operationChangesTracker(op))
+      .map((op) => op.operationId);
+    if (spuriousMismatchIds.length > 0) {
+      await run(
+        tx,
+        `UPDATE gate_cloud_operations
+         SET non_binary_intent = '{}'::jsonb
+         WHERE operation_id = ANY($1::uuid[])`,
+        [spuriousMismatchIds],
+      );
+    }
     await run(
       tx,
       `UPDATE gate_cloud_operations
@@ -1979,6 +2012,57 @@ export async function getLatestWriterOperation(
   return row ? mapOperationRow(row) : null;
 }
 
+function operationChangesTracker(
+  op: Pick<CloudOperationRecord, 'stepPlan' | 'nonBinaryIntent' | 'beforeChainTracker'>,
+): boolean {
+  if (computeToggledTrackerRanges(op.stepPlan).length > 0) return true;
+  if (op.nonBinaryIntent === null) return false;
+  return (
+    op.beforeChainTracker === null || !sameTrackerIntent(op.nonBinaryIntent, op.beforeChainTracker)
+  );
+}
+
+async function unfinishedChainChangesTracker(
+  store: Store,
+  phone: string,
+  entrySystemId: string,
+  options?: { excludeOperationId?: string },
+): Promise<boolean> {
+  const rows = await all<OperationRow>(
+    store,
+    `WITH last_verified AS (
+       SELECT created_at, prepared_at, operation_id
+       FROM gate_cloud_operations
+       WHERE phone = $1
+         AND entry_system_id = $2
+         AND status = 'verified'
+       ORDER BY created_at DESC, prepared_at DESC, operation_id DESC
+       LIMIT 1
+     )
+     SELECT ${OPERATION_COLUMNS}
+     FROM gate_cloud_operations o
+     WHERE o.phone = $1
+       AND o.entry_system_id = $2
+       AND ($3::uuid IS NULL OR o.operation_id <> $3::uuid)
+       AND o.status IN (
+         'partial_apply',
+         'verify_mismatch',
+         'abandoned',
+         'transmit_unknown',
+         'transmit_pending',
+         'transmitting',
+         'verifying'
+       )
+       AND (
+         NOT EXISTS (SELECT 1 FROM last_verified)
+         OR (o.created_at, o.prepared_at, o.operation_id) >
+            (SELECT lv.created_at, lv.prepared_at, lv.operation_id FROM last_verified lv)
+       )`,
+    [phoneDigits(phone), entrySystemId, options?.excludeOperationId ?? null],
+  );
+  return rows.some((row) => operationChangesTracker(mapOperationRow(row)));
+}
+
 /** The proven Tracker intent, and whether any earlier operation may have changed Tracker on the gate. */
 async function queryProvenTrackerState(
   store: Store,
@@ -1986,51 +2070,70 @@ async function queryProvenTrackerState(
   entrySystemId: string,
   options?: { excludeOperationId?: string },
 ): Promise<{ intent: TrackerIntent | null; hasDecidingRow: boolean }> {
-  const row = await one<{
-    entry_system_id: string;
-    non_binary_intent: unknown;
-    status: CloudOperationStatus;
-  }>(
+  const rows = await all<OperationRow & { has_newer_verified: boolean }>(
     store,
-    `WITH candidate AS (
-       SELECT entry_system_id, non_binary_intent, status,
-              created_at, prepared_at, operation_id
-       FROM gate_cloud_operations
-       WHERE phone = $1
-         AND ($2::uuid IS NULL OR operation_id <> $2::uuid)
-         AND status IN (
-           'transmit_pending',
-           'transmitting',
-           'verifying',
-           'transmit_unknown',
-           'verify_mismatch',
-           'abandoned',
-           'verified'
+    `SELECT ${OPERATION_COLUMNS},
+            EXISTS (
+              SELECT 1
+              FROM gate_cloud_operations v
+              WHERE v.phone = gate_cloud_operations.phone
+                AND v.entry_system_id = $3
+                AND v.status = 'verified'
+                AND ($2::uuid IS NULL OR v.operation_id <> $2::uuid)
+                AND (v.created_at, v.prepared_at, v.operation_id) >
+                    (gate_cloud_operations.created_at, gate_cloud_operations.prepared_at, gate_cloud_operations.operation_id)
+            ) AS has_newer_verified
+     FROM gate_cloud_operations
+     WHERE phone = $1
+       AND ($2::uuid IS NULL OR operation_id <> $2::uuid)
+       AND status IN (
+         'transmit_pending',
+         'transmitting',
+         'verifying',
+         'transmit_unknown',
+         'verify_mismatch',
+         'abandoned',
+         'verified'
+       )
+       AND (
+         entry_system_id <> $3
+         OR status <> 'verified'
+         OR (
+           non_binary_intent <> '{}'::jsonb
+           AND jsonb_typeof(non_binary_intent->'enabled') = 'boolean'
+           AND jsonb_typeof(non_binary_intent->'tracker1') = 'boolean'
+           AND jsonb_typeof(non_binary_intent->'tracker2') = 'boolean'
          )
-     ),
-     deciding AS (
-       SELECT entry_system_id, non_binary_intent, status
-       FROM candidate
-       WHERE entry_system_id <> $3
-          OR status <> 'verified'
-          OR (
-            non_binary_intent <> '{}'::jsonb
-            AND jsonb_typeof(non_binary_intent->'enabled') = 'boolean'
-            AND jsonb_typeof(non_binary_intent->'tracker1') = 'boolean'
-            AND jsonb_typeof(non_binary_intent->'tracker2') = 'boolean'
-          )
-       ORDER BY created_at DESC, prepared_at DESC, operation_id DESC
-       LIMIT 1
-     )
-     SELECT entry_system_id, non_binary_intent, status
-     FROM deciding`,
+       )
+     ORDER BY created_at DESC, prepared_at DESC, operation_id DESC`,
     [phoneDigits(phone), options?.excludeOperationId ?? null, entrySystemId],
   );
-  if (!row) return { intent: null, hasDecidingRow: false };
-  if (row.status !== 'verified' || row.entry_system_id !== entrySystemId) {
-    return { intent: null, hasDecidingRow: true };
+  for (const raw of rows) {
+    const op = mapOperationRow(raw);
+    const closedCleanMismatch =
+      raw.has_newer_verified &&
+      op.entrySystemId === entrySystemId &&
+      op.status === 'verify_mismatch' &&
+      op.nonBinaryIntent === null &&
+      op.beforeChainTracker === null &&
+      op.stepPlan.length === 0;
+    const knownNoTrackerMismatch =
+      op.entrySystemId === entrySystemId &&
+      op.status === 'verify_mismatch' &&
+      op.beforeChainTracker !== null &&
+      !operationChangesTracker(op) &&
+      !(await unfinishedChainChangesTracker(store, phone, entrySystemId, {
+        excludeOperationId: op.operationId,
+      }));
+    if (closedCleanMismatch || knownNoTrackerMismatch) {
+      continue;
+    }
+    if (op.status !== 'verified' || op.entrySystemId !== entrySystemId) {
+      return { intent: null, hasDecidingRow: true };
+    }
+    return { intent: op.nonBinaryIntent, hasDecidingRow: true };
   }
-  return { intent: parseTrackerIntent(row.non_binary_intent), hasDecidingRow: true };
+  return { intent: null, hasDecidingRow: false };
 }
 
 /**

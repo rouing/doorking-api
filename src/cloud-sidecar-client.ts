@@ -183,6 +183,8 @@ export const operationStateResponseSchema: z.ZodType<SidecarOperationState> = z.
   }),
   appliedSteps: z.array(appliedStepRecordSchema),
   dataCommSessionId: z.string().nullable(),
+  sendReceiptId: z.string().nullable(),
+  sessionLog: z.string().nullable(),
   sendTriggered: z.boolean(),
   activeSendSlots: z.array(z.string()),
   applyCompleted: z.boolean(),
@@ -889,13 +891,17 @@ export class CloudSidecarClient {
       timeoutMs: options?.timeoutMs ?? this.timeoutMs,
       signal: options?.signal,
     });
-    if (!state.error) return state;
     const secrets = [this.token];
+    const sessionLog = state.sessionLog !== null ? redactText(state.sessionLog, secrets) : null;
+    if (!state.error) {
+      return sessionLog === state.sessionLog ? state : { ...state, sessionLog };
+    }
     const details = state.error.details
       ? (redactValue(state.error.details, secrets) as Record<string, unknown>)
       : undefined;
     return {
       ...state,
+      sessionLog,
       error: {
         code: state.error.code,
         message: redactText(state.error.message, secrets),
