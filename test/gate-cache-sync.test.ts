@@ -2272,11 +2272,14 @@ test(
     let sendEvent;
     for (const deadline = Date.now() + 5000; !sendEvent && Date.now() < deadline;) {
       sendEvent = (await dk.listHistory(store, phone)).find(
-        (e) => e.summary === 'Sent working copy to gate',
+        (e) => e.summary === 'Send to gate failed',
       );
       if (!sendEvent) await new Promise((resolve) => setTimeout(resolve, 40));
     }
-    assert.deepStrictEqual([sendEvent?.result, sendEvent?.error], ['failed', job.error]);
+    assert.deepStrictEqual(
+      [sendEvent?.result, sendEvent?.error, sendEvent?.details],
+      ['failed', job.error, undefined],
+    );
     // The working copy is the board's, in 10 mode again: what the board did not take and the edit saved meanwhile are gone.
     assert.strictEqual(
       must((await dk.getPrefs(store, phone)).gateConfig).areaCodes,

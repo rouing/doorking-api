@@ -484,7 +484,7 @@ export function createLocalSync(
         const files = residentsFiles;
         for (const [name, data] of Object.entries(files))
           log(`Read ${name} (${data.length} bytes)`);
-        const settled = await settleResidentsPull(gate, files, log);
+        const settled = await settleResidentsPull(gate, files, log, { takeOverUnknown: true });
         await clearLeaseTimer(gate.phoneNumber, 'done');
         job.state = 'done';
         job.finishedAt = new Date();
@@ -624,7 +624,7 @@ export function createLocalSync(
             user: gate.actor,
             action: 'send',
             what: 'send',
-            summary: `Sent working copy to gate${tag}`,
+            summary: 'Send to gate failed',
             result: 'failed',
             error: mismatchError,
           })
@@ -715,8 +715,7 @@ export function createLocalSync(
       emitJobAndStatus(gate);
       void sendGateSyncPush(gate.phoneNumber, 'job_done');
       const action = lease.what === 'send' ? 'send' : 'pull';
-      const summary =
-        lease.what === 'send' ? `Sent working copy to gate${tag}` : `Pulled ${lease.what}${tag}`;
+      const summary = lease.what === 'send' ? 'Send to gate failed' : `Pulled ${lease.what}${tag}`;
       if (lease.what === 'send') {
         emitWebhook(gate.phoneNumber, 'send.failed', {
           actor: gate.actor,
@@ -867,7 +866,7 @@ export function createLocalSync(
     const action = lease.what === 'send' ? 'send' : lease.what === 'relays' ? 'relay' : 'pull';
     const baseSummary =
       lease.what === 'send'
-        ? `Sent working copy to gate${tag}`
+        ? 'Send to gate failed'
         : lease.what === 'relays'
           ? `Local RS-232 relay command${tag}`
           : `Pulled ${lease.what}${tag}`;

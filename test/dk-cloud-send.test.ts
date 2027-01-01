@@ -2391,7 +2391,6 @@ test(
       operationId: opId,
       phone: GATE_PHONE,
       expectedStatus: 'verifying',
-      pulledFiles: baseFiles,
       errorDetail: { recovery: 'retry' },
       onHold: async () => {},
     });
@@ -9149,7 +9148,6 @@ test(
         operationId: op.operation_id,
         phone: GATE_PHONE,
         expectedStatus: 'verifying',
-        pulledFiles: workFiles,
       });
       assert.equal(settled.status, 'verified');
     } finally {
@@ -9594,7 +9592,6 @@ test(
             operationId: recDoneId,
             phone: GATE_PHONE,
             expectedStatus: 'transmit_unknown',
-            pulledFiles: workFiles,
           });
           assert.equal(verified.status, 'verified');
         } finally {
@@ -10331,7 +10328,6 @@ test(
       operationId: opId,
       phone: GATE_PHONE,
       expectedStatus: 'transmit_unknown',
-      pulledFiles: workFiles,
     });
     assert.equal(verified.status, 'verified');
   }),

@@ -341,8 +341,20 @@ export function createMail(
   async function notifyResidentCodeChanged(
     phone: string,
     directoryCode: string,
-    { synced, nextScheduledSend }: { synced: boolean; nextScheduledSend?: string | null },
+    {
+      synced,
+      nextScheduledSend,
+      verifiedEntryCode,
+    }: { synced: boolean; nextScheduledSend?: string | null; verifiedEntryCode?: string },
   ): Promise<void> {
+    const matchesVerified = async (): Promise<boolean> => {
+      if (!synced || verifiedEntryCode === undefined) return true;
+      const currentCode = await dk
+        .getResidentWorkingEntryCode(store, phone, directoryCode)
+        .catch(() => null);
+      return currentCode !== null && currentCode === verifiedEntryCode;
+    };
+    if (!(await matchesVerified())) return;
     const target = await dk.residentNotifyTarget(store, phone, directoryCode);
     if (!target) return;
     const name = await gateName(phone);
@@ -351,7 +363,7 @@ export function createMail(
       : nextScheduledSend
         ? `Your new gate entry code is queued and will be sent to the gate automatically around ${new Date(nextScheduledSend).toLocaleString('en-US')}. Open the app to view it.`
         : 'Your new gate entry code has been saved and will take effect after an administrator sends changes to the gate. Open the app to view it.';
-    if (pushUserNotice) {
+    if (pushUserNotice && (await matchesVerified())) {
       await pushUserNotice(
         target.username,
         `${name}: Gate code updated`,
@@ -359,7 +371,7 @@ export function createMail(
         `code-${dk.phoneDigits(phone)}-${directoryCode}`,
       );
     }
-    if (target.email && (await canSendForGate(phone))) {
+    if (target.email && (await canSendForGate(phone)) && (await matchesVerified())) {
       const gateAppUrl = appUrlForGate(phone);
       await mailTo(
         target.email,

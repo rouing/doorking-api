@@ -214,6 +214,7 @@ export function createLockManager(
       state: 'running' | 'leased';
       leaseMs: number;
       recoveryOperationId?: string;
+      allowTransmitUnknown?: boolean;
     },
   ): Promise<string[]> {
     if (!hasDb) return [];
@@ -222,23 +223,28 @@ export function createLockManager(
     const phoneDigitsOrNull = opts.phone ? dk.phoneDigits(opts.phone) || null : null;
     const isSendOrBinding =
       opts.kind === 'send' || opts.kind === 'local_sync:send' || opts.kind === 'binding';
+    const allowUnknownOnSend = Boolean(opts.allowTransmitUnknown && opts.kind === 'send');
     const recoveryOpId = opts.recoveryOperationId ?? null;
     return dk.transaction(store, async (tx) => {
       // Two-level DK Cloud operation fence inside the claim transaction (§2.5.2).
-      const accountFenced = await dk.one<{ operation_id: string }>(
+      const accountFenced = await dk.one<{
+        operation_id: string;
+        account_fence_until: Date | string;
+      }>(
         tx,
-        `SELECT operation_id FROM gate_cloud_operations
+        `SELECT operation_id, account_fence_until FROM gate_cloud_operations
          WHERE account_lock_key = ANY($1::text[])
            AND status IN ('preflight', 'applying', 'transmit_pending', 'transmitting', 'verifying', 'transmit_unknown')
            AND account_fence_until > now()
            AND ($2::uuid IS NULL OR operation_id <> $2::uuid)
+         ORDER BY account_fence_until DESC
          LIMIT 1`,
         [sorted, recoveryOpId],
       );
       if (accountFenced) {
         throw new CloudFenceConflictError(
           'account',
-          'A DK Cloud operation is currently active on this DKS account.',
+          `A DK Cloud operation is currently active on this DKS account. Try again after ${dk.formatFenceRetryTime(accountFenced.account_fence_until)}.`,
         );
       }
       if (isSendOrBinding && phoneDigitsOrNull) {
@@ -246,10 +252,13 @@ export function createLockManager(
           tx,
           `SELECT operation_id FROM gate_cloud_operations
            WHERE phone = $1
-             AND status IN ('preflight', 'applying', 'transmit_pending', 'transmitting', 'verifying', 'transmit_unknown')
+             AND (
+               status IN ('preflight', 'applying', 'transmit_pending', 'transmitting', 'verifying')
+               OR (NOT $3::boolean AND status = 'transmit_unknown')
+             )
              AND ($2::uuid IS NULL OR operation_id <> $2::uuid)
            LIMIT 1`,
-          [phoneDigitsOrNull, recoveryOpId],
+          [phoneDigitsOrNull, recoveryOpId, allowUnknownOnSend],
         );
         if (gateFenced) {
           throw new CloudFenceConflictError(
@@ -801,12 +810,14 @@ export function createLockManager(
       alsoGate,
       kind,
       recoveryOperationId,
+      allowTransmitUnknown,
     }: {
       send?: boolean;
       also?: Gate;
       alsoGate?: Gate;
       kind?: string;
       recoveryOperationId?: string;
+      allowTransmitUnknown?: boolean;
     } = {},
   ): Promise<AccountHold> {
     assertAdmissionOpen();
@@ -845,6 +856,7 @@ export function createLockManager(
         state: 'running',
         leaseMs: DEFAULT_JOB_LEASE_MS,
         recoveryOperationId,
+        allowTransmitUnknown,
       });
       if (pgLocks) {
         pgLease = await pgLocks.acquire(hold);
@@ -967,7 +979,7 @@ export function createLockManager(
   async function withAccount<T>(
     gate: Gate,
     fn: (claim: AccountHold) => Promise<T>,
-    opts: { send?: boolean; also?: Gate; alsoGate?: Gate } = {},
+    opts: { send?: boolean; also?: Gate; alsoGate?: Gate; allowTransmitUnknown?: boolean } = {},
   ): Promise<T> {
     const claim = await acquireAccount(gate, opts);
     return runWithClaim(claim, () => fn(claim));

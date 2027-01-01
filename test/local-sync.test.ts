@@ -2860,9 +2860,9 @@ test(
       );
       assert.deepEqual(
         history
-          .filter((e) => e.summary === 'Sent working copy to gate (Web Serial)')
-          .map((e) => [e.result, e.error]),
-        [['failed', job.error]],
+          .filter((e) => e.summary === 'Send to gate failed')
+          .map((e) => [e.result, e.error, e.details]),
+        [['failed', job.error, undefined]],
       );
       const modes = [
         (

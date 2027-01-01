@@ -637,6 +637,12 @@ export interface CreatePreflightInput {
   baseMode?: AreaCodeMode | null;
   workingMode?: AreaCodeMode | null;
   nonBinaryIntent?: TrackerIntent | null;
+  /** Atomically transitions this `transmit_unknown` op to `verify_mismatch` before inserting `preflight`. */
+  settleUnknownOperation?: {
+    operationId: string;
+    errorCode?: string | null;
+    errorDetail?: Record<string, unknown> | null;
+  };
 }
 
 /**
@@ -667,6 +673,15 @@ export async function createPreflightOperation(
         'gate',
         'Gate DK Cloud binding changed before the operation could start.',
       );
+    }
+    if (input.settleUnknownOperation) {
+      await transitionToVerifyMismatch(tx, {
+        operationId: input.settleUnknownOperation.operationId,
+        phone,
+        expectedStatus: 'transmit_unknown',
+        errorCode: input.settleUnknownOperation.errorCode,
+        errorDetail: input.settleUnknownOperation.errorDetail,
+      });
     }
     let row: OperationRow | undefined;
     try {
@@ -1532,13 +1547,11 @@ export async function markTransmitUnknown(
   return mapOperationRow(row);
 }
 
-/** Input for single-transaction verified settlement (`verifying | transmit_unknown -> verified`). */
+/** Input for single-transaction verified settlement (`verifying | transmit_unknown | verify_mismatch -> verified`). */
 export interface SettleVerifiedInput {
   operationId: string;
   phone: string;
-  expectedStatus: 'verifying' | 'transmit_unknown';
-  /** Matching pulled board files stored when Tracker intent is unproven and the row settles `verify_mismatch`. */
-  pulledFiles?: BoardFiles;
+  expectedStatus: 'verifying' | 'transmit_unknown' | 'verify_mismatch';
   /** Snapshot retention applied when closing the chain (defaults to `DEFAULT_SNAPSHOT_RETENTION`). */
   retention?: number;
   /** Runs inside the same transaction (for example `acceptSentPull` + `markRerollsSynced`). */
@@ -1546,11 +1559,11 @@ export interface SettleVerifiedInput {
 }
 
 /**
- * Transitions `verifying | transmit_unknown -> verified` in one transaction only when the
+ * Transitions `verifying | transmit_unknown | verify_mismatch -> verified` in one transaction only when the
  * operation's Tracker intent is proven (absent, equal to the last verified intent, or backed by
  * stored `transmitCompleted: true` evidence). When Tracker intent is unproven, runs `onSettle` so
- * matching board data still counts as checked, stores `pulledFiles`, and settles `verify_mismatch`
- * (`CLOUD_PARTIAL_APPLY`) instead of `verified`. Prunes encrypted files and `step_plan` on `verified`.
+ * matching board data still counts as checked and settles `verify_mismatch`
+ * (`CLOUD_PARTIAL_APPLY`) without `boardWaitingForUser`. Prunes encrypted files and `step_plan` on `verified`.
  */
 export async function settleVerified(
   store: Store,
@@ -1587,36 +1600,17 @@ export async function settleVerified(
     const trackerProven = !needsTrackerProof || sameTrackerIntent(trackerIntent, provenOnGate);
 
     if (!trackerProven) {
-      if (!input.pulledFiles) {
-        throw new CloudOperationStateError(
-          input.operationId,
-          [input.expectedStatus],
-          currentOp.status,
-          'Tracker intent is unproven without transmit completion evidence',
-        );
-      }
       const mismatchDetail = {
         recovery: 'retry',
         reason: 'tracker_transmit_unproven',
       };
-      const row = await one<OperationRow>(
-        tx,
-        `UPDATE gate_cloud_operations
-         SET status = 'verify_mismatch',
-             evidence_complete = TRUE,
-             apply_completed = TRUE,
-             error_code = 'CLOUD_PARTIAL_APPLY',
-             error_detail = $4::jsonb,
-             updated_at = now()
-         WHERE operation_id = $1 AND phone = $2 AND status = $3
-         RETURNING ${OPERATION_COLUMNS}`,
-        [input.operationId, digits, input.expectedStatus, JSON.stringify(mismatchDetail)],
-      );
-      if (!row) {
-        return throwTransitionError(tx, input.operationId, [input.expectedStatus]);
-      }
-      const operation = mapOperationRow(row);
-      await saveOperationFiles(tx, input.operationId, 'pulled', input.pulledFiles);
+      const operation = await transitionToVerifyMismatch(tx, {
+        operationId: input.operationId,
+        phone: digits,
+        expectedStatus: input.expectedStatus,
+        errorCode: 'CLOUD_PARTIAL_APPLY',
+        errorDetail: mismatchDetail,
+      });
       if (input.onSettle) {
         await input.onSettle(tx, operation);
       }
@@ -1655,6 +1649,11 @@ export async function settleVerified(
          SELECT operation_id FROM gate_cloud_operations
          WHERE phone = $1
            AND entry_system_id = $2
+           AND (created_at, prepared_at, operation_id) <= (
+             SELECT created_at, prepared_at, operation_id
+             FROM gate_cloud_operations
+             WHERE operation_id = $3::uuid
+           )
            AND (
              operation_id = $3
              OR status NOT IN (
@@ -1671,8 +1670,13 @@ export async function settleVerified(
        WHERE phone = $1
          AND entry_system_id = $2
          AND status = 'verify_mismatch'
-         AND non_binary_intent <> '{}'::jsonb`,
-      [digits, row.entry_system_id],
+         AND non_binary_intent <> '{}'::jsonb
+         AND (created_at, prepared_at, operation_id) <= (
+           SELECT created_at, prepared_at, operation_id
+           FROM gate_cloud_operations
+           WHERE operation_id = $3::uuid
+         )`,
+      [digits, row.entry_system_id, input.operationId],
     );
     const spuriousMismatchIds = closedRows
       .map(mapOperationRow)
@@ -1695,6 +1699,11 @@ export async function settleVerified(
            before_chain_tracker = '{}'::jsonb
        WHERE phone = $1
          AND entry_system_id = $2
+         AND (created_at, prepared_at, operation_id) <= (
+           SELECT created_at, prepared_at, operation_id
+           FROM gate_cloud_operations
+           WHERE operation_id = $3::uuid
+         )
          AND (
            operation_id = $3
            OR status NOT IN (
@@ -1714,12 +1723,62 @@ export async function settleVerified(
   });
 }
 
-/** Input for recording a held check-pull mismatch (`verifying | transmit_unknown -> verify_mismatch`). */
+async function transitionToVerifyMismatch(
+  tx: Store,
+  input: {
+    operationId: string;
+    phone: string;
+    expectedStatus: 'verifying' | 'transmit_unknown' | 'verify_mismatch';
+    errorCode?: string | null;
+    errorDetail?: Record<string, unknown> | null;
+  },
+): Promise<CloudOperationRecord> {
+  const digits = phoneDigits(input.phone);
+  await one(tx, 'SELECT 1 FROM managed_gates WHERE phone = $1 FOR UPDATE', [digits]);
+  const row = await one<OperationRow>(
+    tx,
+    `UPDATE gate_cloud_operations
+     SET status = 'verify_mismatch',
+         evidence_complete = TRUE,
+         apply_completed = TRUE,
+         error_code = $4,
+         error_detail = $5::jsonb,
+         updated_at = now()
+     WHERE operation_id = $1 AND phone = $2 AND status = $3
+     RETURNING ${OPERATION_COLUMNS}`,
+    [
+      input.operationId,
+      digits,
+      input.expectedStatus,
+      input.errorCode ?? null,
+      input.errorDetail ? JSON.stringify(input.errorDetail) : null,
+    ],
+  );
+  if (!row) {
+    return throwTransitionError(tx, input.operationId, [input.expectedStatus]);
+  }
+  return mapOperationRow(row);
+}
+
+/** Clears `error_detail.boardWaitingForUser` inside the caller's transaction after manual takeover. */
+export async function clearBoardWaitingForUser(tx: Store, operationId: string): Promise<void> {
+  await run(
+    tx,
+    `UPDATE gate_cloud_operations
+     SET error_detail = COALESCE(error_detail, '{}'::jsonb) - 'boardWaitingForUser',
+         updated_at = now()
+     WHERE operation_id = $1
+       AND status = 'verify_mismatch'
+       AND error_detail ? 'boardWaitingForUser'`,
+    [operationId],
+  );
+}
+
+/** Input for recording a held check-pull mismatch (`verifying | transmit_unknown | verify_mismatch -> verify_mismatch`). */
 export interface SettleVerifyMismatchInput {
   operationId: string;
   phone: string;
-  expectedStatus: 'verifying' | 'transmit_unknown';
-  pulledFiles: BoardFiles;
+  expectedStatus: 'verifying' | 'transmit_unknown' | 'verify_mismatch';
   errorCode?: string | null;
   errorDetail?: Record<string, unknown> | null;
   /** Runs inside the same transaction (for example `applyPull` in hold mode). */
@@ -1727,40 +1786,14 @@ export interface SettleVerifyMismatchInput {
 }
 
 /**
- * Transitions `verifying | transmit_unknown -> verify_mismatch` in one transaction,
- * storing the encrypted pulled board files (`role = 'pulled'`).
+ * Transitions `verifying | transmit_unknown | verify_mismatch -> verify_mismatch` in one transaction.
  */
 export async function settleVerifyMismatch(
   store: Store,
   input: SettleVerifyMismatchInput,
 ): Promise<CloudOperationRecord> {
-  const digits = phoneDigits(input.phone);
   return transaction(store, async (tx) => {
-    await one(tx, 'SELECT 1 FROM managed_gates WHERE phone = $1 FOR UPDATE', [digits]);
-    const row = await one<OperationRow>(
-      tx,
-      `UPDATE gate_cloud_operations
-       SET status = 'verify_mismatch',
-           evidence_complete = TRUE,
-           apply_completed = TRUE,
-           error_code = $4,
-           error_detail = $5::jsonb,
-           updated_at = now()
-       WHERE operation_id = $1 AND phone = $2 AND status = $3
-       RETURNING ${OPERATION_COLUMNS}`,
-      [
-        input.operationId,
-        digits,
-        input.expectedStatus,
-        input.errorCode ?? null,
-        input.errorDetail ? JSON.stringify(input.errorDetail) : null,
-      ],
-    );
-    if (!row) {
-      return throwTransitionError(tx, input.operationId, [input.expectedStatus]);
-    }
-    await saveOperationFiles(tx, input.operationId, 'pulled', input.pulledFiles);
-    const operation = mapOperationRow(row);
+    const operation = await transitionToVerifyMismatch(tx, input);
     if (input.onHold) {
       await input.onHold(tx, operation);
     }
@@ -1994,24 +2027,68 @@ export async function listActiveCloudOperations(store: Store): Promise<CloudOper
 }
 
 /**
- * Selects the newest latest-writer operation on `(phone, entrySystemId)`
- * (`partial_apply`, `verify_mismatch`, `abandoned`, or `verified`), ignoring zero-write rows.
+ * Selects the newest unresolved gate transmission on `(phone, entrySystemId)`
+ * (`transmit_unknown` or `verify_mismatch` with no newer `verified` operation).
+ * A newer `partial_apply` or `abandoned` operation does not close an earlier unresolved transmission.
  */
-export async function getLatestWriterOperation(
+export async function getUnresolvedGateTransmission(
   store: Store,
   phone: string,
   entrySystemId: string,
 ): Promise<CloudOperationRecord | null> {
   const row = await one<OperationRow>(
     store,
+    `WITH last_verified AS (
+       SELECT created_at, prepared_at, operation_id
+       FROM gate_cloud_operations
+       WHERE phone = $1
+         AND entry_system_id = $2
+         AND status = 'verified'
+       ORDER BY created_at DESC, prepared_at DESC, operation_id DESC
+       LIMIT 1
+     )
+     SELECT ${OPERATION_COLUMNS}
+     FROM gate_cloud_operations o
+     WHERE o.phone = $1
+       AND o.entry_system_id = $2
+       AND o.status IN ('transmit_unknown', 'verify_mismatch')
+       AND (
+         NOT EXISTS (SELECT 1 FROM last_verified)
+         OR (o.created_at, o.prepared_at, o.operation_id) > (
+           SELECT created_at, prepared_at, operation_id FROM last_verified
+         )
+       )
+     ORDER BY o.created_at DESC, o.prepared_at DESC, o.operation_id DESC
+     LIMIT 1`,
+    [phoneDigits(phone), entrySystemId],
+  );
+  return row ? mapOperationRow(row) : null;
+}
+
+/**
+ * Selects the newest latest-writer operation on `(phone, entrySystemId)`
+ * (`partial_apply`, `verify_mismatch`, `abandoned`, or `verified`, plus `transmit_unknown`
+ * when `options.includeTransmitUnknown` is true), ignoring zero-write rows.
+ */
+export async function getLatestWriterOperation(
+  store: Store,
+  phone: string,
+  entrySystemId: string,
+  options?: { includeTransmitUnknown?: boolean },
+): Promise<CloudOperationRecord | null> {
+  const statuses = options?.includeTransmitUnknown
+    ? ['partial_apply', 'verify_mismatch', 'abandoned', 'verified', 'transmit_unknown']
+    : ['partial_apply', 'verify_mismatch', 'abandoned', 'verified'];
+  const row = await one<OperationRow>(
+    store,
     `SELECT ${OPERATION_COLUMNS}
      FROM gate_cloud_operations
      WHERE phone = $1
        AND entry_system_id = $2
-       AND status IN ('partial_apply', 'verify_mismatch', 'abandoned', 'verified')
+       AND status = ANY($3::text[])
      ORDER BY created_at DESC, prepared_at DESC, operation_id DESC
      LIMIT 1`,
-    [phoneDigits(phone), entrySystemId],
+    [phoneDigits(phone), entrySystemId, statuses],
   );
   return row ? mapOperationRow(row) : null;
 }
@@ -2206,10 +2283,13 @@ export async function getCloudPendingSendState(
     supportsTracker: boolean;
     savedTracker: TrackerIntent | null;
     trackerUnsent?: boolean;
+    includeTransmitUnknown?: boolean;
   },
 ): Promise<CloudPendingSendState> {
   // Sequential queries: callers run this inside a single-connection REPEATABLE READ transaction.
-  const latestWriter = await getLatestWriterOperation(store, phone, entrySystemId);
+  const latestWriter = await getLatestWriterOperation(store, phone, entrySystemId, {
+    includeTransmitUnknown: options.includeTransmitUnknown,
+  });
   const proven = await queryProvenTrackerState(store, phone, entrySystemId);
   const lastVerifiedTracker = proven.intent;
   const unfinished =

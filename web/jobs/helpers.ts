@@ -171,10 +171,11 @@ export interface SendDiffHashInput {
   cloud?: Pick<
     CloudSendMeta,
     | 'entrySystemId'
-    | 'pendingRepairOperationId'
     | 'savedTracker'
     | 'lastVerifiedTracker'
+    | 'pendingRepairOperationId'
     | 'latestWriterStatus'
+    | 'repairTrackerTarget'
     | 'nonBinaryPending'
   >;
 }
@@ -307,11 +308,18 @@ export function computeSendDiffHash(secretKey: Buffer, input: SendDiffHashInput)
       ? {
           cloud: {
             entrySystemId: input.cloud.entrySystemId,
-            pendingRepairOperationId: input.cloud.pendingRepairOperationId,
             nonBinaryIntent: input.cloud.savedTracker,
             lastVerifiedTracker: input.cloud.lastVerifiedTracker,
-            latestWriterStatus: input.cloud.latestWriterStatus,
             nonBinaryPending: input.cloud.nonBinaryPending,
+            pendingRepairOperationId: input.cloud.pendingRepairOperationId,
+            // Treat transmit_unknown and verify_mismatch of the same operation as one state so
+            // settling unknown -> mismatch inside the send job does not invalidate the preview.
+            latestWriterStatus:
+              input.cloud.latestWriterStatus === 'transmit_unknown' ||
+              input.cloud.latestWriterStatus === 'verify_mismatch'
+                ? 'unfinished_check'
+                : input.cloud.latestWriterStatus,
+            repairTrackerTarget: input.cloud.repairTrackerTarget ?? null,
           },
         }
       : {}),

@@ -5,8 +5,12 @@
  */
 import * as dk from '../../index.ts';
 import {
+  clearBoardWaitingForUser,
   getActiveGateOperation,
+  getUnresolvedGateTransmission,
+  loadOperationFiles,
   markTransmitUnknown,
+  settleVerifyMismatch,
   type CloudOperationRecord,
 } from '../../src/cloud-operations.ts';
 import {
@@ -15,6 +19,8 @@ import {
   scanBridgeImageForTrigger,
 } from '../../src/transports/bridge-stream.ts';
 import type { RecordChange } from '../../src/audit.ts';
+import type { VerifyCloudSendResult } from '../../src/cloud-codec.ts';
+import type { CloudConflictItem } from '../../src/types.ts';
 import {
   WRITES_1812_DISABLED,
   type Gate,
@@ -321,15 +327,32 @@ export function createPullSend(deps: JobsDeps, connections: LockManager, core: T
       sent,
       tx,
       afterCommit,
+      clearBoardWaitingOperationId,
     }: {
       outOfBandNotice?: boolean;
       sent?: dk.SentCopy;
       tx?: dk.Store;
       afterCommit?: (() => Promise<void>)[];
+      clearBoardWaitingOperationId?: string;
     } = {},
   ): Promise<dk.PullResult & { status: dk.CacheStatus }> {
     if (hold.phone !== gate.phoneNumber) {
       throw new Error('Phone queue hold does not match gate phone number');
+    }
+    if (!tx && clearBoardWaitingOperationId) {
+      const committedCallbacks: (() => Promise<void>)[] = [];
+      const result = await dk.transaction(store, async (innerTx) => {
+        const res = await applyResidentsPullLocked(hold, gate, files, mode, log, {
+          outOfBandNotice,
+          sent,
+          tx: innerTx,
+          afterCommit: committedCallbacks,
+        });
+        await clearBoardWaitingForUser(innerTx, clearBoardWaitingOperationId);
+        return res;
+      });
+      for (const cb of committedCallbacks) await cb();
+      return result;
     }
     const db = tx ?? store;
     const checkStamps = outOfBandNotice && capsOf(gate).supportsDownloadStamps;
@@ -354,7 +377,11 @@ export function createPullSend(deps: JobsDeps, connections: LockManager, core: T
     files: dk.BoardFiles,
     mode: dk.AreaCodeMode | null,
     log: (line: string) => void,
-    options: { outOfBandNotice?: boolean; sent?: dk.SentCopy } = {},
+    options: {
+      outOfBandNotice?: boolean;
+      sent?: dk.SentCopy;
+      clearBoardWaitingOperationId?: string;
+    } = {},
   ): Promise<dk.PullResult & { status: dk.CacheStatus }> {
     return serial(gate.phoneNumber, (hold) =>
       applyResidentsPullLocked(hold, gate, files, mode, log, options),
@@ -541,8 +568,12 @@ export function createPullSend(deps: JobsDeps, connections: LockManager, core: T
           beforeState.residents.map((r) => [dk.noteKey(r.directoryCode), r.entryCode]),
         );
         for (const r of afterState.residents) {
-          if (r.entryCode !== (prevCodes.get(dk.noteKey(r.directoryCode)) || '')) {
-            await notifyResidentCodeChanged(gate.phoneNumber, r.directoryCode, { synced: true });
+          const key = dk.noteKey(r.directoryCode);
+          if (r.entryCode !== (prevCodes.get(key) || '')) {
+            await notifyResidentCodeChanged(gate.phoneNumber, r.directoryCode, {
+              synced: true,
+              verifiedEntryCode: r.entryCode,
+            });
           }
         }
       } catch (err) {
@@ -614,11 +645,27 @@ export function createPullSend(deps: JobsDeps, connections: LockManager, core: T
     log: (line: string) => void,
     options: {
       operation?: CloudOperationRecord;
-      expectedStatus?: 'verifying' | 'transmit_unknown';
+      expectedStatus?: 'verifying' | 'transmit_unknown' | 'verify_mismatch';
       transmitWarning?: string;
+      deferMismatchError?: boolean;
+      takeOverUnknown?: boolean;
+      precomputedVerify?: VerifyCloudSendResult;
+      precomputedWorkingFiles?: dk.BoardFiles;
     } = {},
   ): Promise<
-    | { kind: 'settled'; ok: true; resolvedMode: dk.AreaCodeMode }
+    | {
+        kind: 'settled';
+        ok: true;
+        resolvedMode: dk.AreaCodeMode;
+        trackerUnproven?: boolean;
+      }
+    | {
+        kind: 'settled';
+        ok: false;
+        resolvedMode: dk.AreaCodeMode;
+        reason?: string;
+        conflicts: CloudConflictItem[];
+      }
     | {
         kind: 'normal';
         mode: dk.AreaCodeMode | null;
@@ -641,6 +688,87 @@ export function createPullSend(deps: JobsDeps, connections: LockManager, core: T
         expectedStatus = 'transmit_unknown';
       }
     }
+    let precomputedVerify = options.precomputedVerify;
+    let precomputedWorkingFiles = options.precomputedWorkingFiles;
+    let clearWaitingOpId: string | undefined;
+    if (!operation && gate.dkCloudEntrySystemId) {
+      const unresolved = await getUnresolvedGateTransmission(
+        store,
+        gate.phoneNumber,
+        gate.dkCloudEntrySystemId,
+      );
+      const waitingForUser = unresolved?.errorDetail?.boardWaitingForUser === true;
+      const isAcceptedTrackerMismatch =
+        unresolved?.errorDetail?.reason === 'tracker_transmit_unproven';
+      if (
+        unresolved?.status === 'verify_mismatch' &&
+        (waitingForUser || !isAcceptedTrackerMismatch)
+      ) {
+        const adapter = dk.getFamilyAdapter(gate.systemFamily);
+        const [frozenWorkingFiles, prefs] = await Promise.all([
+          isAcceptedTrackerMismatch
+            ? Promise.resolve(null)
+            : loadOperationFiles(store, unresolved.operationId, 'working'),
+          prefsOf(gate.phoneNumber),
+        ]);
+        const areaCodeSlots = dk.areaCodeLimit(
+          (prefs.gateConfig || {}).areaCodes || areaCodesFallback(gate),
+        );
+        const currentBase =
+          waitingForUser && !options.takeOverUnknown
+            ? await dk.readBaseFiles(store, gate.phoneNumber)
+            : null;
+        const boardMatch = dk.classifyPulledBoard({
+          pulledFiles: files,
+          workingFiles: isAcceptedTrackerMismatch ? null : frozenWorkingFiles,
+          workingMode: isAcceptedTrackerMismatch ? null : unresolved.workingMode,
+          currentBaseFiles: currentBase?.files ?? null,
+          currentBaseMode: currentBase?.mode ?? null,
+          decodeWorking: (pulled, mode) => adapter.directory.decodeWorking(pulled, mode),
+          modeEvidence: (pulled) => adapter.directory.modeEvidence?.(pulled) ?? null,
+          checkRoundTrip: (pulled, mode) =>
+            adapter.directory.checkRoundTrip(pulled, mode, {
+              areaCodeSlots,
+              masterCode: gate.masterCode,
+            }),
+        });
+        if (boardMatch.kind === 'matches_working' && frozenWorkingFiles) {
+          operation = unresolved;
+          expectedStatus = 'verify_mismatch';
+          precomputedVerify = boardMatch.verify;
+          precomputedWorkingFiles = frozenWorkingFiles;
+        } else if (waitingForUser && !options.takeOverUnknown) {
+          if (boardMatch.kind === 'matches_current_base') {
+            const mode = await pulledMode(gate.phoneNumber, files);
+            log('Scheduled pull matched the current base; leaving waiting changes untouched.');
+            return {
+              kind: 'normal',
+              mode,
+              result: {
+                outcome: 'unchanged',
+                kept: 0,
+                fromGate: 0,
+                conflicts: [],
+                notKept: [],
+                status: await dk.cacheStatus(store, gate.phoneNumber),
+              },
+            };
+          }
+          log('Check pull held: base, working copy, and concurrent edits were left unchanged');
+          throw new dk.DkCloudOperationError(
+            'CLOUD_PARTIAL_APPLY',
+            'Check pull held because the gate holds changes waiting for manual review. Base, working copy, and concurrent edits were left unchanged.',
+            {
+              recovery: 'check_pull',
+              conflicts: boardMatch.kind === 'third_state' ? boardMatch.conflicts : [],
+              operationId: unresolved.operationId,
+            },
+          );
+        } else if (waitingForUser) {
+          clearWaitingOpId = unresolved.operationId;
+        }
+      }
+    }
     if (!operation) {
       const mode = await pulledMode(gate.phoneNumber, files);
       log(
@@ -652,7 +780,13 @@ export function createPullSend(deps: JobsDeps, connections: LockManager, core: T
           gate.systemFamily,
         ),
       );
-      const result = await applyResidentsPull(gate, files, mode, log);
+      const result = await applyResidentsPull(
+        gate,
+        files,
+        mode,
+        log,
+        clearWaitingOpId ? { clearBoardWaitingOperationId: clearWaitingOpId } : {},
+      );
       return { kind: 'normal', mode, result };
     }
     const targetOp = operation;
@@ -667,6 +801,8 @@ export function createPullSend(deps: JobsDeps, connections: LockManager, core: T
         operation: targetOp,
         expectedStatus: targetStatus,
         pulledFiles: files,
+        ...(precomputedVerify && { precomputedVerify }),
+        ...(precomputedWorkingFiles && { precomputedWorkingFiles }),
         decodeWorking: (pulled, mode) => adapter.directory.decodeWorking(pulled, mode),
         modeEvidence: (pulled) => adapter.directory.modeEvidence?.(pulled) ?? null,
         checkRoundTrip: (pulled, mode) =>
@@ -695,6 +831,23 @@ export function createPullSend(deps: JobsDeps, connections: LockManager, core: T
         },
       }),
     );
+    if (!settled.ok && options.takeOverUnknown && targetStatus === 'transmit_unknown') {
+      const mode = await pulledMode(gate.phoneNumber, files);
+      log(
+        await recordGateState(
+          gate.phoneNumber,
+          pickFamilyFiles(gate.systemFamily, files),
+          mode,
+          gate.masterCode,
+          gate.systemFamily,
+        ),
+      );
+      log('Taking over pulled board from the previous unclear send as the new base');
+      const result = await applyResidentsPull(gate, files, mode, log, {
+        clearBoardWaitingOperationId: targetOp.operationId,
+      });
+      return { kind: 'normal', mode, result };
+    }
     log(
       await recordGateState(
         gate.phoneNumber,
@@ -717,6 +870,14 @@ export function createPullSend(deps: JobsDeps, connections: LockManager, core: T
       );
       if (settled.trackerUnproven) {
         log('Board data matched, but Tracker settings were not confirmed sent');
+        if (options.deferMismatchError) {
+          return {
+            kind: 'settled',
+            ok: true,
+            resolvedMode: settled.resolvedMode,
+            trackerUnproven: true,
+          };
+        }
         throw new dk.DkCloudOperationError(
           'CLOUD_PARTIAL_APPLY',
           options.transmitWarning
@@ -731,6 +892,15 @@ export function createPullSend(deps: JobsDeps, connections: LockManager, core: T
       return { kind: 'settled', ok: true, resolvedMode: settled.resolvedMode };
     }
     log('Check pull held: base, working copy, and concurrent edits were left unchanged');
+    if (options.deferMismatchError) {
+      return {
+        kind: 'settled',
+        ok: false,
+        resolvedMode: settled.resolvedMode,
+        reason: settled.reason,
+        conflicts: settled.conflicts,
+      };
+    }
     throw new dk.DkCloudOperationError(
       'CLOUD_PARTIAL_APPLY',
       options.transmitWarning
@@ -815,7 +985,7 @@ export function createPullSend(deps: JobsDeps, connections: LockManager, core: T
         }
         if (what === 'residents') {
           if (!info.adding) {
-            await settleResidentsPull(gate, files, log);
+            await settleResidentsPull(gate, files, log, { takeOverUnknown: !info.scheduled });
           } else {
             const mode = await pulledMode(gate.phoneNumber, files);
             log(
@@ -979,12 +1149,16 @@ export function createPullSend(deps: JobsDeps, connections: LockManager, core: T
             throw dk.httpError(SEND_PREVIEW_CHANGED_MESSAGE, 409, SEND_PREVIEW_CHANGED_CODE);
           }
           if (sendBlockers.length && !preview) {
+            const code =
+              recordBlockers.length || configBlockers.length
+                ? 'SEND_BLOCKED_PROFILE'
+                : cloudBlockers.some((b) => b.code === 'CLOUD_OPERATION_FENCED')
+                  ? 'CLOUD_OPERATION_FENCED'
+                  : 'SEND_UNSUPPORTED_DK_CLOUD';
             throw dk.httpError(
               sendBlockersText(recordBlockers, configBlockers, cloudBlockers),
               409,
-              recordBlockers.length || configBlockers.length
-                ? 'SEND_BLOCKED_PROFILE'
-                : 'SEND_UNSUPPORTED_DK_CLOUD',
+              code,
             );
           }
           const counts = adapter.directory.soapResidentCounts?.(storedFiles, mode) ?? [0, 0];
@@ -1056,27 +1230,204 @@ export function createPullSend(deps: JobsDeps, connections: LockManager, core: T
         ),
       async (log, request, owner) => {
         const pullRequest = await sessionRequest(gate, 'residents', {}, prepared.sessionConfig);
+        const transport = transportFor(gate);
+        let activePrepared = prepared;
+        const confirmedDiffHash = prepared.diffHash;
+        const isCloudSend = Boolean(activePrepared.cloud);
+        let settleUnknownOperation: dk.PushOptions['settleUnknownOperation'];
+        if (isCloudSend) {
+          const entrySystemId = activePrepared.cloud?.entrySystemId ?? '';
+          const activeOp = await getActiveGateOperation(store, gate.phoneNumber);
+          const unresolvedTx =
+            entrySystemId !== ''
+              ? await getUnresolvedGateTransmission(store, gate.phoneNumber, entrySystemId)
+              : null;
+          const candidateOp = activeOp?.status === 'transmit_unknown' ? activeOp : unresolvedTx;
+          const checkOpStatus: 'transmit_unknown' | 'verify_mismatch' | null =
+            candidateOp &&
+            (candidateOp.status === 'transmit_unknown' || candidateOp.status === 'verify_mismatch')
+              ? candidateOp.status
+              : null;
+          const checkOp = checkOpStatus ? candidateOp : null;
+          if (checkOp && checkOpStatus) {
+            if (
+              checkOpStatus === 'transmit_unknown' &&
+              checkOp.accountFenceUntil.getTime() > Date.now()
+            ) {
+              throw new dk.DkCloudOperationError(
+                'CLOUD_STATE_CONFLICT',
+                `A DK Cloud operation is currently active on this DKS account. Try again after ${dk.formatFenceRetryTime(checkOp.accountFenceUntil)}.`,
+                {
+                  status: 409,
+                  recovery: 'check_pull',
+                  operationId: checkOp.operationId,
+                  accountFenceUntil: checkOp.accountFenceUntil,
+                },
+              );
+            }
+            log('Checking what the gate holds first.');
+            await owner.confirm();
+            let checkFiles: dk.BoardFiles;
+            let checkBoardInfo: dk.BoardInfo | undefined;
+            try {
+              const pulled = await transport.pull('residents', pullRequest, {
+                onStatus: log,
+                signal: owner.signal,
+              });
+              checkFiles = pulled.files;
+              checkBoardInfo = pulled.boardInfo;
+            } catch (err) {
+              const rawErrMsg = dk.scrubLinkTargets(
+                err instanceof Error ? err.message : String(err),
+              );
+              const msg = dk.isConnectionFailure(err)
+                ? 'Could not reach the gate to check the last send. Nothing was changed and nothing was sent. Try again when the gate can be reached.'
+                : `Could not check what the gate holds (${rawErrMsg}). Nothing was changed and nothing was sent. ${dk.UNKNOWN_OUTCOME_ADVICE}`;
+              log(msg);
+              throw new dk.DkCloudOperationError(
+                checkOpStatus === 'transmit_unknown'
+                  ? 'CLOUD_TRANSMIT_UNKNOWN'
+                  : 'CLOUD_PARTIAL_APPLY',
+                msg,
+                {
+                  recovery: 'check_pull',
+                  operationId: checkOp.operationId,
+                  ...(checkOpStatus === 'transmit_unknown' && {
+                    accountFenceUntil: checkOp.accountFenceUntil,
+                  }),
+                  cause: err,
+                },
+              );
+            }
+            await owner.confirm();
+            if (checkBoardInfo) {
+              await dk.setGateBoardInfo(store, gate.phoneNumber, checkBoardInfo);
+            }
+            const [frozenBaseFiles, frozenWorkingFiles, prefs] = await Promise.all([
+              loadOperationFiles(store, checkOp.operationId, 'base'),
+              loadOperationFiles(store, checkOp.operationId, 'working'),
+              prefsOf(gate.phoneNumber),
+            ]);
+            const areaCodeSlots = dk.areaCodeLimit(
+              (prefs.gateConfig || {}).areaCodes || areaCodesFallback(gate),
+            );
+            // A tracker_transmit_unproven verify_mismatch already accepted its board files into currentBase;
+            // re-matching workingFiles would deadlock because a board pull cannot supply Tracker transmit proof.
+            const isAcceptedTrackerMismatch =
+              checkOpStatus === 'verify_mismatch' &&
+              checkOp.errorDetail?.reason === 'tracker_transmit_unproven';
+            const boardMatch = dk.classifyPulledBoard({
+              pulledFiles: checkFiles,
+              workingFiles: isAcceptedTrackerMismatch ? null : frozenWorkingFiles,
+              workingMode: isAcceptedTrackerMismatch ? null : checkOp.workingMode,
+              baseFiles: frozenBaseFiles,
+              baseMode: checkOp.baseMode,
+              currentBaseFiles: activePrepared.storedBaseFiles,
+              currentBaseMode: activePrepared.baseMode,
+              decodeWorking: (pulled, mode) => adapter.directory.decodeWorking(pulled, mode),
+              modeEvidence: (pulled) => adapter.directory.modeEvidence?.(pulled) ?? null,
+              checkRoundTrip: (pulled, mode) =>
+                adapter.directory.checkRoundTrip(pulled, mode, {
+                  areaCodeSlots,
+                  masterCode: gate.masterCode,
+                }),
+            });
+            if (boardMatch.kind === 'matches_working') {
+              const preCheck = await settleResidentsPull(gate, checkFiles, log, {
+                operation: checkOp,
+                expectedStatus: checkOpStatus,
+                deferMismatchError: true,
+                precomputedVerify: boardMatch.verify,
+                precomputedWorkingFiles: frozenWorkingFiles,
+              });
+              if (preCheck.kind === 'settled' && preCheck.ok && preCheck.trackerUnproven) {
+                throw new dk.DkCloudOperationError(
+                  'CLOUD_PARTIAL_APPLY',
+                  'Board data matched, but we could not confirm whether DK Cloud finished sending the Tracker settings. Check the gate in DK Cloud or send again.',
+                  { recovery: 'retry', operationId: checkOp.operationId },
+                );
+              }
+              const afterStatus = await dk.cacheStatus(store, gate.phoneNumber);
+              if (
+                !afterStatus.edited &&
+                !afterStatus.portalReconcilePending &&
+                !afterStatus.nonBinaryPending
+              ) {
+                log('Checked the last send: it had arrived. Nothing more to send.');
+                return { sendResult: 'earlierSendArrived' };
+              }
+              log('Checked the last send: it had arrived. Remaining changes need confirmation.');
+              return {
+                sendResult: 'earlierSendArrivedChangesLeft',
+                error:
+                  'The last send had arrived. Please check the remaining changes and press Send again.',
+                errorCode: 'CLOUD_STATE_CONFLICT',
+              };
+            }
+            if (boardMatch.kind === 'third_state') {
+              const preserveTrackerReason = isAcceptedTrackerMismatch;
+              await settleVerifyMismatch(store, {
+                operationId: checkOp.operationId,
+                phone: checkOp.phone,
+                expectedStatus: checkOpStatus,
+                errorCode: 'CLOUD_PARTIAL_APPLY',
+                errorDetail: {
+                  recovery: preserveTrackerReason ? 'retry' : 'check_pull',
+                  reason: preserveTrackerReason
+                    ? 'tracker_transmit_unproven'
+                    : (boardMatch.reason ?? 'third_state'),
+                  boardWaitingForUser: true,
+                },
+              });
+              const diffSummary = dk.formatBoardDiffSummary(boardMatch.conflicts);
+              log('The gate holds different changes than expected. Nothing was sent.');
+              throw new dk.DkCloudOperationError(
+                'CLOUD_PARTIAL_APPLY',
+                `The gate holds changes that match neither the previous base nor the last send (${diffSummary}). Pull residents to review and resolve them before sending.`,
+                {
+                  recovery: 'check_pull',
+                  conflicts: boardMatch.conflicts,
+                  operationId: checkOp.operationId,
+                },
+              );
+            }
+            log(
+              boardMatch.kind === 'matches_base'
+                ? 'The gate still holds the old data. Continuing with the send.'
+                : 'The gate matches your current base. Continuing with the send.',
+            );
+            activePrepared = await prepareGateSend(gate, { expectedDiffHash: confirmedDiffHash });
+            if (checkOp.status === 'transmit_unknown') {
+              settleUnknownOperation = {
+                operationId: checkOp.operationId,
+                errorCode: 'CLOUD_PARTIAL_APPLY',
+                errorDetail: { recovery: 'retry', reason: boardMatch.kind },
+              };
+            }
+          }
+        }
         log(
-          `Changed blocks: ${Object.entries(prepared.changedBlocks)
+          `Changed blocks: ${Object.entries(activePrepared.changedBlocks)
             .map(([name, b]) => `${name} [${b.join(', ')}]`)
             .join('; ')}`,
         );
         if (caps.fullImageSync)
           log(`Full board image sync (${adapter.imageSizeBytes.toLocaleString('en-US')} bytes)`);
-        const isCloudSend = Boolean(prepared.cloud);
         if (forceOverwrite && !isCloudSend) await recordForceOverwrite(gate);
         // Check lease before starting the board write. Ordinary sends never receive signal so an
         // in-progress write cannot be aborted; DK Cloud uses signal for read-only card-notes polls
         // and to stop lease renewals / polling on a lost job claim.
         await owner.confirm();
-        const transport = transportFor(gate);
         // The stamps of the base the files were built from: a pull that replaced the base since then must not let them pass.
         const baseNames = caps.supportsDownloadStamps
-          ? (prepared.storedBaseFiles['names.bin'] ?? null)
+          ? (activePrepared.storedBaseFiles['names.bin'] ?? null)
           : null;
+        // Clear the pre-push default before entering push() so untyped errors after writes begin
+        // never falsely claim stoppedBeforeSend; explicit preflight and zero-write exits restore it.
+        owner.setSendResult?.(undefined);
         const pushed = await transport.push(request, {
-          files: prepared.files,
-          maps: prepared.maps,
+          files: activePrepared.files,
+          maps: activePrepared.maps,
           onStatus: log,
           oldSendStamp: baseNames ? dk.oldSendStamp(baseNames) : '',
           expectedStamps: baseNames && !forceOverwrite ? dk.readDownloadStamps(baseNames) : null,
@@ -1086,7 +1437,8 @@ export function createPullSend(deps: JobsDeps, connections: LockManager, core: T
             jobOrigin: info.jobOrigin ?? (info.scheduled ? 'schedule' : 'web'),
             confirmOwner: owner.confirm,
             signal: owner.signal,
-            plan: prepared,
+            plan: activePrepared,
+            ...(settleUnknownOperation && { settleUnknownOperation }),
           }),
         });
         log(
@@ -1107,8 +1459,9 @@ export function createPullSend(deps: JobsDeps, connections: LockManager, core: T
         } catch (err) {
           if (pushed.cloudOperation) {
             let recorded = true;
+            let fenceUntil: Date | undefined;
             try {
-              await markTransmitUnknown(
+              const updatedOp = await markTransmitUnknown(
                 store,
                 pushed.cloudOperation.operationId,
                 'verifying',
@@ -1120,33 +1473,30 @@ export function createPullSend(deps: JobsDeps, connections: LockManager, core: T
                   releaseAccountFence: pushed.transmitTerminalRowEnded === true,
                 },
               );
+              fenceUntil = updatedOp.accountFenceUntil;
             } catch (dbErr) {
               recorded = false;
               const reason = dbErr instanceof Error ? dbErr.message : String(dbErr);
               logger('gate')
                 .warn`Gate ${gate.phoneNumber}: failed to record transmit_unknown for ${pushed.cloudOperation.operationId}: ${reason}`;
             }
-            const pullErrMsg = err instanceof Error ? err.message : String(err);
-            const pullErrCode =
-              err && typeof err === 'object' && 'code' in err && typeof err.code === 'string'
-                ? err.code
-                : '';
-            const pullConnectionFailed =
-              /Failure\s*\(\s*Connection\s*\)|could not connect|ECONNREFUSED|EHOSTUNREACH|ENETUNREACH|ETIMEDOUT|ECONNRESET|timed out|is not open/i.test(
-                `${pullErrCode} ${pullErrMsg}`,
-              );
+            const pullErrMsg = dk.scrubLinkTargets(
+              err instanceof Error ? err.message : String(err),
+            );
+            const pullConnectionFailed = dk.isConnectionFailure(err);
             const pullFailMsg =
               pushed.transmitConnectionFailed && pullConnectionFailed
-                ? 'DoorKing could not reach the gate, so the change is probably not on the gate yet. It is saved in DK Cloud. When the gate can be reached again, click Pull residents. If the change is still pending then, send again.'
+                ? `DoorKing could not reach the gate, so the change is probably not on the gate yet. It is saved in DK Cloud. ${dk.UNKNOWN_OUTCOME_ADVICE}`
                 : pushed.transmitWarning
-                  ? `${pushed.transmitWarning} Do not send again. Click Pull residents to check what the gate holds.`
-                  : 'Send finished, but the verification pull failed. Pull residents to check the gate.';
+                  ? `${pushed.transmitWarning} ${dk.UNKNOWN_OUTCOME_ADVICE}`
+                  : `Send finished, but checking the gate failed (${pullErrMsg}). ${dk.UNKNOWN_OUTCOME_ADVICE}`;
             throw new dk.DkCloudOperationError(
               'CLOUD_TRANSMIT_UNKNOWN',
               recorded ? pullFailMsg : `${pullFailMsg} (The unknown result could not be saved.)`,
               {
                 recovery: 'check_pull',
                 operationId: pushed.cloudOperation.operationId,
+                ...(fenceUntil && { accountFenceUntil: fenceUntil }),
                 cause: err,
               },
             );
@@ -1164,7 +1514,7 @@ export function createPullSend(deps: JobsDeps, connections: LockManager, core: T
               transmitWarning: pushed.transmitWarning,
             }),
           });
-          return;
+          return { sendResult: 'sent' };
         }
         const check = await dk.verifySend(
           store,
@@ -1197,14 +1547,16 @@ export function createPullSend(deps: JobsDeps, connections: LockManager, core: T
           gate,
           files,
           mode,
-          prepared.storedFiles,
-          prepared.mode,
+          activePrepared.storedFiles,
+          activePrepared.mode,
           cutoff,
           log,
         );
+        return undefined;
       },
       {
         ...info,
+        ...(prepared.cloud && { initialSendResult: 'stoppedBeforeSend' as const }),
         details: Object.entries(prepared.changedBlocks)
           .filter(([, b]) => b.length)
           .map(([name, b]) => ({

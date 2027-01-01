@@ -171,6 +171,10 @@ export interface LocalSyncLease {
   };
   cutoff?: Date;
 }
+/** Outcome classification for a DK Cloud send job (`what: 'send'`). Absent for non-cloud sends or failures after portal writes began. */
+export type SendResult =
+  'sent' | 'earlierSendArrived' | 'earlierSendArrivedChangesLeft' | 'stoppedBeforeSend';
+
 export interface JobState {
   id?: string;
   state: 'idle' | 'running' | 'done' | 'failed';
@@ -185,9 +189,11 @@ export interface JobState {
   adminError?: string;
   errorCode?: JobErrorCode;
   recovery?: CloudRecoveryAction;
+  accountFenceUntil?: string;
   conflicts?: CloudConflictItem[];
   adminConflicts?: CloudConflictItem[];
   adding?: boolean;
+  sendResult?: SendResult;
   localSync?: boolean;
   lease?: LocalSyncLease;
 }
@@ -198,6 +204,7 @@ export interface JobInfo {
   details?: RecordChange[];
   adding?: boolean;
   residentSelfService?: boolean;
+  initialSendResult?: SendResult;
   jobOrigin?: 'web' | 'api_key' | 'mcp' | 'schedule';
 }
 export interface PullSteps {
@@ -274,8 +281,10 @@ export interface JobEventPayload {
   error?: string;
   errorCode?: JobErrorCode;
   recovery?: CloudRecoveryAction;
+  accountFenceUntil?: string;
   conflicts?: CloudConflictItem[];
   adding?: boolean;
+  sendResult?: SendResult;
   busyElsewhere?: boolean;
   localSync?: boolean;
   linkOffline?: true;

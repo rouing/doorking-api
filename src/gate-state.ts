@@ -1505,6 +1505,28 @@ interface CardDbRow {
   raw_code: string | null;
 }
 
+/**
+ * Reads one resident's current working-copy entry code (`null` when missing or unreadable).
+ */
+export async function getResidentWorkingEntryCode(
+  store: Store,
+  phone: string,
+  directoryCode: string,
+): Promise<string | null> {
+  const row = await one<{ entry_code: string }>(
+    store,
+    `SELECT entry_code
+     FROM gate_residents
+     WHERE phone = $1
+       AND type = 'Resident'
+       AND COALESCE(NULLIF(ltrim(directory_code, '0'), ''), '0') = COALESCE(NULLIF(ltrim($2, '0'), ''), '0')
+     ORDER BY seq
+     LIMIT 1`,
+    [phoneDigits(phone), directoryCode],
+  );
+  return row ? row.entry_code : null;
+}
+
 export async function loadWorkingState(
   store: Store,
   phone: string,

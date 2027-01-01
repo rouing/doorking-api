@@ -29,6 +29,7 @@ import {
   verifyCloudSend,
   verifyPostApplyIntent,
   type PendingReplay,
+  type VerifyCloudSendResult,
 } from '../cloud-codec.ts';
 import {
   CloudOperationConflictError,
@@ -36,9 +37,11 @@ import {
   beginApplying,
   createPreflightOperation,
   extendOperationFence,
+  getActiveGateOperation,
   getCloudOperation,
   getCloudPendingSendState,
   getCloudSnapshotByOperation,
+  getUnresolvedGateTransmission,
   loadOperationFiles,
   markPreflightConflict,
   markTransmitUnknown,
@@ -100,11 +103,22 @@ const DEFAULT_POLL_INTERVAL_MS = 500;
 const TRANSMIT_WAIT_HEARTBEAT_MS = 30_000;
 const MAX_TRANSMIT_LOG_LINES = 100;
 const MAX_TRANSMIT_LOG_LINE_CHARS = 300;
-const TRANSMIT_NO_ROW_UNKNOWN_MSG =
-  'DoorKing accepted the send, but the result is unknown (no final log entry arrived in time). Do not send again. Click Pull residents to check what the gate holds.';
-const TRANSMIT_RUNNING_UNKNOWN_MSG =
-  'DoorKing accepted the send, but the result is unknown (DoorKing did not finish in time). Do not send again. Click Pull residents to check what the gate holds.';
+/** Plain-English guidance appended to every unknown-outcome DK Cloud send error. */
+export const UNKNOWN_OUTCOME_ADVICE =
+  'Pull residents shows what the gate holds. A later send reads the gate first.';
+const TRANSMIT_NO_ROW_UNKNOWN_MSG = `DoorKing accepted the send, but the result is unknown (no final log entry arrived in time). ${UNKNOWN_OUTCOME_ADVICE}`;
+const TRANSMIT_RUNNING_UNKNOWN_MSG = `DoorKing accepted the send, but the result is unknown (DoorKing did not finish in time). ${UNKNOWN_OUTCOME_ADVICE}`;
 const CONNECTION_FAILURE_RE = /Failure\s*\(\s*Connection\s*\)/i;
+const PULL_CONNECTION_FAILURE_RE =
+  /Failure\s*\(\s*Connection\s*\)|could not connect|ECONNREFUSED|EHOSTUNREACH|ENETUNREACH|ETIMEDOUT|ECONNRESET|timed out|is not open/i;
+
+/** Returns `true` when an error looks like a connection or transport reachability failure. */
+export function isConnectionFailure(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err);
+  const code =
+    err && typeof err === 'object' && 'code' in err && typeof err.code === 'string' ? err.code : '';
+  return PULL_CONNECTION_FAILURE_RE.test(`${code} ${msg}`);
+}
 
 function hasAcceptanceEvidence(
   state: Pick<SidecarOperationState, 'sendReceiptId' | 'dataCommSessionId'> | null | undefined,
@@ -277,6 +291,7 @@ export class DkCloudOperationError extends Error {
   readonly adminMessage?: string;
   readonly adminConflicts?: CloudConflictItem[];
   readonly operationId?: string;
+  readonly accountFenceUntil?: Date;
 
   constructor(
     code: JobErrorCode | 'CLOUD_WEB_UNAVAILABLE',
@@ -288,6 +303,7 @@ export class DkCloudOperationError extends Error {
       adminMessage?: string;
       adminConflicts?: CloudConflictItem[];
       operationId?: string;
+      accountFenceUntil?: Date;
       cause?: unknown;
     } = {},
   ) {
@@ -302,6 +318,24 @@ export class DkCloudOperationError extends Error {
       ? sanitizeConflicts(options.adminConflicts)
       : undefined;
     this.operationId = options.operationId;
+    this.accountFenceUntil = options.accountFenceUntil;
+  }
+}
+
+function isConfirmedStoppedBeforeSend(op: CloudOperationRecord | null): boolean {
+  if (!op) return false;
+  // Preflight cancellations (including lost contact) cannot write to the portal; only confirmed
+  // terminal non-partial outcomes with zero applied steps and no transmit prove zero writes.
+  return (
+    (op.status === 'failed' || op.status === 'cancelled' || op.status === 'conflict') &&
+    op.appliedSteps.length === 0 &&
+    !op.transmitCompleted
+  );
+}
+
+function attachStoppedBeforeSend(err: unknown, stopped: boolean): void {
+  if (typeof err === 'object' && err !== null) {
+    Object.assign(err, { stoppedBeforeSend: stopped });
   }
 }
 
@@ -357,6 +391,8 @@ export interface CloudSendMeta {
   lastVerifiedTracker: TrackerIntent | null;
   savedTracker: TrackerIntent | null;
   repairTrackerTarget?: TrackerIntent | null;
+  checkGateFirst?: boolean;
+  accountFenceUntil?: string;
   clockWarning: boolean;
 }
 
@@ -381,6 +417,108 @@ export interface TransportPlanSendContext {
   prepareSend: PrepareSendFn;
   /** Injected `adapter.directory.decodeWorking` so transports stay below the family registry. */
   decodeWorking: DecodeWorkingFn;
+}
+
+/** Formats an account fence expiration in the server's local time form for refusal messages. */
+export function formatFenceRetryTime(until: Date | string): string {
+  const date = until instanceof Date ? until : new Date(until);
+  if (Number.isNaN(date.getTime())) return 'the active operation ends';
+  return date.toLocaleString('en-US');
+}
+
+/** Outcome of comparing a pulled board against an operation's prepared board and stored base. */
+export type PulledBoardMatch =
+  | { kind: 'matches_working'; verify: VerifyCloudSendResult }
+  | { kind: 'matches_base' }
+  | { kind: 'matches_current_base' }
+  | { kind: 'third_state'; reason?: string; conflicts: CloudConflictItem[] };
+
+function hasBoardTriad(files: BoardFiles): boolean {
+  return (
+    Buffer.isBuffer(files['names.bin']) &&
+    Buffer.isBuffer(files['phone.bin']) &&
+    Buffer.isBuffer(files['cards.bin'])
+  );
+}
+
+/** Formats sanitized conflict entries into a short plain-English summary. */
+export function formatBoardDiffSummary(conflicts: readonly CloudConflictItem[]): string {
+  if (conflicts.length === 0) return 'board contents differ';
+  const shown = conflicts.slice(0, 5).map((item) => {
+    const code = item.directoryCode?.trim();
+    const subject = code ? `${item.kind} ${code}` : item.kind;
+    return item.fields.length > 0 ? `${subject} (${item.fields.join(', ')})` : subject;
+  });
+  const more = conflicts.length > 5 ? `, and ${conflicts.length - 5} more` : '';
+  return `${shown.join('; ')}${more}`;
+}
+
+/**
+ * Classifies a pulled board against an operation's prepared working board, stored pre-send base,
+ * and (optionally) the current stored base. Uses `verifyCloudSend` so only download stamps and
+ * non-board-managed fields are ignored.
+ */
+export function classifyPulledBoard(input: {
+  pulledFiles: BoardFiles;
+  workingFiles?: BoardFiles | null;
+  workingMode?: AreaCodeMode | null;
+  baseFiles?: BoardFiles | null;
+  baseMode?: AreaCodeMode | null;
+  currentBaseFiles?: BoardFiles | null;
+  currentBaseMode?: AreaCodeMode | null;
+  decodeWorking: DecodeWorkingFn;
+  modeEvidence: (files: BoardFiles) => AreaCodeMode | null;
+  checkRoundTrip: (files: BoardFiles, mode: AreaCodeMode) => { ok: boolean; problems: unknown[] };
+}): PulledBoardMatch {
+  const verifyAgainst = (expectedFiles: BoardFiles, expectedMode: AreaCodeMode) =>
+    verifyCloudSend({
+      pulledFiles: input.pulledFiles,
+      frozenWorkingFiles: expectedFiles,
+      frozenWorkingMode: expectedMode,
+      decodeWorking: input.decodeWorking,
+      modeEvidence: input.modeEvidence,
+      checkRoundTrip: input.checkRoundTrip,
+    });
+  let workingCheck: VerifyCloudSendResult | null = null;
+  if (
+    input.workingFiles &&
+    hasBoardTriad(input.workingFiles) &&
+    input.workingMode !== null &&
+    input.workingMode !== undefined
+  ) {
+    workingCheck = verifyAgainst(input.workingFiles, input.workingMode);
+    if (workingCheck.ok) {
+      return { kind: 'matches_working', verify: workingCheck };
+    }
+  }
+  let baseCheck: VerifyCloudSendResult | null = null;
+  if (
+    input.baseFiles &&
+    hasBoardTriad(input.baseFiles) &&
+    input.baseMode !== null &&
+    input.baseMode !== undefined
+  ) {
+    baseCheck = verifyAgainst(input.baseFiles, input.baseMode);
+    if (baseCheck.ok) {
+      return { kind: 'matches_base' };
+    }
+  }
+  if (
+    input.currentBaseFiles &&
+    hasBoardTriad(input.currentBaseFiles) &&
+    input.currentBaseMode !== null &&
+    input.currentBaseMode !== undefined
+  ) {
+    if (verifyAgainst(input.currentBaseFiles, input.currentBaseMode).ok) {
+      return { kind: 'matches_current_base' };
+    }
+  }
+  const fallback = baseCheck ?? workingCheck;
+  return {
+    kind: 'third_state',
+    reason: fallback?.reason,
+    conflicts: sanitizeConflicts(fallback?.conflicts ?? []),
+  };
 }
 
 /** Sanitizes conflict items to `{ kind, directoryCode?, fields }` only (never portal IDs, values, or notes). */
@@ -1262,8 +1400,11 @@ async function loadPendingRepairContext(
 export interface SettleCloudVerificationInput<TLater = unknown> {
   store: Store;
   operation: CloudOperationRecord;
-  expectedStatus: 'verifying' | 'transmit_unknown';
+  expectedStatus: 'verifying' | 'transmit_unknown' | 'verify_mismatch';
   pulledFiles: BoardFiles;
+  /** Optional already-computed `verifyCloudSend` result and working files to avoid verifying twice. */
+  precomputedVerify?: VerifyCloudSendResult;
+  precomputedWorkingFiles?: BoardFiles;
   decodeWorking: DecodeWorkingFn;
   modeEvidence: (files: BoardFiles) => AreaCodeMode | null;
   checkRoundTrip: (files: BoardFiles, mode: AreaCodeMode) => { ok: boolean; problems: unknown[] };
@@ -1307,19 +1448,19 @@ export async function settleCloudVerification<TLater = unknown>(
       { recovery: 'check_pull', operationId: input.operation.operationId },
     );
   }
-  const frozenWorkingFiles = await loadOperationFiles(
-    input.store,
-    input.operation.operationId,
-    'working',
-  );
-  const verify = verifyCloudSend({
-    pulledFiles: input.pulledFiles,
-    frozenWorkingFiles,
-    frozenWorkingMode,
-    decodeWorking: input.decodeWorking,
-    modeEvidence: input.modeEvidence,
-    checkRoundTrip: input.checkRoundTrip,
-  });
+  const frozenWorkingFiles =
+    input.precomputedWorkingFiles ??
+    (await loadOperationFiles(input.store, input.operation.operationId, 'working'));
+  const verify =
+    input.precomputedVerify ??
+    verifyCloudSend({
+      pulledFiles: input.pulledFiles,
+      frozenWorkingFiles,
+      frozenWorkingMode,
+      decodeWorking: input.decodeWorking,
+      modeEvidence: input.modeEvidence,
+      checkRoundTrip: input.checkRoundTrip,
+    });
 
   if (verify.ok) {
     let later: TLater | null = null;
@@ -1327,7 +1468,6 @@ export async function settleCloudVerification<TLater = unknown>(
       operationId: input.operation.operationId,
       phone: input.operation.phone,
       expectedStatus: input.expectedStatus,
-      pulledFiles: input.pulledFiles,
       onSettle: async (tx, op) => {
         if (op.status === 'verified') {
           const matchedPreflight =
@@ -1373,12 +1513,12 @@ export async function settleCloudVerification<TLater = unknown>(
     operationId: input.operation.operationId,
     phone: input.operation.phone,
     expectedStatus: input.expectedStatus,
-    pulledFiles: input.pulledFiles,
     errorCode: 'CLOUD_PARTIAL_APPLY',
     errorDetail: {
       recovery: 'retry',
       reason: verify.reason ?? 'state_mismatch',
       conflicts,
+      boardWaitingForUser: true,
     },
     onHold: async (tx) => {
       await input.onHold(tx, verify.resolvedMode);
@@ -1444,6 +1584,11 @@ export class DkCloudOverlayTransport implements GateTransport {
     const vocab = this.deps?.vocab ?? PORTAL_LABELS;
     const entrySystemId = this.gate.dkCloudEntrySystemId ?? '';
     const savedTracker = trackerIntentFromPrefs(ctx.prefs);
+    const activeOp = await getActiveGateOperation(ctx.store, ctx.phone);
+    const unresolvedTx =
+      entrySystemId !== ''
+        ? await getUnresolvedGateTransmission(ctx.store, ctx.phone, entrySystemId)
+        : null;
     const pendingState =
       entrySystemId !== ''
         ? await getCloudPendingSendState(ctx.store, ctx.phone, entrySystemId, {
@@ -1451,6 +1596,7 @@ export class DkCloudOverlayTransport implements GateTransport {
             supportsTracker: ctx.caps.supportsTracker,
             savedTracker,
             trackerUnsent: ctx.prefs.trackerUnsent === true,
+            includeTransmitUnknown: activeOp?.status === 'transmit_unknown',
           })
         : {
             latestWriter: null,
@@ -1461,7 +1607,9 @@ export class DkCloudOverlayTransport implements GateTransport {
             repairTrackerTarget: null,
           };
 
-    const allowUnedited = pendingState.portalReconcilePending || pendingState.nonBinaryPending;
+    const checkGateFirst = activeOp?.status === 'transmit_unknown' || unresolvedTx !== null;
+    const allowUnedited =
+      pendingState.portalReconcilePending || pendingState.nonBinaryPending || checkGateFirst;
     const prepared = await ctx.prepareSend(ctx.store, ctx.phone, undefined, { allowUnedited });
     // Base uses only the last verified Tracker value, never newly saved preferences.
     const baseState = projectBoardToCloudState(
@@ -1475,6 +1623,19 @@ export class DkCloudOverlayTransport implements GateTransport {
       trackerPrefs(savedTracker),
     );
     const blockers = cloudSendBlockers(baseState, workingState, null, vocab);
+    const nowMs = this.deps?.now ? this.deps.now() : Date.now();
+    const activeFenceDate =
+      activeOp?.status === 'transmit_unknown' && activeOp.accountFenceUntil.getTime() > nowMs
+        ? activeOp.accountFenceUntil
+        : undefined;
+    const activeFenceUntil = activeFenceDate?.toISOString();
+    if (activeFenceDate) {
+      blockers.push({
+        source: 'dk_cloud',
+        code: 'CLOUD_OPERATION_FENCED',
+        message: `A DK Cloud operation is currently active on this DKS account. Try again after ${formatFenceRetryTime(activeFenceDate)}.`,
+      });
+    }
 
     return {
       ...prepared,
@@ -1489,6 +1650,8 @@ export class DkCloudOverlayTransport implements GateTransport {
         lastVerifiedTracker: pendingState.lastVerifiedTracker,
         savedTracker,
         repairTrackerTarget: pendingState.repairTrackerTarget,
+        ...(checkGateFirst && { checkGateFirst: true }),
+        ...(activeFenceUntil && { accountFenceUntil: activeFenceUntil }),
         clockWarning: true,
       },
     };
@@ -1501,19 +1664,23 @@ export class DkCloudOverlayTransport implements GateTransport {
   ): Promise<PushResult> {
     const deps = this.deps;
     if (!deps || !deps.config.enabled || !deps.client) {
-      throw new DkCloudOperationError(
+      const err = new DkCloudOperationError(
         'CLOUD_WEB_UNAVAILABLE',
         'DK Cloud web sidecar is not configured or is currently unavailable.',
         { status: 503 },
       );
+      attachStoppedBeforeSend(err, true);
+      throw err;
     }
     const entrySystemId = this.gate.dkCloudEntrySystemId;
     if (!entrySystemId) {
-      throw new DkCloudOperationError(
+      const err = new DkCloudOperationError(
         'CLOUD_STATE_CONFLICT',
         'DK Cloud Entry System ID is missing for this gate.',
         { status: 409, recovery: 'repair_in_portal' },
       );
+      attachStoppedBeforeSend(err, true);
+      throw err;
     }
     const plan = options.plan;
     const cloudMeta = plan?.cloud;
@@ -1583,15 +1750,21 @@ export class DkCloudOverlayTransport implements GateTransport {
         baseMode,
         workingMode,
         nonBinaryIntent,
+        ...(options.settleUnknownOperation && {
+          settleUnknownOperation: options.settleUnknownOperation,
+        }),
       });
       preflightFenceMs = created.accountFenceUntil.getTime();
     } catch (err) {
       if (err instanceof CloudOperationConflictError) {
-        throw new DkCloudOperationError('CLOUD_STATE_CONFLICT', err.message, {
+        const conflictErr = new DkCloudOperationError('CLOUD_STATE_CONFLICT', err.message, {
           status: 409,
           recovery: 'retry',
         });
+        attachStoppedBeforeSend(conflictErr, true);
+        throw conflictErr;
       }
+      attachStoppedBeforeSend(err, true);
       throw err;
     }
 
@@ -2318,13 +2491,14 @@ export class DkCloudOverlayTransport implements GateTransport {
         ? matchedSessionLog
           ? TRANSMIT_RUNNING_UNKNOWN_MSG
           : TRANSMIT_NO_ROW_UNKNOWN_MSG
-        : 'Send was started; DoorKing has not confirmed it yet, and the result is unknown. Do not send again. Click Pull residents to check what the gate holds.';
+        : `Send was started; DoorKing has not confirmed it yet, and the result is unknown. ${UNKNOWN_OUTCOME_ADVICE}`;
 
       if (settledTx.status === 'transmit_unknown') {
         onStatus?.(unknownMessage);
         throw new DkCloudOperationError('CLOUD_TRANSMIT_UNKNOWN', unknownMessage, {
           recovery: 'check_pull',
           operationId,
+          accountFenceUntil: settledTx.accountFenceUntil,
         });
       }
       if (settledTx.status !== 'verifying') {
@@ -2405,6 +2579,18 @@ export class DkCloudOverlayTransport implements GateTransport {
             logger('gate')
               .warn`Gate ${phone}: cleanup failed for DK Cloud operation ${operationId}: ${cleanupErr instanceof Error ? cleanupErr.message : String(cleanupErr)}`;
             await session.cancelBestEffort();
+          }
+        }
+      }
+      if (primaryError !== undefined) {
+        if (isDbError(primaryError)) {
+          attachStoppedBeforeSend(primaryError, false);
+        } else {
+          try {
+            const finalOp = await getCloudOperation(store, operationId);
+            attachStoppedBeforeSend(primaryError, isConfirmedStoppedBeforeSend(finalOp));
+          } catch {
+            attachStoppedBeforeSend(primaryError, false);
           }
         }
       }

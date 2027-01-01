@@ -20156,7 +20156,17 @@
               "CLOUD_PARTIAL_APPLY",
               "CLOUD_TRANSMIT_UNKNOWN"
             ],
-            "description": "Optional machine-readable failure code when the client offers its own recovery action (`BOARD_CHANGED_OUT_OF_BAND`: Pull, or send again with `forceOverwrite`; `LOCAL_RELAY_UNCONFIRMED`: local RS-232 relay outcome could not be confirmed after dispatch; `CLOUD_STATE_CONFLICT`, `CLOUD_PARTIAL_APPLY`, `CLOUD_TRANSMIT_UNKNOWN`: DK Cloud send failures paired with `recovery` and optional sanitized `conflicts`)."
+            "description": "Optional machine-readable failure code when the client offers its own recovery action (`BOARD_CHANGED_OUT_OF_BAND`: Pull, or send again with `forceOverwrite`; `LOCAL_RELAY_UNCONFIRMED`: local RS-232 relay outcome could not be confirmed after dispatch; `CLOUD_STATE_CONFLICT`, `CLOUD_PARTIAL_APPLY`, `CLOUD_TRANSMIT_UNKNOWN`: DK Cloud send failures paired with `recovery` and optional sanitized `conflicts`). When a read-first check finds the previous send arrived but newer changes remain unconfirmed, `state` is `failed`, `sendResult` is `earlierSendArrivedChangesLeft`, `errorCode` is `CLOUD_STATE_CONFLICT`, and no failure email, `send.failed` webhook, or sent History entry is recorded."
+          },
+          "sendResult": {
+            "type": "string",
+            "enum": [
+              "sent",
+              "earlierSendArrived",
+              "earlierSendArrivedChangesLeft",
+              "stoppedBeforeSend"
+            ],
+            "description": "Authoritative outcome for a DK Cloud send job (`what: \"send\"`). Omitted for non-cloud sends, ambiguous/lost outcomes, or failures after portal writes began. `sent`: portal write ran and the post-send check verified. `earlierSendArrived`: read-first check verified the previous send and nothing else remained. `earlierSendArrivedChangesLeft`: read-first check verified the previous send, newer changes remain unconfirmed (`state: \"failed\"`, `errorCode: \"CLOUD_STATE_CONFLICT\"`, no failure mail/`send.failed`/sent History; resident self-service sends the waiting-changes admin notice). `stoppedBeforeSend`: stopped before any portal write (History summary is `Send stopped before anything was sent`, reason stays in `error`, sent-block details omitted)."
           },
           "recovery": {
             "$ref": "#/components/schemas/CloudRecoveryAction"
@@ -20187,6 +20197,11 @@
           "phase": {
             "type": ["string", "null"],
             "description": "Human-readable progress phase label while running, or `null`."
+          },
+          "accountFenceUntil": {
+            "type": "string",
+            "format": "date-time",
+            "description": "ISO timestamp when the active DK Cloud account fence expires after an unclear send outcome (`recovery: \"check_pull\"`). Clients may offer Send again once this time has passed."
           }
         },
         "required": ["state", "log", "percent", "phase"]
@@ -20352,7 +20367,7 @@
           "diffHash": {
             "type": "string",
             "pattern": "^[0-9a-f]{64}$",
-            "description": "Keyed HMAC-SHA-256 (64 lowercase hex chars, derived from the server store key) covering the complete prepared working and base file digests, layout/area-code modes, connection identity (`systemFamily`, `connType`, target, `dksUser`, `masterCode`), board profile, normalized SOAP session config (`siteName`, `memorySize`, `areaCodes`, `antiPassBack`, `interface1816`, `dialDelay`, `modelNumber`, `memPlus`), and (for DK Cloud gates) the bound entry system ID, pending repair operation, saved Tracker intent, last verified Tracker intent, latest writer status, and `nonBinaryPending`. Independent of masked or capped display rows, stable across restarts with unchanged state, and resistant to offline guessing of DK Cloud entry system IDs."
+            "description": "Keyed HMAC-SHA-256 (64 lowercase hex chars, derived from the server store key) covering the complete prepared working and base file digests, layout/area-code modes, connection identity (`systemFamily`, `connType`, target, `dksUser`, `masterCode`), board profile, normalized SOAP session config (`siteName`, `memorySize`, `areaCodes`, `antiPassBack`, `interface1816`, `dialDelay`, `modelNumber`, `memPlus`), and (for DK Cloud gates) the bound entry system ID, saved Tracker intent, last verified Tracker intent, `nonBinaryPending`, pending repair operation ID, repair writer status (with `transmit_unknown` and `verify_mismatch` of the same operation normalized to one unfinished state so settling unknown to mismatch inside the job does not invalidate an unchanged preview), and effective repair Tracker target. Independent of masked or capped display rows, stable across restarts with unchanged state, and resistant to offline guessing of DK Cloud entry system IDs."
           },
           "portalReconcilePending": {
             "type": "boolean",
@@ -20361,6 +20376,15 @@
           "nonBinaryPending": {
             "type": "boolean",
             "description": "True when saved Tracker preferences differ from the last verified DK Cloud Tracker intent on this binding, were explicitly edited without a verified send, or an unfinished partial apply or unproven operation needs reconciliation."
+          },
+          "checkGateFirst": {
+            "type": "boolean",
+            "description": "True when the gate's last DK Cloud send is unfinished (`transmit_unknown` or `verify_mismatch`), so sending reads the gate fresh first before deciding whether to finish, continue, or stop."
+          },
+          "accountFenceUntil": {
+            "type": "string",
+            "format": "date-time",
+            "description": "ISO timestamp when the active DK Cloud account fence expires, present when `checkGateFirst` is true and the fence has not ended yet."
           },
           "clockWarning": {
             "type": "boolean",

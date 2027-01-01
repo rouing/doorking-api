@@ -429,7 +429,6 @@ test(
       operationId: txVerify.opId,
       phone: GATE_1_PHONE,
       expectedStatus: 'transmit_unknown',
-      pulledFiles: { 'names.bin': txVerify.gate.names },
       errorCode: 'CLOUD_VERIFY_MISMATCH',
     });
     assert.equal(mismatched.status, 'verify_mismatch');
@@ -1434,7 +1433,6 @@ test(
       operationId: failedTx.opId,
       phone: GATE_1_PHONE,
       expectedStatus: 'verifying',
-      pulledFiles: { 'names.bin': failedTx.gate.names },
       onSettle: async () => {
         onSettleRan = true;
       },
@@ -1450,27 +1448,15 @@ test(
     });
     assert.equal(pendingAfterFailed.nonBinaryPending, true);
 
-    // Direct call without pulledFiles fails closed.
+    // transmit_unknown settled via a later pull keeps board check and leaves Tracker pending without storing pulled files.
     const lostTx = await createAndApply(store, { tracker: trackerOn });
     await markTransmitPending(store, lostTx.opId, { accountFenceUntil: FUTURE_FENCE });
     await markTransmitUnknown(store, lostTx.opId, 'transmit_pending');
-    await assert.rejects(
-      () =>
-        settleVerified(store, {
-          operationId: lostTx.opId,
-          phone: GATE_1_PHONE,
-          expectedStatus: 'transmit_unknown',
-        }),
-      CloudOperationStateError,
-    );
-
-    // transmit_unknown settled via a later pull with pulledFiles keeps board check and leaves Tracker pending.
     let unknownPullAccepted = false;
     const settledUnknown = await settleVerified(store, {
       operationId: lostTx.opId,
       phone: GATE_1_PHONE,
       expectedStatus: 'transmit_unknown',
-      pulledFiles: { 'names.bin': lostTx.gate.names },
       onSettle: async () => {
         unknownPullAccepted = true;
       },
@@ -1496,7 +1482,6 @@ test(
       operationId: completedTx.opId,
       phone: GATE_1_PHONE,
       expectedStatus: 'verifying',
-      pulledFiles: { 'names.bin': completedTx.gate.names },
     });
     assert.equal(verified.status, 'verified');
     assert.deepEqual(await getProvenTrackerIntent(store, GATE_1_PHONE, ENTRY_1), trackerOn);
@@ -1603,7 +1588,6 @@ test(
           operationId: opId,
           phone,
           expectedStatus: 'verifying',
-          pulledFiles: baseFiles,
         });
       }
       if (outcome === 'completed_mismatch') {
@@ -1621,7 +1605,6 @@ test(
           operationId: opId,
           phone,
           expectedStatus: 'verifying',
-          pulledFiles: baseFiles,
           errorCode: 'CLOUD_PARTIAL_APPLY',
         });
       }
@@ -1655,7 +1638,6 @@ test(
           operationId: opId,
           phone,
           expectedStatus: 'verifying',
-          pulledFiles: baseFiles,
         });
       }
       // pull_fail_then_match: transmit completed, check-pull failed -> transmit_unknown, then later pull matched.
@@ -1676,7 +1658,6 @@ test(
         operationId: opId,
         phone,
         expectedStatus: 'transmit_unknown',
-        pulledFiles: baseFiles,
       });
     };
 
@@ -2522,7 +2503,6 @@ test(
       operationId: a1.opId,
       phone: GATE_1_PHONE,
       expectedStatus: 'verifying',
-      pulledFiles: { 'names.bin': syntheticGate().names },
     });
     const stA1 = await getCloudPendingSendState(store, GATE_1_PHONE, ENTRY_1, {
       overlayEnabled: true,
@@ -2707,7 +2687,6 @@ test(
       operationId: realOp.opId,
       phone: GATE_1_PHONE,
       expectedStatus: 'verifying',
-      pulledFiles: { 'names.bin': syntheticGate().names },
     });
     assert.equal(realSettled.status, 'verified');
     assert.equal(realSettled.nonBinaryIntent, null);
@@ -2744,7 +2723,6 @@ test(
       operationId: trackedOp.opId,
       phone: GATE_1_PHONE,
       expectedStatus: 'verifying',
-      pulledFiles: { 'names.bin': syntheticGate().names },
     });
     assert.equal(trackedSettled.status, 'verify_mismatch');
     assert.equal(trackedSettled.errorDetail?.reason, 'tracker_transmit_unproven');
@@ -2768,7 +2746,6 @@ test(
       operationId: followOp.opId,
       phone: GATE_1_PHONE,
       expectedStatus: 'verifying',
-      pulledFiles: { 'names.bin': syntheticGate().names },
     });
     assert.equal(followSettled.status, 'verify_mismatch');
     assert.equal(followSettled.errorDetail?.reason, 'tracker_transmit_unproven');
@@ -2819,7 +2796,6 @@ test(
       operationId: retryOp.opId,
       phone: GATE_1_PHONE,
       expectedStatus: 'verifying',
-      pulledFiles: { 'names.bin': syntheticGate().names },
     });
     assert.equal(retrySettled.status, 'verified');
     const cleanAfter = await getCloudPendingSendState(store, GATE_1_PHONE, ENTRY_1, {

@@ -967,6 +967,7 @@ export function createScheduler(
       }
       onStart();
       const job = await startSend(gate, prepared, claim, { scheduled: true });
+      if (job.sendResult === 'earlierSendArrivedChangesLeft') return { note: job.error };
       return job.state === 'failed' ? { error: job.error } : {};
     });
   }

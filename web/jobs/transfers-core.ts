@@ -35,6 +35,7 @@ import {
 export interface ClaimOwner {
   signal: AbortSignal;
   confirm: () => Promise<void>;
+  setSendResult?: (result: JobState['sendResult']) => void;
 }
 
 export type JobsDeps = ContextModule &
@@ -333,7 +334,7 @@ export function createTransfersCore(
                 : 'pull';
           const summary =
             expiredLease.what === 'send'
-              ? `Sent working copy to gate${tag}`
+              ? 'Send to gate failed'
               : expiredLease.what === 'relays'
                 ? `Local RS-232 relay command${tag}`
                 : `Pulled ${expiredLease.what}${tag}`;
@@ -455,7 +456,15 @@ export function createTransfersCore(
     what: string,
     claim: AccountHold,
     makeRequest: () => Promise<SessionRequest>,
-    run: (log: (line: string) => void, request: SessionRequest, owner: ClaimOwner) => Promise<void>,
+    run: (
+      log: (line: string) => void,
+      request: SessionRequest,
+      owner: ClaimOwner,
+    ) => Promise<void | {
+      sendResult?: NonNullable<JobState['sendResult']>;
+      error?: string;
+      errorCode?: JobState['errorCode'];
+    }>,
     info: JobInfo = {},
   ): Promise<JobState> {
     if (isDeleting(gate.phoneNumber)) {
@@ -503,6 +512,12 @@ export function createTransfersCore(
       lastLine = line;
       emitJobUpdate();
     };
+    let runSendResult: JobState['sendResult'] = info.initialSendResult;
+    let outcomeError: string | undefined;
+    let outcomeErrorCode: JobState['errorCode'];
+    const setSendResult = (result: JobState['sendResult']) => {
+      runSendResult = result;
+    };
     // Every log line of the connection, here and in src/, carries its job id and gate (LogTape context).
     return withLogContext({ job: id.slice(0, 8), gate: gate.phoneNumber, what }, () =>
       (async () => {
@@ -510,7 +525,12 @@ export function createTransfersCore(
         log(
           `Starting ${info.scheduled ? 'scheduled ' : ''}${what === 'send' ? 'send' : `${what} pull`} by ${gate.actor}: ${JSON.stringify(dk.maskRequest(request, gate.user))}`,
         );
-        await run(log, request, { signal, confirm });
+        const result = await run(log, request, { signal, confirm, setSendResult });
+        if (result?.sendResult !== undefined) {
+          runSendResult = result.sendResult;
+          if (result.error !== undefined) outcomeError = result.error;
+          if (result.errorCode !== undefined) outcomeErrorCode = result.errorCode;
+        }
       })()
         .then(
           () =>
@@ -518,26 +538,47 @@ export function createTransfersCore(
               | (Error & {
                   code?: string;
                   recovery?: JobState['recovery'];
+                  accountFenceUntil?: string;
+                  stoppedBeforeSend?: boolean;
                   conflicts?: JobState['conflicts'];
                   adminMessage?: string;
                   adminConflicts?: JobState['conflicts'];
                 })
               | null,
           (err: Error) => {
-            const { status, code, recovery, conflicts, adminMessage, adminConflicts } = err as {
+            const {
+              status,
+              code,
+              recovery,
+              accountFenceUntil,
+              stoppedBeforeSend,
+              conflicts,
+              adminMessage,
+              adminConflicts,
+            } = err as {
               status?: number;
               code?: string;
               recovery?: JobState['recovery'];
+              accountFenceUntil?: Date | string;
+              stoppedBeforeSend?: boolean;
               conflicts?: unknown;
               adminMessage?: string;
               adminConflicts?: unknown;
             };
+            const fenceIso =
+              accountFenceUntil instanceof Date
+                ? accountFenceUntil.toISOString()
+                : typeof accountFenceUntil === 'string'
+                  ? accountFenceUntil
+                  : undefined;
             const safeConflicts = dk.sanitizeConflicts(conflicts);
             const safeAdminConflicts = dk.sanitizeConflicts(adminConflicts);
             const safe = Object.assign(new Error(dk.scrubLinkTargets(err.message)), {
               status,
               code,
               ...(recovery && { recovery }),
+              ...(fenceIso && { accountFenceUntil: fenceIso }),
+              ...(stoppedBeforeSend !== undefined && { stoppedBeforeSend }),
               ...(safeConflicts.length > 0 && { conflicts: safeConflicts }),
               ...(typeof adminMessage === 'string' && {
                 adminMessage: dk.scrubLinkTargets(adminMessage),
@@ -555,6 +596,7 @@ export function createTransfersCore(
           let nextAdminError: string | undefined;
           let nextErrorCode: JobState['errorCode'];
           let nextRecovery: JobState['recovery'];
+          let nextAccountFenceUntil: string | undefined;
           let nextConflicts: JobState['conflicts'];
           let nextAdminConflicts: JobState['conflicts'];
           if (info.adding) {
@@ -567,11 +609,25 @@ export function createTransfersCore(
               nextErrorCode = pullErr.code;
             }
             if (pullErr.recovery) nextRecovery = pullErr.recovery;
+            if (pullErr.accountFenceUntil !== undefined) {
+              nextAccountFenceUntil = pullErr.accountFenceUntil;
+            }
+            if (pullErr.stoppedBeforeSend === true) {
+              runSendResult = 'stoppedBeforeSend';
+            } else if (pullErr.stoppedBeforeSend === false) {
+              runSendResult = undefined;
+            }
             if (pullErr.conflicts?.length) nextConflicts = pullErr.conflicts;
             if (pullErr.adminConflicts?.length) nextAdminConflicts = pullErr.adminConflicts;
             nextState = 'failed';
           } else {
-            nextState = 'done';
+            if (runSendResult === 'earlierSendArrivedChangesLeft') {
+              nextState = 'failed';
+              if (outcomeError !== undefined) nextError = outcomeError;
+              if (outcomeErrorCode !== undefined) nextErrorCode = outcomeErrorCode;
+            } else {
+              nextState = 'done';
+            }
           }
           // Release DB job + advisory lock + relayCalls before publishing terminal state so a client
           // observing done/failed never hits a transient 409 on the next request.
@@ -582,8 +638,10 @@ export function createTransfersCore(
             if (nextAdminError !== undefined) job.adminError = nextAdminError;
             if (nextErrorCode !== undefined) job.errorCode = nextErrorCode;
             if (nextRecovery !== undefined) job.recovery = nextRecovery;
+            if (nextAccountFenceUntil !== undefined) job.accountFenceUntil = nextAccountFenceUntil;
             if (nextConflicts !== undefined) job.conflicts = nextConflicts;
             if (nextAdminConflicts !== undefined) job.adminConflicts = nextAdminConflicts;
+            if (what === 'send' && runSendResult !== undefined) job.sendResult = runSendResult;
             job.state = nextState;
             const finishedAt = new Date();
             job.finishedAt = finishedAt;
@@ -592,7 +650,22 @@ export function createTransfersCore(
               .info`Gate ${gate.phoneNumber}: ${what} ${info.scheduled ? '(scheduled) ' : ''}${job.state} after ${Math.round((finishedAt.getTime() - startedAt.getTime()) / 1000)} s`;
             if (info.adding && !added) return job;
             void sendGateSyncPush(gate.phoneNumber, 'job_done');
-            if (what === 'send' && job.state === 'failed' && !info.scheduled) {
+            const sendResult = what === 'send' ? job.sendResult : undefined;
+            const checkedLastSend =
+              sendResult === 'earlierSendArrived' || sendResult === 'earlierSendArrivedChangesLeft';
+            if (sendResult === 'earlierSendArrivedChangesLeft' && info.residentSelfService) {
+              await gateAlert(
+                gate.phoneNumber,
+                'Resident changes waiting to send',
+                'Resident changes are waiting. Please review and click Send to gate.',
+                'residentChanges',
+              ).catch(logged('email', 'Resident change alert not sent'));
+            } else if (
+              what === 'send' &&
+              job.state === 'failed' &&
+              !info.scheduled &&
+              sendResult !== 'earlierSendArrivedChangesLeft'
+            ) {
               await gateAlert(
                 gate.phoneNumber,
                 'Send to gate failed',
@@ -600,7 +673,7 @@ export function createTransfersCore(
                 'gateFailures',
               ).catch(logged('email', 'Gate alert not sent'));
             }
-            if (what === 'send' && job.state === 'done') {
+            if (what === 'send' && job.state === 'done' && !checkedLastSend) {
               if (info.residentSelfService) {
                 await gateAlert(
                   gate.phoneNumber,
@@ -617,7 +690,14 @@ export function createTransfersCore(
                 ).catch(logged('email', 'Admin audit alert not sent'));
               }
             }
-            if (what === 'send')
+            if (checkedLastSend) {
+              emitWebhook(gate.phoneNumber, 'pull.completed', {
+                what: 'residents',
+                actor: gate.actor,
+                scheduled: Boolean(info.scheduled),
+                sendResult,
+              });
+            } else if (what === 'send') {
               emitWebhook(
                 gate.phoneNumber,
                 job.state === 'done' ? 'send.completed' : 'send.failed',
@@ -625,25 +705,49 @@ export function createTransfersCore(
                   actor: gate.actor,
                   scheduled: Boolean(info.scheduled),
                   error: job.error || null,
+                  ...(sendResult !== undefined && { sendResult }),
                 },
               );
-            else if (job.state === 'done')
+            } else if (job.state === 'done') {
               emitWebhook(gate.phoneNumber, 'pull.completed', {
                 what,
                 actor: gate.actor,
                 scheduled: Boolean(info.scheduled),
               });
-            const { adding, residentSelfService: _residentSelfService, ...rest } = info;
-            const action = what === 'send' ? 'send' : 'pull';
-            const summary = `${what === 'send' ? 'Sent working copy to gate' : `Pulled ${what}`}${info.scheduled ? ' (scheduled)' : ''}${adding ? ' (gate added)' : ''}`;
+            }
+            const {
+              adding,
+              residentSelfService: _residentSelfService,
+              initialSendResult: _initialSendResult,
+              details: infoDetails,
+              ...rest
+            } = info;
+            const action = checkedLastSend || what !== 'send' ? 'pull' : 'send';
+            const historyWhat = checkedLastSend ? 'residents' : what;
+            const historyResult =
+              sendResult === 'earlierSendArrivedChangesLeft' ? 'done' : job.state;
+            const failedSend = what === 'send' && historyResult === 'failed';
+            const summary =
+              sendResult === 'earlierSendArrived'
+                ? 'Checked the last send: it had arrived.'
+                : sendResult === 'earlierSendArrivedChangesLeft'
+                  ? 'Checked the last send: it had arrived. Remaining changes need confirmation.'
+                  : sendResult === 'stoppedBeforeSend'
+                    ? 'Send stopped before anything was sent'
+                    : failedSend
+                      ? 'Send to gate failed'
+                      : `${what === 'send' ? 'Sent working copy to gate' : `Pulled ${what}`}${info.scheduled ? ' (scheduled)' : ''}${adding ? ' (gate added)' : ''}`;
+            const omitDetails = checkedLastSend || failedSend;
             try {
               await dk.addEvent(store, gate.phoneNumber, {
                 user: gate.actor,
                 action,
-                what,
+                what: historyWhat,
                 summary,
-                result: job.state,
-                ...(job.error && { error: job.error }),
+                result: historyResult,
+                ...(sendResult !== 'earlierSendArrivedChangesLeft' &&
+                  job.error && { error: job.error }),
+                ...(omitDetails || infoDetails === undefined ? {} : { details: infoDetails }),
                 ...rest,
               });
             } catch (err) {

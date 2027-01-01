@@ -131,6 +131,8 @@ export function connectionsRoutes(modules: Modules): Route[] {
           diffHash,
           portalReconcilePending: cloud?.portalReconcilePending ?? false,
           nonBinaryPending: cloud?.nonBinaryPending ?? false,
+          ...(cloud?.checkGateFirst && { checkGateFirst: true }),
+          ...(cloud?.accountFenceUntil && { accountFenceUntil: cloud.accountFenceUntil }),
           ...(cloud?.clockWarning && { clockWarning: true }),
           ...(bridgeUnsafeSection && { bridgeUnsafeSection }),
         },
@@ -223,7 +225,10 @@ export function connectionsRoutes(modules: Modules): Route[] {
           void startSend(gate, prepared, claim, { jobOrigin }, { forceOverwrite });
           return [202, { ok: true }];
         },
-        { send: true },
+        {
+          send: true,
+          allowTransmitUnknown: gate.dkCloudEnabled && !dk.isClientConnType(gate.connType),
+        },
       );
     }),
 

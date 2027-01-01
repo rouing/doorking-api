@@ -19,6 +19,7 @@ import {
   getCloudOperation,
   getCloudPendingSendState,
   listCloudSnapshots,
+  loadOperationFiles,
   markPartialApply,
   markPreflightConflict,
   markTransmitPending,
@@ -50,8 +51,13 @@ import {
   withSidecarTerminalState,
 } from './helpers/sidecar-contract.ts';
 import { loadConfig, type CloudWebConfig } from '../src/config.ts';
-import { encrypt, one, run, type Store } from '../src/db.ts';
+import { GATE_DEFAULTS } from '../src/gate-pull.ts';
+import { computeSendDiffHash, normalizeSessionConfig } from '../web/jobs/helpers.ts';
+import { all, encrypt, one, run, type Store } from '../src/db.ts';
 import { series30Adapter } from '../src/families/index.ts';
+import { convertAreaCodeMode } from '../src/residents-edit.ts';
+import { saveSchedule } from '../src/schedules.ts';
+import { createMail } from '../web/mail.ts';
 import {
   acceptSentPull,
   applyPull,
@@ -59,6 +65,7 @@ import {
   prepareSend,
   readBaseFiles,
   readCacheFiles,
+  resolveConflict,
   saveCacheFiles,
 } from '../src/gate-cache.ts';
 import { getGate } from '../src/gate-list.ts';
@@ -266,10 +273,12 @@ interface FakeSidecarState {
   } | null;
   failAppliedProjection: boolean;
   failPreflightProjection: boolean;
+  failPreflightCardNotes: boolean;
   preflightCount: number;
   applyCount: number;
   transmitCount: number;
   cancelCount: number;
+  lastApplySteps: CloudStep[];
 }
 
 async function withFakeSidecar(
@@ -292,10 +301,12 @@ async function withFakeSidecar(
     transmitError: null,
     failAppliedProjection: false,
     failPreflightProjection: false,
+    failPreflightCardNotes: false,
     preflightCount: 0,
     applyCount: 0,
     transmitCount: 0,
     cancelCount: 0,
+    lastApplySteps: [],
   };
   const handle = async (req: http.IncomingMessage, res: http.ServerResponse): Promise<void> => {
     const url = new URL(req.url ?? '/', 'http://127.0.0.1');
@@ -428,6 +439,23 @@ async function withFakeSidecar(
       if (!source) {
         return send(409, makeSidecarErrorResponse('PROJECTION_NOT_READY', 'Not ready'));
       }
+      if (job.phase === 'preflight_ready' && fake.failPreflightCardNotes) {
+        return send(
+          200,
+          makeSidecarCardNotesResponse({
+            operationId: opId,
+            phase: job.phase,
+            status: 'failed',
+            completed: 0,
+            total: job.owners.length,
+            grantUntil: job.grantUntil,
+            error: {
+              code: 'CLOUD_INCOMPLETE_READ',
+              message: 'Card notes read failed in preflight',
+            },
+          }),
+        );
+      }
       return send(
         200,
         makeSidecarCardNotesResponse({
@@ -466,6 +494,7 @@ async function withFakeSidecar(
       if (!entry.commands.apply) {
         entry.commands.apply = 1;
         const steps = Array.isArray(body.steps) ? (body.steps as CloudStep[]) : [];
+        fake.lastApplySteps = steps;
         if (fake.applyError) {
           entry.state = withSidecarTerminalState(entry.state, {
             phase: fake.applyError.cancelled ? 'cancelled' : 'failed',
@@ -2738,7 +2767,7 @@ test(
     assert.match(mismatched.error ?? '', /Busy signal/);
     assert.doesNotMatch(mismatched.error ?? '', /send again/i);
 
-    // 3) Check pull itself fails -> transmit_unknown with check_pull and Do not send again / Pull residents.
+    // 3) Check pull itself fails -> transmit_unknown with check_pull and Send again / Pull residents.
     const pullFailed = await runCase(
       'ALICE PULLFAIL',
       'DoorKing accepted the send, but no final log entry arrived in time; the result is unknown.',
@@ -2750,8 +2779,10 @@ test(
     assert.equal(pullFailed.errorCode, 'CLOUD_TRANSMIT_UNKNOWN');
     assert.equal(pullFailed.recovery, 'check_pull');
     assert.match(pullFailed.error ?? '', /result is unknown/);
-    assert.match(pullFailed.error ?? '', /Do not send again/);
-    assert.match(pullFailed.error ?? '', /Pull residents/);
+    assert.match(
+      pullFailed.error ?? '',
+      /Pull residents shows what the gate holds\. A later send reads the gate first\./,
+    );
     assert.equal((await getCloudOperation(store, pullFailed.opId))?.status, 'transmit_unknown');
 
     // 4) Matching binary pull with unproven Tracker preserves transmitWarning and avoids "send again".
@@ -2964,7 +2995,7 @@ test(
       assert.equal(adminView.state, 'failed');
       assert.equal(
         adminView.error,
-        'DoorKing could not reach the gate, so the change is probably not on the gate yet. It is saved in DK Cloud. When the gate can be reached again, click Pull residents. If the change is still pending then, send again.',
+        'DoorKing could not reach the gate, so the change is probably not on the gate yet. It is saved in DK Cloud. Pull residents shows what the gate holds. A later send reads the gate first.',
       );
       assert.equal(adminView.errorCode, 'CLOUD_TRANSMIT_UNKNOWN');
       assert.equal(adminView.recovery, 'check_pull');
@@ -2987,14 +3018,14 @@ test(
         'terminal matched row must release account fence on transmit_unknown',
       );
 
-      // Once the gate is reachable again, Pull residents returning old data moves op to verify_mismatch.
+      // Once the gate is reachable again, manual Pull residents returning old data settles op to verify_mismatch
+      // and takes over the pulled board on the first try.
       pullReturnsOldData = true;
       const pullClaim = await customJobs.acquireAccount(gate, { send: false });
       await customJobs.startPull(gate, 'residents', pullClaim, { jobOrigin: 'web' });
       await waitForAppIdle({ ...modules, jobs: customJobs });
       const pullView = customJobs.publicJobFor(gate, { isAdmin: true });
-      assert.equal(pullView.state, 'failed');
-      assert.equal(pullView.errorCode, 'CLOUD_PARTIAL_APPLY');
+      assert.equal(pullView.state, 'done', pullView.error);
       assert.equal((await getCloudOperation(store, opId))?.status, 'verify_mismatch');
 
       // Next send shows no Tracker row and completes end to end (plan, push, verify).
@@ -3067,5 +3098,2425 @@ test(
     } finally {
       await waitForAppIdle({ ...modules, jobs: customJobs });
     }
+  }),
+);
+
+test(
+  'one-click send after transmit_unknown handles arrived, arrived-with-newer-edit, old-data, changed-preview, third states, unreachable, active fence, and manual verify_mismatch guard',
+  withStore(async (store) => {
+    const baseFiles = synthFiles();
+    const portalBase = makeSynthPortal();
+    const tmpCfg = path.join(os.tmpdir(), `dk-cloud-oneclick-${crypto.randomUUID()}.json`);
+    fs.writeFileSync(tmpCfg, '{}', { mode: 0o600 });
+    let config;
+    try {
+      config = loadConfig({ file: tmpCfg, env: {}, args: [] });
+    } finally {
+      fs.rmSync(tmpCfg, { force: true });
+    }
+    const seedUnknownOp = async (
+      workingFiles: BoardFiles,
+      opts: { fenceMs?: number; nonBinaryIntent?: Record<string, unknown> } = {},
+    ): Promise<string> => {
+      await run(store, 'DELETE FROM gate_cloud_operations WHERE phone = $1', [GATE_PHONE]);
+      await saveCacheFiles(store, GATE_PHONE, baseFiles, 255);
+      await applyPull(store, GATE_PHONE, baseFiles, 255);
+      await saveCacheFiles(store, GATE_PHONE, workingFiles, 255);
+      const opId = crypto.randomUUID();
+      const fence = new Date(Date.now() + (opts.fenceMs ?? -60_000));
+      await createPreflightOperation(store, {
+        operationId: opId,
+        phone: GATE_PHONE,
+        accountLockKey: ACCOUNT_KEY,
+        entrySystemId: ENTRY_ID,
+        accountFenceUntil: fence,
+        actor: 'admin',
+        jobOrigin: 'web',
+        baseMode: 255,
+        workingMode: 255,
+        nonBinaryIntent: null,
+      });
+      await beginApplying(store, {
+        operationId: opId,
+        transferMode: 'full',
+        accountFenceUntil: fence,
+        preparedAt: new Date(Date.now() - 5_000),
+        actor: 'admin',
+        jobOrigin: 'web',
+        baseMode: 255,
+        workingMode: 255,
+        nonBinaryIntent: null,
+        stepPlan: [],
+        baseFiles,
+        workingFiles,
+        snapshot: { reason: 'pre_apply', projection: portalBase },
+      });
+      await markTransmitPending(store, opId, { accountFenceUntil: fence });
+      await markTransmitting(store, opId);
+      await run(
+        store,
+        `UPDATE gate_cloud_operations
+         SET status = 'transmit_unknown',
+             non_binary_intent = $2::jsonb,
+             account_fence_until = $3
+         WHERE operation_id = $1`,
+        [opId, JSON.stringify(opts.nonBinaryIntent ?? {}), fence.toISOString()],
+      );
+      return opId;
+    };
+
+    const makeWorkingFiles = (name: string, talkTime?: string): BoardFiles => {
+      const bufs = {
+        names: Buffer.from(must(baseFiles['names.bin'])),
+        phone: Buffer.from(must(baseFiles['phone.bin'])),
+        cards: Buffer.from(must(baseFiles['cards.bin'])),
+        areaCodeMode: 255 as const,
+      };
+      const updated = talkTime
+        ? buffersToFiles(applyBoardSettings(bufs, { talkTime }))
+        : buffersToFiles(bufs);
+      const out = {
+        names: must(updated['names.bin']),
+        phone: must(updated['phone.bin']),
+        cards: must(updated['cards.bin']),
+        areaCodeMode: 255 as const,
+      };
+      writeResidentEntry(out, 0, {
+        code: '101',
+        name,
+        phone: '5550100',
+        sec: 1,
+        elev: 1,
+      });
+      return buffersToFiles(out);
+    };
+
+    const makeBlankBoard = (): BoardFiles => {
+      const bufs = {
+        names: Buffer.from(must(baseFiles['names.bin'])),
+        phone: Buffer.from(must(baseFiles['phone.bin'])),
+        cards: Buffer.from(must(baseFiles['cards.bin'])),
+        areaCodeMode: 255 as const,
+      };
+      bufs.cards.fill(0xff);
+      bufs.phone.fill(0);
+      return buffersToFiles(bufs);
+    };
+
+    const makeBadRoundTripBoard = (): BoardFiles => {
+      const bufs = {
+        names: Buffer.from(must(baseFiles['names.bin'])),
+        phone: Buffer.from(must(baseFiles['phone.bin'])),
+        cards: Buffer.from(must(baseFiles['cards.bin'])),
+        areaCodeMode: 255 as const,
+      };
+      // Duplicate vendor 900's directory code onto resident 101 so checkRoundTrip fails.
+      writeResidentEntry(bufs, 0, {
+        code: '900',
+        name: 'DUP CODE',
+        phone: '5550100',
+        sec: 1,
+        elev: 1,
+      });
+      return buffersToFiles(bufs);
+    };
+
+    const hasErrorCode = (err: unknown, expected: string): boolean =>
+      typeof err === 'object' && err !== null && 'code' in err && err.code === expected;
+
+    const gate = await seedCloudGate(store, baseFiles);
+    await setPrefs(store, GATE_PHONE, {
+      tracker: { enabled: false, tracker1: false, tracker2: false },
+    });
+
+    const modules = createModules(
+      { config, store, cameras: createCameraRunner(), mailer: null },
+      () => 0,
+    );
+
+    const runOneClick = async (opts: {
+      pullResult: BoardFiles | Error;
+      pullAfterSend?: BoardFiles;
+      onBeforeRePrepare?: () => Promise<void>;
+      onBeforeVerify?: () => Promise<void>;
+      sidecarUrl?: string;
+    }) => {
+      const counts = { apply: 0, transmit: 0 };
+      let pullCalls = 0;
+      const customJobs = createJobs({
+        ...modules.context,
+        ...modules.editing,
+        ...modules.mail,
+        ...modules.push,
+        ...modules.snapshots,
+        ...modules.webhooks,
+        transportFor: (g) => {
+          const inner: GateTransport = {
+            ...makeDummyInner(baseFiles),
+            pull: async () => {
+              pullCalls += 1;
+              if (opts.pullResult instanceof Error) throw opts.pullResult;
+              if (pullCalls === 1 && opts.onBeforeRePrepare) {
+                await opts.onBeforeRePrepare();
+              }
+              if (pullCalls === 2 && opts.onBeforeVerify) {
+                await opts.onBeforeVerify();
+              }
+              return {
+                files: pullCalls > 1 && opts.pullAfterSend ? opts.pullAfterSend : opts.pullResult,
+              };
+            },
+            push: async () => {
+              counts.apply += 1;
+              counts.transmit += 1;
+              throw new Error('push should not be called in stubbed test');
+            },
+          };
+          const sidecarUrl = opts.sidecarUrl ?? 'http://127.0.0.1:1';
+          return createDkCloudOverlayTransport(g, inner, {
+            config: makeCloudConfig(sidecarUrl),
+            store,
+            client: createCloudSidecarClient({
+              sidecarUrl,
+              sidecarToken: TEST_TOKEN,
+            }),
+            decodeWorking: decodeS30,
+            vocab: CAPTURED_VOCAB,
+            pollIntervalMs: 5,
+          });
+        },
+      });
+      try {
+        const claim = await customJobs.acquireAccount(gate, {
+          send: true,
+          allowTransmitUnknown: true,
+        });
+        let prepared: Awaited<ReturnType<typeof customJobs.prepareGateSend>>;
+        try {
+          prepared = await customJobs.prepareGateSend(gate);
+        } catch (err) {
+          customJobs.releaseAccount(claim);
+          throw err;
+        }
+        await customJobs.startSend(gate, prepared, claim, { jobOrigin: 'web' });
+        await waitForAppIdle({ ...modules, jobs: customJobs });
+        return {
+          job: customJobs.publicJobFor(gate, { isAdmin: true }),
+          pullCalls,
+          counts,
+          prepared,
+        };
+      } finally {
+        await waitForAppIdle({ ...modules, jobs: customJobs });
+      }
+    };
+
+    const editedWorking = makeWorkingFiles('ONECLICK EDITED');
+    const twoEditsWorking = makeWorkingFiles('ONECLICK EDITED', '2:00');
+    const foreignEditBoard = makeWorkingFiles('FOREIGN EDIT');
+    const blankBoard = makeBlankBoard();
+
+    // 1. Account fence still active refuses with local retry time in plain words; default acquire refuses expired transmit_unknown.
+    const fencedOpId = await seedUnknownOp(editedWorking, { fenceMs: 15 * 60_000 });
+    const fencedJobs = createJobs({
+      ...modules.context,
+      ...modules.editing,
+      ...modules.mail,
+      ...modules.push,
+      ...modules.snapshots,
+      ...modules.webhooks,
+      transportFor: (g) =>
+        createDkCloudOverlayTransport(g, makeDummyInner(baseFiles), {
+          config: makeCloudConfig('http://127.0.0.1:1'),
+          store,
+          client: createCloudSidecarClient({
+            sidecarUrl: 'http://127.0.0.1:1',
+            sidecarToken: TEST_TOKEN,
+          }),
+          decodeWorking: decodeS30,
+          vocab: CAPTURED_VOCAB,
+          pollIntervalMs: 5,
+        }),
+    });
+    try {
+      await assert.rejects(
+        () => fencedJobs.acquireAccount(gate, { send: true, allowTransmitUnknown: true }),
+        (err: unknown) => {
+          assert.ok(err instanceof Error);
+          assert.equal(hasErrorCode(err, 'CLOUD_OPERATION_FENCED'), true);
+          assert.match(err.message, /Try again after .+\./);
+          assert.doesNotMatch(err.message, /\bUTC\b/);
+          return true;
+        },
+      );
+      const fencedPreview = await fencedJobs.prepareGateSend(gate, { preview: true });
+      assert.equal(fencedPreview.cloud?.checkGateFirst, true);
+      assert.ok(
+        typeof fencedPreview.cloud?.accountFenceUntil === 'string' &&
+          !Number.isNaN(Date.parse(fencedPreview.cloud.accountFenceUntil)),
+      );
+      assert.equal(
+        fencedPreview.sendBlockers.some((b) => b.code === 'CLOUD_OPERATION_FENCED'),
+        true,
+      );
+      // Scheduled/unattended send (no allowTransmitUnknown) stays busy/refused while fenced and after expiry.
+      assert.equal(await fencedJobs.accountBusy(gate, { send: true }), true);
+      await run(
+        store,
+        'UPDATE gate_cloud_operations SET account_fence_until = $2 WHERE operation_id = $1',
+        [fencedOpId, new Date(Date.now() - 60_000).toISOString()],
+      );
+      assert.equal(await fencedJobs.accountBusy(gate, { send: true }), true);
+      await assert.rejects(
+        () => fencedJobs.acquireAccount(gate, { send: true }),
+        (err: unknown) => hasErrorCode(err, 'CLOUD_OPERATION_FENCED'),
+      );
+    } finally {
+      await waitForAppIdle({ ...modules, jobs: fencedJobs });
+    }
+
+    // 2. Unreachable gate keeps transmit_unknown unchanged and distinguishes connection vs non-connection causes.
+    const unreachOpId = await seedUnknownOp(editedWorking);
+    const unreachRes = await runOneClick({
+      pullResult: new Error('StartSessionSeries30: Session Complete: Failure (Connection)'),
+    });
+    assert.equal(unreachRes.job.state, 'failed');
+    assert.equal(unreachRes.job.errorCode, 'CLOUD_TRANSMIT_UNKNOWN');
+    assert.equal(unreachRes.job.recovery, 'check_pull');
+    assert.match(unreachRes.job.error ?? '', /Could not reach the gate/);
+    assert.equal(unreachRes.counts.apply, 0);
+    assert.equal(unreachRes.counts.transmit, 0);
+    assert.equal(
+      unreachRes.job.log.some((l) => l.includes('Checking what the gate holds first.')),
+      true,
+    );
+    assert.equal((await getCloudOperation(store, unreachOpId))?.status, 'transmit_unknown');
+
+    const nonConnRes = await runOneClick({
+      pullResult: new Error('Portal busy while reading directory'),
+    });
+    assert.equal(nonConnRes.job.state, 'failed');
+    assert.equal(nonConnRes.job.errorCode, 'CLOUD_TRANSMIT_UNKNOWN');
+    assert.equal(nonConnRes.job.recovery, 'check_pull');
+    assert.doesNotMatch(nonConnRes.job.error ?? '', /Could not reach the gate/);
+    assert.match(nonConnRes.job.error ?? '', /Portal busy while reading directory/);
+    assert.match(
+      nonConnRes.job.error ?? '',
+      /Pull residents shows what the gate holds\. A later send reads the gate first\./,
+    );
+    assert.equal((await getCloudOperation(store, unreachOpId))?.status, 'transmit_unknown');
+
+    // 2b. diffHash keeps pendingRepairOperationId, repair state, and repairTrackerTarget, while normalizing unknown <-> mismatch for the same op.
+    const baseDiffInput = {
+      files: editedWorking,
+      baseFiles,
+      mode: 255 as const,
+      baseMode: 255 as const,
+      gate,
+      sessionConfig: normalizeSessionConfig(gate, {}, GATE_DEFAULTS),
+    };
+    const hashUnknown = computeSendDiffHash(store.key, {
+      ...baseDiffInput,
+      cloud: {
+        entrySystemId: ENTRY_ID,
+        savedTracker: null,
+        lastVerifiedTracker: null,
+        pendingRepairOperationId: unreachOpId,
+        latestWriterStatus: 'transmit_unknown',
+        repairTrackerTarget: null,
+        nonBinaryPending: false,
+      },
+    });
+    const hashMismatch = computeSendDiffHash(store.key, {
+      ...baseDiffInput,
+      cloud: {
+        entrySystemId: ENTRY_ID,
+        savedTracker: null,
+        lastVerifiedTracker: null,
+        pendingRepairOperationId: unreachOpId,
+        latestWriterStatus: 'verify_mismatch',
+        repairTrackerTarget: null,
+        nonBinaryPending: false,
+      },
+    });
+    const hashDifferentOp = computeSendDiffHash(store.key, {
+      ...baseDiffInput,
+      cloud: {
+        entrySystemId: ENTRY_ID,
+        savedTracker: null,
+        lastVerifiedTracker: null,
+        pendingRepairOperationId: crypto.randomUUID(),
+        latestWriterStatus: 'verify_mismatch',
+        repairTrackerTarget: null,
+        nonBinaryPending: false,
+      },
+    });
+    const hashDifferentTracker = computeSendDiffHash(store.key, {
+      ...baseDiffInput,
+      cloud: {
+        entrySystemId: ENTRY_ID,
+        savedTracker: null,
+        lastVerifiedTracker: null,
+        pendingRepairOperationId: unreachOpId,
+        latestWriterStatus: 'verify_mismatch',
+        repairTrackerTarget: { enabled: true, tracker1: false, tracker2: false },
+        nonBinaryPending: false,
+      },
+    });
+    assert.equal(hashMismatch, hashUnknown);
+    assert.notEqual(hashDifferentOp, hashUnknown);
+    assert.notEqual(hashDifferentTracker, hashUnknown);
+
+    // 3. Outcome 1a: gate holds prepared board, nothing else pending -> verified, done, own History outcome (no "sent").
+    const arrivedOpId = await seedUnknownOp(editedWorking);
+    await withFakeSidecar(portalBase, async (url, fake) => {
+      const arrivedRes = await runOneClick({ pullResult: editedWorking, sidecarUrl: url });
+      assert.equal(arrivedRes.job.state, 'done', arrivedRes.job.error);
+      assert.equal(
+        arrivedRes.job.log.some((l) => l.includes('Checking what the gate holds first.')),
+        true,
+      );
+      assert.equal(
+        arrivedRes.job.log.some((l) =>
+          l.includes('Checked the last send: it had arrived. Nothing more to send.'),
+        ),
+        true,
+      );
+      assert.equal(fake.applyCount, 0);
+      assert.equal(fake.transmitCount, 0);
+      assert.equal((await getCloudOperation(store, arrivedOpId))?.status, 'verified');
+      const history = await listHistory(store, GATE_PHONE);
+      assert.equal(history[0]?.action, 'pull');
+      assert.equal(history[0]?.summary, 'Checked the last send: it had arrived.');
+    });
+
+    // 4. Outcome 1b: gate holds prepared board, newer edit exists -> verified, stops with clear re-confirm message,
+    // and records no failure mail, no send.failed webhook, and no "sent" History entry.
+    const arrivedNewerOpId = await seedUnknownOp(editedWorking);
+    await saveCacheFiles(store, GATE_PHONE, twoEditsWorking, 255);
+    await withFakeSidecar(portalBase, async (url, fake) => {
+      const sentWebhooks: string[] = [];
+      const mailAlerts: string[] = [];
+      const customJobs = createJobs({
+        ...modules.context,
+        ...modules.editing,
+        ...modules.mail,
+        gateAlert: async (_phone, subject) => {
+          mailAlerts.push(subject);
+          return { emailed: 0, pushed: 0 };
+        },
+        ...modules.push,
+        ...modules.snapshots,
+        ...modules.webhooks,
+        emitWebhook: (_phone, event) => {
+          sentWebhooks.push(event);
+        },
+        transportFor: (g) =>
+          createDkCloudOverlayTransport(
+            g,
+            {
+              ...makeDummyInner(baseFiles),
+              pull: async () => ({ files: editedWorking }),
+            },
+            {
+              config: makeCloudConfig(url),
+              store,
+              client: createCloudSidecarClient({ sidecarUrl: url, sidecarToken: TEST_TOKEN }),
+              decodeWorking: decodeS30,
+              vocab: CAPTURED_VOCAB,
+              pollIntervalMs: 5,
+            },
+          ),
+      });
+      const claim = await customJobs.acquireAccount(gate, {
+        send: true,
+        allowTransmitUnknown: true,
+      });
+      const prepared = await customJobs.prepareGateSend(gate);
+      await customJobs.startSend(gate, prepared, claim, { jobOrigin: 'web' });
+      await waitForAppIdle({ ...modules, jobs: customJobs });
+      const job = customJobs.publicJobFor(gate, { isAdmin: true });
+      assert.equal(job.state, 'failed');
+      assert.equal(job.errorCode, 'CLOUD_STATE_CONFLICT');
+      assert.equal(
+        job.error,
+        'The last send had arrived. Please check the remaining changes and press Send again.',
+      );
+      assert.equal(fake.applyCount, 0);
+      assert.equal(fake.transmitCount, 0);
+      assert.equal((await getCloudOperation(store, arrivedNewerOpId))?.status, 'verified');
+      assert.deepEqual(mailAlerts, []);
+      assert.equal(sentWebhooks.includes('send.failed'), false);
+      assert.equal(sentWebhooks.includes('send.completed'), false);
+      const history = await listHistory(store, GATE_PHONE);
+      assert.equal(history[0]?.action, 'pull');
+      assert.equal(history[0]?.result, 'done');
+      assert.equal(
+        history[0]?.summary,
+        'Checked the last send: it had arrived. Remaining changes need confirmation.',
+      );
+    });
+
+    // 5. Outcome 2: gate holds stored base (old data) -> diffHash stays valid across repair status change, continues full send.
+    const portalAfter = makeSynthPortal({
+      overrides: {
+        residents: [
+          makePortalResident({
+            id: 'res-101',
+            directoryCode: '101',
+            name: 'ONECLICK EDITED',
+            areaCode: '',
+            phone: '555-0100',
+            entryCode: '',
+            securityLevel: '01',
+            elevatorRefno: '1',
+            cards: [{ device: '00508', notes: '' }],
+          }),
+        ],
+      },
+    });
+    await withFakeSidecar(portalBase, async (url, fake) => {
+      fake.appliedProjection = portalAfter;
+      const oldDataOpId = await seedUnknownOp(editedWorking);
+      const oldDataRes = await runOneClick({
+        pullResult: baseFiles,
+        sidecarUrl: url,
+      });
+      assert.equal(fake.applyCount, 1);
+      assert.equal(fake.transmitCount, 1);
+      assert.equal(
+        oldDataRes.job.log.some((l) =>
+          l.includes('The gate still holds the old data. Continuing with the send.'),
+        ),
+        true,
+      );
+      assert.notEqual((await getCloudOperation(store, oldDataOpId))?.status, 'transmit_unknown');
+    });
+
+    // 6. Outcome 2b: gate holds stored base, concurrent edit changes preview -> stops without sending and keeps transmit_unknown.
+    const changedPreviewOpId = await seedUnknownOp(editedWorking);
+    await withFakeSidecar(portalBase, async (url, fake) => {
+      const changedPreviewRes = await runOneClick({
+        pullResult: baseFiles,
+        sidecarUrl: url,
+        onBeforeRePrepare: async () => {
+          await saveCacheFiles(store, GATE_PHONE, twoEditsWorking, 255);
+        },
+      });
+      assert.equal(changedPreviewRes.job.state, 'failed');
+      assert.match(changedPreviewRes.job.error ?? '', /preview|changed|review/i);
+      assert.equal(fake.applyCount, 0);
+      assert.equal(fake.transmitCount, 0);
+      assert.equal(
+        (await getCloudOperation(store, changedPreviewOpId))?.status,
+        'transmit_unknown',
+      );
+    });
+
+    // 7. Outcome 3a/3b/3c/3d: foreign edit, partly written board, blank board, and round-trip failure
+    // stop with zero fake-sidecar writes, keeping op, base, and working copy unchanged.
+    const badRoundTripBoard = makeBadRoundTripBoard();
+    for (const [label, thirdBoard] of [
+      ['foreign edit', foreignEditBoard],
+      ['partly written board', editedWorking],
+      ['blank board', blankBoard],
+      ['round-trip failure', badRoundTripBoard],
+    ] as const) {
+      const targetWorking = label === 'partly written board' ? twoEditsWorking : editedWorking;
+      const opId = await seedUnknownOp(targetWorking);
+      const beforeBase = must(await readBaseFiles(store, GATE_PHONE));
+      const beforeWork = must(await readCacheFiles(store, GATE_PHONE));
+      await withFakeSidecar(portalBase, async (url, fake) => {
+        const res = await runOneClick({ pullResult: thirdBoard, sidecarUrl: url });
+        assert.equal(res.job.state, 'failed', `${label} must fail`);
+        assert.equal(res.job.errorCode, 'CLOUD_PARTIAL_APPLY', `${label} code`);
+        assert.equal(res.job.recovery, 'check_pull', `${label} recovery`);
+        assert.equal(fake.applyCount, 0, `${label} must not apply on sidecar`);
+        assert.equal(fake.transmitCount, 0, `${label} must not transmit on sidecar`);
+        assert.equal((await getCloudOperation(store, opId))?.status, 'verify_mismatch');
+        assert.equal(
+          must(await readBaseFiles(store, GATE_PHONE)).files['names.bin']?.equals(
+            must(beforeBase.files['names.bin']),
+          ),
+          true,
+          `${label} must keep base unchanged`,
+        );
+        assert.equal(
+          must(await readCacheFiles(store, GATE_PHONE))['names.bin']?.data.equals(
+            must(beforeWork['names.bin']).data,
+          ),
+          true,
+          `${label} must keep working copy unchanged`,
+        );
+      });
+    }
+
+    // 8. Positive retry after verify_mismatch: second fresh reading returns the sent board -> done, verified, nothing pending.
+    const retryOpId = await seedUnknownOp(editedWorking);
+    await run(
+      store,
+      `UPDATE gate_cloud_operations SET status = 'verify_mismatch' WHERE operation_id = $1`,
+      [retryOpId],
+    );
+    await withFakeSidecar(portalBase, async (url, fake) => {
+      assert.equal(await fencedJobs.accountBusy(gate, { send: true }), false);
+      const retryPreview = await fencedJobs.prepareGateSend(gate, { preview: true });
+      assert.equal(retryPreview.cloud?.checkGateFirst, true);
+      const retryRes = await runOneClick({ pullResult: editedWorking, sidecarUrl: url });
+      assert.equal(retryRes.job.state, 'done', retryRes.job.error);
+      assert.equal(fake.applyCount, 0);
+      assert.equal(fake.transmitCount, 0);
+      assert.equal((await getCloudOperation(store, retryOpId))?.status, 'verified');
+      const statusAfter = await cacheStatus(store, GATE_PHONE);
+      assert.equal(statusAfter.edited, false);
+      assert.equal(statusAfter.portalReconcilePending, false);
+      assert.equal(statusAfter.nonBinaryPending, false);
+      const history = await listHistory(store, GATE_PHONE);
+      assert.equal(history[0]?.action, 'pull');
+      assert.equal(history[0]?.summary, 'Checked the last send: it had arrived.');
+    });
+
+    // 9a. Recovery path after Send finds third state: Send settles transmit_unknown -> verify_mismatch immediately,
+    // so the FIRST Pull residents returns the same foreign board, updates currentBase with normal conflict handling, and Send works.
+    const makePullJobs = (url: string, pullBoard: BoardFiles) =>
+      createJobs({
+        ...modules.context,
+        ...modules.editing,
+        ...modules.mail,
+        ...modules.push,
+        ...modules.snapshots,
+        ...modules.webhooks,
+        transportFor: (g) =>
+          createDkCloudOverlayTransport(
+            g,
+            {
+              ...makeDummyInner(baseFiles),
+              pull: async () => ({ files: pullBoard }),
+            },
+            {
+              config: makeCloudConfig(url),
+              store,
+              client: createCloudSidecarClient({ sidecarUrl: url, sidecarToken: TEST_TOKEN }),
+              decodeWorking: decodeS30,
+              vocab: CAPTURED_VOCAB,
+              pollIntervalMs: 5,
+            },
+          ),
+      });
+    const recoveryOpId = await seedUnknownOp(editedWorking);
+    await withFakeSidecar(portalBase, async (url, fake) => {
+      const stopped = await runOneClick({ pullResult: foreignEditBoard, sidecarUrl: url });
+      assert.equal(stopped.job.state, 'failed');
+      assert.equal(fake.applyCount, 0);
+      assert.equal(fake.transmitCount, 0);
+      assert.equal((await getCloudOperation(store, recoveryOpId))?.status, 'verify_mismatch');
+
+      // FIRST Pull residents with the SAME foreign board is a normal pull (sets currentBase and raises conflict).
+      const pullJobs = makePullJobs(url, foreignEditBoard);
+      const pullClaim = await pullJobs.acquireAccount(gate);
+      await pullJobs.startPull(gate, 'residents', pullClaim);
+      await waitForAppIdle({ ...modules, jobs: pullJobs });
+      assert.equal(
+        pullJobs.publicJobFor(gate, { isAdmin: true }).state,
+        'done',
+        pullJobs.publicJobFor(gate, { isAdmin: true }).error,
+      );
+      assert.equal(
+        must(await readBaseFiles(store, GATE_PHONE)).files['names.bin']?.equals(
+          must(foreignEditBoard['names.bin']),
+        ),
+        true,
+      );
+
+      // Resolve the conflict raised by taking over the foreign board, then send: fresh reading matches currentBase -> succeeds.
+      const statusWithConflict = await cacheStatus(store, GATE_PHONE);
+      assert.equal(statusWithConflict.conflicts.length, 1);
+      for (const c of statusWithConflict.conflicts) {
+        await resolveConflict(store, GATE_PHONE, { kind: c.kind, key: c.key, choice: 'mine' });
+      }
+      await saveCacheFiles(store, GATE_PHONE, editedWorking, 255);
+      fake.appliedProjection = portalAfter;
+      const afterPullRes = await runOneClick({
+        pullResult: foreignEditBoard,
+        pullAfterSend: editedWorking,
+        sidecarUrl: url,
+      });
+      assert.equal(afterPullRes.job.state, 'done', afterPullRes.job.error);
+      assert.equal(fake.applyCount, 1);
+      assert.equal(fake.transmitCount, 1);
+    });
+
+    // 9b. A user's manual Pull residents meeting transmit_unknown with a foreign board takes it over on the FIRST try.
+    const manualPullOpId = await seedUnknownOp(editedWorking);
+    await withFakeSidecar(portalBase, async (url) => {
+      const pullJobs = makePullJobs(url, foreignEditBoard);
+      const pullClaim = await pullJobs.acquireAccount(gate);
+      await pullJobs.startPull(gate, 'residents', pullClaim);
+      await waitForAppIdle({ ...modules, jobs: pullJobs });
+      assert.equal(
+        pullJobs.publicJobFor(gate, { isAdmin: true }).state,
+        'done',
+        pullJobs.publicJobFor(gate, { isAdmin: true }).error,
+      );
+      assert.equal((await getCloudOperation(store, manualPullOpId))?.status, 'verify_mismatch');
+      assert.equal(
+        must(await readBaseFiles(store, GATE_PHONE)).files['names.bin']?.equals(
+          must(foreignEditBoard['names.bin']),
+        ),
+        true,
+      );
+    });
+
+    // 9c. A scheduled Pull residents meeting an expired transmit_unknown with a foreign board keeps holding.
+    const scheduledPullOpId = await seedUnknownOp(editedWorking);
+    const beforeSchedBase = must(await readBaseFiles(store, GATE_PHONE));
+    const beforeSchedWork = must(await readCacheFiles(store, GATE_PHONE));
+    await withFakeSidecar(portalBase, async (url) => {
+      const schedPullJobs = makePullJobs(url, foreignEditBoard);
+      const schedClaim = await schedPullJobs.acquireAccount(gate);
+      await schedPullJobs.startPull(gate, 'residents', schedClaim, { scheduled: true });
+      await waitForAppIdle({ ...modules, jobs: schedPullJobs });
+      const schedJob = schedPullJobs.publicJobFor(gate, { isAdmin: true });
+      assert.equal(schedJob.state, 'failed');
+      assert.equal(schedJob.errorCode, 'CLOUD_PARTIAL_APPLY');
+      assert.equal((await getCloudOperation(store, scheduledPullOpId))?.status, 'verify_mismatch');
+      assert.equal(
+        must(await readBaseFiles(store, GATE_PHONE)).files['names.bin']?.equals(
+          must(beforeSchedBase.files['names.bin']),
+        ),
+        true,
+      );
+      assert.equal(
+        must(await readCacheFiles(store, GATE_PHONE))['names.bin']?.data.equals(
+          must(beforeSchedWork['names.bin']).data,
+        ),
+        true,
+      );
+    });
+
+    // 10. Tracker-only retry after tracker_transmit_unproven verify_mismatch sends actual Tracker toggle steps.
+    await setPrefs(store, GATE_PHONE, {
+      tracker: { enabled: true, tracker1: true, tracker2: false },
+    });
+    const trackerRetryOpId = await seedUnknownOp(baseFiles, {
+      nonBinaryIntent: { enabled: true, tracker1: true, tracker2: false },
+    });
+    await run(
+      store,
+      `UPDATE gate_cloud_operations
+       SET status = 'verify_mismatch',
+           error_code = 'CLOUD_PARTIAL_APPLY',
+           error_detail = '{"recovery":"retry","reason":"tracker_transmit_unproven"}'::jsonb
+       WHERE operation_id = $1`,
+      [trackerRetryOpId],
+    );
+    await withFakeSidecar(portalBase, async (url, fake) => {
+      fake.appliedProjection = makeSynthPortal({
+        trackerEnabled: true,
+        tracker1Enabled: true,
+      });
+      const trackerRes = await runOneClick({
+        pullResult: baseFiles,
+        pullAfterSend: baseFiles,
+        sidecarUrl: url,
+      });
+      assert.equal(trackerRes.job.state, 'done', trackerRes.job.error);
+      assert.equal(fake.applyCount, 1);
+      assert.equal(fake.transmitCount, 1);
+      assert.equal(
+        fake.lastApplySteps.some(
+          (s) => s.kind === 'update_relays' && s.options?.tracker1Enabled === true,
+        ),
+        true,
+        `expected Tracker toggle step, got ${fake.lastApplySteps.map((s) => s.kind).join(', ')}`,
+      );
+      const afterTracker = await cacheStatus(store, GATE_PHONE);
+      assert.equal(afterTracker.nonBinaryPending, false);
+    });
+
+    // 11. transmit_unknown + old data + newer working-copy edit keeps replay context, carried notes, and before-chain Tracker value.
+    await setPrefs(store, GATE_PHONE, {
+      tracker: { enabled: false, tracker1: false, tracker2: false },
+    });
+    const secondEditWorking = makeWorkingFiles('SECOND EDIT');
+    const firstPlan = planCloudSteps(
+      projectBoardToCloudState(
+        {
+          names: must(baseFiles['names.bin']),
+          phone: must(baseFiles['phone.bin']),
+          cards: must(baseFiles['cards.bin']),
+          areaCodeMode: 255,
+        },
+        decodeS30(baseFiles, 255),
+        { tracker: { enabled: false, tracker1: false, tracker2: false } },
+      ),
+      projectBoardToCloudState(
+        {
+          names: must(editedWorking['names.bin']),
+          phone: must(editedWorking['phone.bin']),
+          cards: must(editedWorking['cards.bin']),
+          areaCodeMode: 255,
+        },
+        decodeS30(editedWorking, 255),
+        { tracker: { enabled: false, tracker1: false, tracker2: false } },
+      ),
+      portalBase,
+      {
+        vocab: CAPTURED_VOCAB,
+        trackerTarget: { enabled: false, tracker1: false, tracker2: false },
+      },
+    );
+    const replayOpId = await seedUnknownOp(editedWorking);
+    await saveCacheFiles(store, GATE_PHONE, secondEditWorking, 255);
+    const beforeChain = { enabled: true, tracker1: true, tracker2: false };
+    const carriedNotes = {
+      owners: { '101': 'KEEP OWNER NOTE' },
+      devices: { '00508': 'KEEP CARD NOTE' },
+    };
+    const interruptedDeleteSteps: CloudStep[] = [
+      { stepId: 'del-1', kind: 'delete_resident', directoryCode: '101' },
+    ];
+    await run(
+      store,
+      `UPDATE gate_cloud_operations
+       SET step_plan = $2::jsonb,
+           applied_steps = $3::jsonb,
+           carried_notes = $4::jsonb,
+           before_chain_tracker = $5::jsonb,
+           evidence_complete = TRUE,
+           apply_completed = TRUE
+       WHERE operation_id = $1`,
+      [
+        replayOpId,
+        JSON.stringify(interruptedDeleteSteps),
+        JSON.stringify([
+          {
+            stepId: 'del-1',
+            kind: 'delete_resident',
+            status: 'applied',
+            at: new Date().toISOString(),
+          },
+        ]),
+        JSON.stringify(carriedNotes),
+        JSON.stringify(beforeChain),
+      ],
+    );
+    // Simulate an interrupted delete of resident 101 on the live portal so carriedNotes must restore both notes.
+    const portalFirstEdit = makeSynthPortal({
+      overrides: {
+        residents: [],
+      },
+    });
+    const portalSecondEdit = makeSynthPortal({
+      overrides: {
+        residents: [
+          makePortalResident({
+            id: 'res-101',
+            directoryCode: '101',
+            name: 'SECOND EDIT',
+            areaCode: '',
+            phone: '555-0100',
+            entryCode: '',
+            securityLevel: '01',
+            elevatorRefno: '1',
+            notes: 'KEEP OWNER NOTE',
+            cards: [{ device: '00508', notes: 'KEEP CARD NOTE' }],
+          }),
+        ],
+      },
+    });
+    await withFakeSidecar(portalFirstEdit, async (url, fake) => {
+      fake.appliedProjection = portalSecondEdit;
+      const replayJobs = createJobs({
+        ...modules.context,
+        ...modules.editing,
+        ...modules.mail,
+        ...modules.push,
+        ...modules.snapshots,
+        ...modules.webhooks,
+        transportFor: (g) =>
+          createDkCloudOverlayTransport(g, makeDummyInner(baseFiles), {
+            config: makeCloudConfig(url),
+            store,
+            client: createCloudSidecarClient({ sidecarUrl: url, sidecarToken: TEST_TOKEN }),
+            decodeWorking: decodeS30,
+            vocab: CAPTURED_VOCAB,
+            pollIntervalMs: 5,
+          }),
+      });
+      const replayPreview = await replayJobs.prepareGateSend(gate, { preview: true });
+      assert.equal(replayPreview.cloud?.pendingRepairOperationId, replayOpId);
+      assert.deepEqual(replayPreview.cloud?.repairTrackerTarget, beforeChain);
+      await waitForAppIdle({ ...modules, jobs: replayJobs });
+
+      let carriedOnNewOp: unknown = null;
+      let beforeChainOnNewOp: unknown = null;
+      const replayRes = await runOneClick({
+        pullResult: baseFiles,
+        pullAfterSend: secondEditWorking,
+        onBeforeVerify: async () => {
+          const active = await getActiveGateOperation(store, GATE_PHONE);
+          carriedOnNewOp = active?.carriedNotes ?? null;
+          beforeChainOnNewOp = active?.beforeChainTracker ?? null;
+        },
+        sidecarUrl: url,
+      });
+      assert.equal(replayRes.job.state, 'done', replayRes.job.error);
+      assert.equal(fake.applyCount, 1);
+      assert.equal(fake.transmitCount, 1);
+      assert.deepEqual(carriedOnNewOp, {
+        owners: { '101': 'KEEP OWNER NOTE', '900': 'vendor note' },
+        devices: { '00508': 'KEEP CARD NOTE' },
+      });
+      assert.deepEqual(beforeChainOnNewOp, beforeChain);
+      assert.equal((await getCloudOperation(store, replayOpId))?.status, 'verify_mismatch');
+    });
+
+    // 12. Two-lookup separation: unresolved gate transmission (a) vs newer partial_apply portal writer (b).
+    await setPrefs(store, GATE_PHONE, {
+      tracker: { enabled: false, tracker1: false, tracker2: false },
+    });
+    // 12a. partial_apply with NO open transmission does not require checkGateFirst.
+    await run(store, 'DELETE FROM gate_cloud_operations WHERE phone = $1', [GATE_PHONE]);
+    await saveCacheFiles(store, GATE_PHONE, baseFiles, 255);
+    await applyPull(store, GATE_PHONE, baseFiles, 255);
+    await saveCacheFiles(store, GATE_PHONE, editedWorking, 255);
+    const soloPartialId = crypto.randomUUID();
+    const pastFence = new Date(Date.now() - 60_000);
+    await createPreflightOperation(store, {
+      operationId: soloPartialId,
+      phone: GATE_PHONE,
+      accountLockKey: ACCOUNT_KEY,
+      entrySystemId: ENTRY_ID,
+      accountFenceUntil: pastFence,
+      actor: 'admin',
+      jobOrigin: 'web',
+      baseMode: 255,
+      workingMode: 255,
+      nonBinaryIntent: null,
+    });
+    await beginApplying(store, {
+      operationId: soloPartialId,
+      transferMode: 'full',
+      accountFenceUntil: pastFence,
+      preparedAt: new Date(Date.now() - 5_000),
+      actor: 'admin',
+      jobOrigin: 'web',
+      baseMode: 255,
+      workingMode: 255,
+      nonBinaryIntent: null,
+      stepPlan: firstPlan.steps,
+      baseFiles,
+      workingFiles: editedWorking,
+      snapshot: { reason: 'pre_apply', projection: portalBase },
+    });
+    await markPartialApply(store, soloPartialId, { errorCode: 'CLOUD_PARTIAL_APPLY' });
+    const soloPreview = await fencedJobs.prepareGateSend(gate, { preview: true });
+    assert.equal(Boolean(soloPreview.cloud?.checkGateFirst), false);
+
+    // 12b. Older verify_mismatch (a) + newer partial_apply (b):
+    // read-first is required using (a), replay context uses (b), and resolving (a) late does NOT close or prune (b).
+    const olderTxId = await seedUnknownOp(editedWorking);
+    await run(
+      store,
+      `UPDATE gate_cloud_operations SET status = 'verify_mismatch', created_at = now() - interval '10 minutes' WHERE operation_id = $1`,
+      [olderTxId],
+    );
+    const newerPartialId = crypto.randomUUID();
+    await createPreflightOperation(store, {
+      operationId: newerPartialId,
+      phone: GATE_PHONE,
+      accountLockKey: ACCOUNT_KEY,
+      entrySystemId: ENTRY_ID,
+      accountFenceUntil: pastFence,
+      actor: 'admin',
+      jobOrigin: 'web',
+      baseMode: 255,
+      workingMode: 255,
+      nonBinaryIntent: null,
+    });
+    await beginApplying(store, {
+      operationId: newerPartialId,
+      transferMode: 'full',
+      accountFenceUntil: pastFence,
+      preparedAt: new Date(Date.now() - 2_000),
+      actor: 'admin',
+      jobOrigin: 'web',
+      baseMode: 255,
+      workingMode: 255,
+      nonBinaryIntent: null,
+      stepPlan: firstPlan.steps,
+      baseFiles,
+      workingFiles: twoEditsWorking,
+      snapshot: { reason: 'pre_apply', projection: portalBase },
+    });
+    await run(
+      store,
+      `UPDATE gate_cloud_operations
+       SET carried_notes = $2::jsonb,
+           before_chain_tracker = $3::jsonb
+       WHERE operation_id = $1`,
+      [newerPartialId, JSON.stringify(carriedNotes), JSON.stringify(beforeChain)],
+    );
+    await markPartialApply(store, newerPartialId, { errorCode: 'CLOUD_PARTIAL_APPLY' });
+
+    await withFakeSidecar(portalBase, async (url, fake) => {
+      const combinedPreview = await fencedJobs.prepareGateSend(gate, { preview: true });
+      assert.equal(combinedPreview.cloud?.checkGateFirst, true);
+      assert.equal(combinedPreview.cloud?.pendingRepairOperationId, newerPartialId);
+
+      // Foreign board stops without touching (a) or (b).
+      const foreignStop = await runOneClick({ pullResult: foreignEditBoard, sidecarUrl: url });
+      assert.equal(foreignStop.job.state, 'failed');
+      assert.equal(foreignStop.job.errorCode, 'CLOUD_PARTIAL_APPLY');
+      assert.equal(foreignStop.job.recovery, 'check_pull');
+      assert.equal(fake.applyCount, 0);
+      assert.equal(fake.transmitCount, 0);
+      assert.equal((await getCloudOperation(store, newerPartialId))?.status, 'partial_apply');
+
+      // Old transfer arrives late (matches (a)'s prepared board): resolves (a) to verified, leaves (b) intact and unpruned.
+      const lateArrived = await runOneClick({ pullResult: editedWorking, sidecarUrl: url });
+      assert.equal(lateArrived.job.state, 'failed');
+      assert.equal(
+        lateArrived.job.error,
+        'The last send had arrived. Please check the remaining changes and press Send again.',
+      );
+      assert.equal(fake.applyCount, 0);
+      assert.equal(fake.transmitCount, 0);
+      assert.equal((await getCloudOperation(store, olderTxId))?.status, 'verified');
+      const newerAfter = await getCloudOperation(store, newerPartialId);
+      assert.equal(newerAfter?.status, 'partial_apply');
+      assert.ok((newerAfter?.stepPlan.length ?? 0) > 0, 'newer partial_apply stepPlan kept');
+      assert.deepEqual(newerAfter?.carriedNotes, carriedNotes);
+      assert.deepEqual(newerAfter?.beforeChainTracker, beforeChain);
+      const newerFiles = await loadOperationFiles(store, newerPartialId, 'working');
+      assert.ok(Buffer.isBuffer(newerFiles['names.bin']), 'newer partial_apply files kept');
+    });
+
+    // 13. boardWaitingForUser lifecycle: Send finds third state -> two scheduled pulls hold (base & working unchanged)
+    // -> manual pull takes over and clears boardWaitingForUser in the same TX -> next scheduled pull succeeds normally.
+    await run(store, 'DELETE FROM gate_cloud_operations WHERE phone = $1', [GATE_PHONE]);
+    await saveCacheFiles(store, GATE_PHONE, baseFiles, 255);
+    await applyPull(store, GATE_PHONE, baseFiles, 255);
+    await saveCacheFiles(store, GATE_PHONE, editedWorking, 255);
+    const waitingOpId = await seedUnknownOp(editedWorking);
+    await withFakeSidecar(portalBase, async (url) => {
+      const sendStop = await runOneClick({ pullResult: foreignEditBoard, sidecarUrl: url });
+      assert.equal(sendStop.job.state, 'failed');
+      assert.equal(sendStop.job.errorCode, 'CLOUD_PARTIAL_APPLY');
+      const afterStop = await getCloudOperation(store, waitingOpId);
+      assert.equal(afterStop?.status, 'verify_mismatch');
+      assert.equal(afterStop?.errorDetail?.boardWaitingForUser, true);
+
+      const baseAfterStop = must(await readBaseFiles(store, GATE_PHONE));
+      const workAfterStop = must(await readCacheFiles(store, GATE_PHONE));
+      // Two consecutive scheduled pulls keep holding with base and working unchanged.
+      for (let attempt = 1; attempt <= 2; attempt++) {
+        const spJobs = makePullJobs(url, foreignEditBoard);
+        const spClaim = await spJobs.acquireAccount(gate);
+        await spJobs.startPull(gate, 'residents', spClaim, { scheduled: true });
+        await waitForAppIdle({ ...modules, jobs: spJobs });
+        const spJob = spJobs.publicJobFor(gate, { isAdmin: true });
+        assert.equal(spJob.state, 'failed', `scheduled pull #${attempt} must hold`);
+        assert.equal(spJob.errorCode, 'CLOUD_PARTIAL_APPLY');
+        assert.equal(
+          (await getCloudOperation(store, waitingOpId))?.errorDetail?.boardWaitingForUser,
+          true,
+        );
+        assert.equal(
+          must(await readBaseFiles(store, GATE_PHONE)).files['names.bin']?.equals(
+            must(baseAfterStop.files['names.bin']),
+          ),
+          true,
+        );
+        assert.equal(
+          must(await readCacheFiles(store, GATE_PHONE))['names.bin']?.data.equals(
+            must(workAfterStop['names.bin']).data,
+          ),
+          true,
+        );
+      }
+
+      // Manual pull takes over and clears boardWaitingForUser atomically.
+      const manualJobs = makePullJobs(url, foreignEditBoard);
+      const manualClaim = await manualJobs.acquireAccount(gate);
+      await manualJobs.startPull(gate, 'residents', manualClaim);
+      await waitForAppIdle({ ...modules, jobs: manualJobs });
+      assert.equal(manualJobs.publicJobFor(gate, { isAdmin: true }).state, 'done');
+      assert.equal(
+        (await getCloudOperation(store, waitingOpId))?.errorDetail?.boardWaitingForUser,
+        undefined,
+      );
+
+      // Next scheduled pull runs normally and succeeds.
+      const nextSchedJobs = makePullJobs(url, foreignEditBoard);
+      const nextSchedClaim = await nextSchedJobs.acquireAccount(gate);
+      await nextSchedJobs.startPull(gate, 'residents', nextSchedClaim, { scheduled: true });
+      await waitForAppIdle({ ...modules, jobs: nextSchedJobs });
+      assert.equal(
+        nextSchedJobs.publicJobFor(gate, { isAdmin: true }).state,
+        'done',
+        nextSchedJobs.publicJobFor(gate, { isAdmin: true }).error,
+      );
+
+      // Resolve the takeover conflict, then run a Send that finds a DIFFERENT foreign board
+      // while still verify_mismatch: it must re-set boardWaitingForUser so the next scheduled pull holds.
+      const sec13Status = await cacheStatus(store, GATE_PHONE);
+      for (const c of sec13Status.conflicts) {
+        await resolveConflict(store, GATE_PHONE, { kind: c.kind, key: c.key, choice: 'mine' });
+      }
+      const secondForeignBoard = makeWorkingFiles('SECOND FOREIGN');
+      const secondForeignRes = await runOneClick({
+        pullResult: secondForeignBoard,
+        sidecarUrl: url,
+      });
+      assert.equal(secondForeignRes.job.state, 'failed');
+      assert.equal(secondForeignRes.job.errorCode, 'CLOUD_PARTIAL_APPLY');
+      assert.equal(
+        (await getCloudOperation(store, waitingOpId))?.errorDetail?.boardWaitingForUser,
+        true,
+      );
+      const heldAgainJobs = makePullJobs(url, secondForeignBoard);
+      const heldAgainClaim = await heldAgainJobs.acquireAccount(gate);
+      await heldAgainJobs.startPull(gate, 'residents', heldAgainClaim, { scheduled: true });
+      await waitForAppIdle({ ...modules, jobs: heldAgainJobs });
+      const heldAgainJob = heldAgainJobs.publicJobFor(gate, { isAdmin: true });
+      assert.equal(heldAgainJob.state, 'failed');
+      assert.equal(heldAgainJob.errorCode, 'CLOUD_PARTIAL_APPLY');
+      assert.equal(
+        must(await readBaseFiles(store, GATE_PHONE)).files['names.bin']?.equals(
+          must(foreignEditBoard['names.bin']),
+        ),
+        true,
+      );
+    });
+
+    // 14. Real code-only sequence with zero stored 'pulled' files:
+    // resident + Tracker send ends unknown -> first reading foreign/old (settled by code, not SQL) ->
+    // prepared board arrives -> Send settles tracker_transmit_unproven -> next Send toggles Tracker.
+    await setPrefs(store, GATE_PHONE, {
+      tracker: { enabled: true, tracker1: true, tracker2: false },
+    });
+    const seqOpId = await seedUnknownOp(editedWorking, {
+      nonBinaryIntent: { enabled: true, tracker1: true, tracker2: false },
+    });
+    await run(
+      store,
+      `UPDATE gate_cloud_operations
+       SET step_plan = $2::jsonb
+       WHERE operation_id = $1`,
+      [
+        seqOpId,
+        JSON.stringify([
+          {
+            stepId: 'trk-1',
+            kind: 'update_relays',
+            relays: [],
+            options: { trackerEnabled: true, tracker1Enabled: true, tracker2Enabled: false },
+          },
+        ]),
+      ],
+    );
+    await withFakeSidecar(portalBase, async (url, fake) => {
+      // First reading is foreign -> settled to verify_mismatch via real Send code (no 'pulled' row).
+      const foreignRes = await runOneClick({ pullResult: foreignEditBoard, sidecarUrl: url });
+      assert.equal(foreignRes.job.state, 'failed');
+      assert.equal((await getCloudOperation(store, seqOpId))?.status, 'verify_mismatch');
+      const pulledRows1 = await one<{ n: string }>(
+        store,
+        `SELECT COUNT(*)::text AS n FROM gate_cloud_operation_files WHERE operation_id = $1 AND role = 'pulled'`,
+        [seqOpId],
+      );
+      assert.equal(Number(pulledRows1?.n ?? '0'), 0);
+
+      // Prepared board arrives -> Send settles tracker_transmit_unproven (still zero 'pulled' rows).
+      const trackerUnprovenRes = await runOneClick({
+        pullResult: editedWorking,
+        sidecarUrl: url,
+      });
+      assert.equal(trackerUnprovenRes.job.state, 'failed');
+      assert.equal(trackerUnprovenRes.job.errorCode, 'CLOUD_PARTIAL_APPLY');
+      assert.equal(trackerUnprovenRes.job.recovery, 'retry');
+      assert.equal(
+        (await getCloudOperation(store, seqOpId))?.errorDetail?.reason,
+        'tracker_transmit_unproven',
+      );
+      assert.equal(
+        (await getCloudOperation(store, seqOpId))?.errorDetail?.boardWaitingForUser,
+        undefined,
+      );
+      const pulledRows2 = await one<{ n: string }>(
+        store,
+        `SELECT COUNT(*)::text AS n FROM gate_cloud_operation_files WHERE operation_id = $1 AND role = 'pulled'`,
+        [seqOpId],
+      );
+      assert.equal(Number(pulledRows2?.n ?? '0'), 0);
+
+      // Foreign Send under tracker_transmit_unproven sets boardWaitingForUser while preserving reason;
+      // scheduled Pull must hold, and manual Pull clears boardWaitingForUser without losing reason.
+      const trackerForeignRes = await runOneClick({
+        pullResult: foreignEditBoard,
+        sidecarUrl: url,
+      });
+      assert.equal(trackerForeignRes.job.state, 'failed');
+      assert.equal(trackerForeignRes.job.errorCode, 'CLOUD_PARTIAL_APPLY');
+      assert.equal(
+        (await getCloudOperation(store, seqOpId))?.errorDetail?.reason,
+        'tracker_transmit_unproven',
+      );
+      assert.equal(
+        (await getCloudOperation(store, seqOpId))?.errorDetail?.boardWaitingForUser,
+        true,
+      );
+      const tSchedJobs = makePullJobs(url, foreignEditBoard);
+      const tSchedClaim = await tSchedJobs.acquireAccount(gate);
+      await tSchedJobs.startPull(gate, 'residents', tSchedClaim, { scheduled: true });
+      await waitForAppIdle({ ...modules, jobs: tSchedJobs });
+      assert.equal(tSchedJobs.publicJobFor(gate, { isAdmin: true }).state, 'failed');
+      assert.equal(
+        must(await readBaseFiles(store, GATE_PHONE)).files['names.bin']?.equals(
+          must(editedWorking['names.bin']),
+        ),
+        true,
+      );
+      const tManualJobs = makePullJobs(url, editedWorking);
+      const tManualClaim = await tManualJobs.acquireAccount(gate);
+      await tManualJobs.startPull(gate, 'residents', tManualClaim);
+      await waitForAppIdle({ ...modules, jobs: tManualJobs });
+      assert.equal(tManualJobs.publicJobFor(gate, { isAdmin: true }).state, 'done');
+      assert.equal(
+        (await getCloudOperation(store, seqOpId))?.errorDetail?.boardWaitingForUser,
+        undefined,
+      );
+      assert.equal(
+        (await getCloudOperation(store, seqOpId))?.errorDetail?.reason,
+        'tracker_transmit_unproven',
+      );
+
+      // Next Send matches currentBase (= editedWorking) and sends the real Tracker toggle step.
+      fake.preflightProjection = portalAfter;
+      fake.appliedProjection = makeSynthPortal({
+        trackerEnabled: true,
+        tracker1Enabled: true,
+        overrides: {
+          residents: [
+            makePortalResident({
+              id: 'res-101',
+              directoryCode: '101',
+              name: 'ONECLICK EDITED',
+              areaCode: '',
+              phone: '555-0100',
+              entryCode: '',
+              securityLevel: '01',
+              elevatorRefno: '1',
+              cards: [{ device: '00508', notes: '' }],
+            }),
+          ],
+        },
+      });
+      const finalTrackerRes = await runOneClick({
+        pullResult: editedWorking,
+        pullAfterSend: editedWorking,
+        sidecarUrl: url,
+      });
+      assert.equal(finalTrackerRes.job.state, 'done', finalTrackerRes.job.error);
+      assert.equal(fake.applyCount, 1);
+      assert.equal(fake.transmitCount, 1);
+      assert.equal(
+        fake.lastApplySteps.some(
+          (s) => s.kind === 'update_relays' && s.options?.tracker1Enabled === true,
+        ),
+        true,
+      );
+      assert.equal((await cacheStatus(store, GATE_PHONE)).nonBinaryPending, false);
+    });
+
+    // 15. Area-code mode on takeover: base mode 255, send with mode 10 ends unknown, old board (mode 255),
+    // manual pull first -> base stays mode 255 and all unsent edits are kept.
+    await setPrefs(store, GATE_PHONE, {
+      tracker: { enabled: false, tracker1: false, tracker2: false },
+    });
+    const mode10Bufs = convertAreaCodeMode(makeSynthBuffers({ talkTime: '2:00' }), 10);
+    const mode10Files = buffersToFiles(mode10Bufs);
+    await run(store, 'DELETE FROM gate_cloud_operations WHERE phone = $1', [GATE_PHONE]);
+    await saveCacheFiles(store, GATE_PHONE, baseFiles, 255);
+    await applyPull(store, GATE_PHONE, baseFiles, 255);
+    await saveCacheFiles(store, GATE_PHONE, mode10Files, 10);
+    const modeOpId = crypto.randomUUID();
+    const pastModeFence = new Date(Date.now() - 60_000);
+    await createPreflightOperation(store, {
+      operationId: modeOpId,
+      phone: GATE_PHONE,
+      accountLockKey: ACCOUNT_KEY,
+      entrySystemId: ENTRY_ID,
+      accountFenceUntil: pastModeFence,
+      actor: 'admin',
+      jobOrigin: 'web',
+      baseMode: 255,
+      workingMode: 10,
+      nonBinaryIntent: null,
+    });
+    await beginApplying(store, {
+      operationId: modeOpId,
+      transferMode: 'full',
+      accountFenceUntil: pastModeFence,
+      preparedAt: new Date(Date.now() - 5_000),
+      actor: 'admin',
+      jobOrigin: 'web',
+      baseMode: 255,
+      workingMode: 10,
+      nonBinaryIntent: null,
+      stepPlan: [],
+      baseFiles,
+      workingFiles: mode10Files,
+      snapshot: { reason: 'pre_apply', projection: portalBase },
+    });
+    await markTransmitPending(store, modeOpId, { accountFenceUntil: pastModeFence });
+    await markTransmitting(store, modeOpId);
+    await run(
+      store,
+      `UPDATE gate_cloud_operations SET status = 'transmit_unknown', account_fence_until = $2 WHERE operation_id = $1`,
+      [modeOpId, pastModeFence.toISOString()],
+    );
+    await withFakeSidecar(portalBase, async (url) => {
+      const modePullJobs = makePullJobs(url, baseFiles);
+      const modePullClaim = await modePullJobs.acquireAccount(gate);
+      await modePullJobs.startPull(gate, 'residents', modePullClaim);
+      await waitForAppIdle({ ...modules, jobs: modePullJobs });
+      assert.equal(modePullJobs.publicJobFor(gate, { isAdmin: true }).state, 'done');
+      const baseAfterModePull = must(await readBaseFiles(store, GATE_PHONE));
+      assert.equal(baseAfterModePull.mode, 255);
+      const statusAfterModePull = await cacheStatus(store, GATE_PHONE);
+      assert.equal(statusAfterModePull.edited, true);
+    });
+
+    // 16. Public sendResult is set to earlierSendArrivedChangesLeft on verified_needs_confirmation.
+    const ncOpId = await seedUnknownOp(editedWorking);
+    await saveCacheFiles(store, GATE_PHONE, twoEditsWorking, 255);
+    await withFakeSidecar(portalBase, async (url) => {
+      const ncJobs = createJobs({
+        ...modules.context,
+        ...modules.editing,
+        ...modules.mail,
+        ...modules.push,
+        ...modules.snapshots,
+        ...modules.webhooks,
+        transportFor: (g) =>
+          createDkCloudOverlayTransport(
+            g,
+            {
+              ...makeDummyInner(baseFiles),
+              pull: async () => ({ files: editedWorking }),
+            },
+            {
+              config: makeCloudConfig(url),
+              store,
+              client: createCloudSidecarClient({ sidecarUrl: url, sidecarToken: TEST_TOKEN }),
+              decodeWorking: decodeS30,
+              vocab: CAPTURED_VOCAB,
+              pollIntervalMs: 5,
+            },
+          ),
+      });
+      const ncClaim = await ncJobs.acquireAccount(gate, {
+        send: true,
+        allowTransmitUnknown: true,
+      });
+      const ncPrepared = await ncJobs.prepareGateSend(gate);
+      const ncJob = await ncJobs.startSend(gate, ncPrepared, ncClaim, { scheduled: true });
+      await waitForAppIdle({ ...modules, jobs: ncJobs });
+      assert.equal(ncJob.sendResult, 'earlierSendArrivedChangesLeft');
+      assert.equal(
+        ncJobs.publicJobFor(gate, { isAdmin: true }).sendResult,
+        'earlierSendArrivedChangesLeft',
+      );
+      assert.equal((await getCloudOperation(store, ncOpId))?.status, 'verified');
+    });
+
+    // 17. Scheduled sends with boardWaitingForUser verify_mismatch go through startSend directly:
+    // (a) old board transmits; (b) foreign board fails honestly with zero writes and zero transmit.
+    const makeSchedJobs = (url: string, pullFirst: BoardFiles, pullSecond?: BoardFiles) => {
+      let calls = 0;
+      return createJobs({
+        ...modules.context,
+        ...modules.editing,
+        ...modules.mail,
+        ...modules.push,
+        ...modules.snapshots,
+        ...modules.webhooks,
+        transportFor: (g) =>
+          createDkCloudOverlayTransport(
+            g,
+            {
+              ...makeDummyInner(baseFiles),
+              pull: async () => {
+                calls += 1;
+                return { files: calls > 1 && pullSecond ? pullSecond : pullFirst };
+              },
+            },
+            {
+              config: makeCloudConfig(url),
+              store,
+              client: createCloudSidecarClient({ sidecarUrl: url, sidecarToken: TEST_TOKEN }),
+              decodeWorking: decodeS30,
+              vocab: CAPTURED_VOCAB,
+              pollIntervalMs: 5,
+            },
+          ),
+      });
+    };
+    // (17a) Old board on gate -> scheduled send transmits and finishes done.
+    const schOldOpId = await seedUnknownOp(editedWorking);
+    await run(
+      store,
+      `UPDATE gate_cloud_operations
+       SET status = 'verify_mismatch',
+           error_code = 'CLOUD_PARTIAL_APPLY',
+           error_detail = '{"recovery":"check_pull","reason":"third_state","boardWaitingForUser":true}'::jsonb
+       WHERE operation_id = $1`,
+      [schOldOpId],
+    );
+    const schOld = must(
+      await saveSchedule(store, GATE_PHONE, 'admin', {
+        days: [0, 1, 2, 3, 4, 5, 6],
+        time: '00:00',
+        actions: ['send'],
+        enabled: true,
+      }),
+    );
+    await withFakeSidecar(portalBase, async (url, fake) => {
+      fake.appliedProjection = portalAfter;
+      const sj = makeSchedJobs(url, baseFiles, editedWorking);
+      await sj.queueSchedule(schOld);
+      await waitForAppIdle({ ...modules, jobs: sj });
+      assert.equal(fake.applyCount, 1);
+      assert.equal(fake.transmitCount, 1);
+      const row = await one<{ last_result: string | null; last_error: string | null }>(
+        store,
+        'SELECT last_result, last_error FROM schedules WHERE id = $1',
+        [schOld.id],
+      );
+      assert.equal(row?.last_result, 'done', row?.last_error ?? '');
+    });
+
+    // (17b) Foreign board on gate -> scheduled send fails honestly with zero writes and zero transmit.
+    const schForeignOpId = await seedUnknownOp(editedWorking);
+    await run(
+      store,
+      `UPDATE gate_cloud_operations
+       SET status = 'verify_mismatch',
+           error_code = 'CLOUD_PARTIAL_APPLY',
+           error_detail = '{"recovery":"check_pull","reason":"third_state","boardWaitingForUser":true}'::jsonb
+       WHERE operation_id = $1`,
+      [schForeignOpId],
+    );
+    const schForeign = must(
+      await saveSchedule(store, GATE_PHONE, 'admin', {
+        days: [0, 1, 2, 3, 4, 5, 6],
+        time: '00:05',
+        actions: ['send'],
+        enabled: true,
+      }),
+    );
+    await withFakeSidecar(portalBase, async (url, fake) => {
+      const sj = makeSchedJobs(url, foreignEditBoard);
+      await sj.queueSchedule(schForeign);
+      await waitForAppIdle({ ...modules, jobs: sj });
+      assert.equal(fake.applyCount, 0);
+      assert.equal(fake.transmitCount, 0);
+      const row = await one<{ last_result: string | null; last_error: string | null }>(
+        store,
+        'SELECT last_result, last_error FROM schedules WHERE id = $1',
+        [schForeign.id],
+      );
+      assert.equal(row?.last_result, 'failed');
+      assert.match(row?.last_error ?? '', /neither the previous base nor the last send/i);
+    });
+
+    // 18. A -> send B unknown -> foreign board held -> user sets working back to A -> B arrives ->
+    // manual pull (once SOAP, once USB) settles verified via acceptSentPull so undo to A stays pending.
+    for (const via of ['soap', 'usb'] as const) {
+      const lateOpId = await seedUnknownOp(editedWorking);
+      await withFakeSidecar(portalBase, async (url) => {
+        const holdRes = await runOneClick({ pullResult: foreignEditBoard, sidecarUrl: url });
+        assert.equal(holdRes.job.state, 'failed');
+        assert.equal((await getCloudOperation(store, lateOpId))?.status, 'verify_mismatch');
+        await saveCacheFiles(store, GATE_PHONE, baseFiles, 255);
+        if (via === 'soap') {
+          const pj = makePullJobs(url, editedWorking);
+          const pc = await pj.acquireAccount(gate);
+          await pj.startPull(gate, 'residents', pc);
+          await waitForAppIdle({ ...modules, jobs: pj });
+          assert.equal(
+            pj.publicJobFor(gate, { isAdmin: true }).state,
+            'done',
+            pj.publicJobFor(gate, { isAdmin: true }).error,
+          );
+        } else {
+          const uj = makePullJobs(url, editedWorking);
+          const session = { user: 'admin', tokenHash: `tok-usb-${lateOpId}` };
+          const begun = await uj.beginLocalSync(gate, session, 'residents');
+          const imageB64 = series30Adapter.directory
+            .packLocalSyncImage(editedWorking)
+            .toString('base64');
+          const [status] = await uj.completeLocalSync(gate, session, begun.leaseId, { imageB64 });
+          assert.equal(status, 200);
+          await waitForAppIdle({ ...modules, jobs: uj });
+        }
+        assert.equal((await getCloudOperation(store, lateOpId))?.status, 'verified', via);
+        assert.equal(
+          must(await readBaseFiles(store, GATE_PHONE)).files['names.bin']?.equals(
+            must(editedWorking['names.bin']),
+          ),
+          true,
+          `${via}: base must hold B`,
+        );
+        assert.equal(
+          must(await readCacheFiles(store, GATE_PHONE))['names.bin']?.data.equals(
+            must(baseFiles['names.bin']),
+          ),
+          true,
+          `${via}: working copy must keep undo to A`,
+        );
+        assert.equal((await cacheStatus(store, GATE_PHONE)).edited, true, `${via}: undo pending`);
+      });
+    }
+
+    // 19. Public sendResult values across payload, History, mail, and webhook (including resident self-service notice).
+    const makeObservedJobs = (url: string, pullFirst: BoardFiles, pullSecond?: BoardFiles) => {
+      const mails: Array<{ subject: string; body: string; category?: string }> = [];
+      const webhooks: Array<{ event: string; payload: Record<string, unknown> }> = [];
+      let calls = 0;
+      const obsJobs = createJobs({
+        ...modules.context,
+        ...modules.editing,
+        ...modules.mail,
+        gateAlert: async (_phone, subject, body, category) => {
+          mails.push({ subject, body, category });
+          return { emailed: 0, pushed: 0 };
+        },
+        ...modules.push,
+        ...modules.snapshots,
+        ...modules.webhooks,
+        emitWebhook: (_phone, event, payload) => {
+          webhooks.push({ event, payload });
+        },
+        transportFor: (g) =>
+          createDkCloudOverlayTransport(
+            g,
+            {
+              ...makeDummyInner(baseFiles),
+              pull: async () => {
+                calls += 1;
+                return { files: calls > 1 && pullSecond ? pullSecond : pullFirst };
+              },
+            },
+            {
+              config: makeCloudConfig(url),
+              store,
+              client: createCloudSidecarClient({ sidecarUrl: url, sidecarToken: TEST_TOKEN }),
+              decodeWorking: decodeS30,
+              vocab: CAPTURED_VOCAB,
+              pollIntervalMs: 5,
+            },
+          ),
+      });
+      return { obsJobs, mails, webhooks };
+    };
+
+    // (19a) sent
+    await run(store, 'DELETE FROM gate_cloud_operations WHERE phone = $1', [GATE_PHONE]);
+    await saveCacheFiles(store, GATE_PHONE, baseFiles, 255);
+    await applyPull(store, GATE_PHONE, baseFiles, 255);
+    await saveCacheFiles(store, GATE_PHONE, editedWorking, 255);
+    await withFakeSidecar(portalBase, async (url, fake) => {
+      fake.appliedProjection = portalAfter;
+      const { obsJobs, mails, webhooks } = makeObservedJobs(url, editedWorking);
+      const claim = await obsJobs.acquireAccount(gate, { send: true });
+      const prep = await obsJobs.prepareGateSend(gate);
+      const job = await obsJobs.startSend(gate, prep, claim, { jobOrigin: 'web' });
+      await waitForAppIdle({ ...modules, jobs: obsJobs });
+      assert.equal(job.state, 'done', job.error);
+      assert.equal(job.sendResult, 'sent');
+      assert.equal(obsJobs.publicJobFor(gate, { isAdmin: true }).sendResult, 'sent');
+      assert.equal(
+        mails.some((m) => m.subject === 'Changes sent to gate'),
+        true,
+      );
+      assert.equal(webhooks[0]?.event, 'send.completed');
+      assert.equal(webhooks[0]?.payload.sendResult, 'sent');
+      const h = (await listHistory(store, GATE_PHONE))[0];
+      assert.equal(h?.action, 'send');
+      assert.equal(h?.result, 'done');
+      assert.ok(Array.isArray(h?.details) && h.details.length > 0);
+    });
+
+    // (19b) earlierSendArrived
+    await seedUnknownOp(editedWorking);
+    await withFakeSidecar(portalBase, async (url) => {
+      const { obsJobs, mails, webhooks } = makeObservedJobs(url, editedWorking);
+      const claim = await obsJobs.acquireAccount(gate, { send: true, allowTransmitUnknown: true });
+      const prep = await obsJobs.prepareGateSend(gate);
+      const job = await obsJobs.startSend(gate, prep, claim, { jobOrigin: 'web' });
+      await waitForAppIdle({ ...modules, jobs: obsJobs });
+      assert.equal(job.state, 'done', job.error);
+      assert.equal(job.sendResult, 'earlierSendArrived');
+      assert.equal(obsJobs.publicJobFor(gate, { isAdmin: true }).sendResult, 'earlierSendArrived');
+      assert.deepEqual(mails, []);
+      assert.equal(webhooks[0]?.event, 'pull.completed');
+      assert.equal(webhooks[0]?.payload.sendResult, 'earlierSendArrived');
+      const h = (await listHistory(store, GATE_PHONE))[0];
+      assert.equal(h?.action, 'pull');
+      assert.equal(h?.result, 'done');
+      assert.equal(h?.summary, 'Checked the last send: it had arrived.');
+      assert.equal(h?.details, undefined);
+    });
+
+    // (19c) earlierSendArrivedChangesLeft with residentSelfService -> admin waiting notice, not failure mail
+    await seedUnknownOp(editedWorking);
+    await saveCacheFiles(store, GATE_PHONE, twoEditsWorking, 255);
+    await withFakeSidecar(portalBase, async (url) => {
+      const { obsJobs, mails, webhooks } = makeObservedJobs(url, editedWorking);
+      const claim = await obsJobs.acquireAccount(gate, { send: true, allowTransmitUnknown: true });
+      const prep = await obsJobs.prepareGateSend(gate);
+      const job = await obsJobs.startSend(gate, prep, claim, { residentSelfService: true });
+      await waitForAppIdle({ ...modules, jobs: obsJobs });
+      assert.equal(job.state, 'failed');
+      assert.equal(job.sendResult, 'earlierSendArrivedChangesLeft');
+      assert.equal(
+        obsJobs.publicJobFor(gate, { isAdmin: true }).sendResult,
+        'earlierSendArrivedChangesLeft',
+      );
+      assert.equal(mails.length, 1);
+      assert.equal(mails[0]?.subject, 'Resident changes waiting to send');
+      assert.equal(
+        mails[0]?.body,
+        'Resident changes are waiting. Please review and click Send to gate.',
+      );
+      assert.equal(mails[0]?.category, 'residentChanges');
+      assert.equal(webhooks[0]?.event, 'pull.completed');
+      assert.equal(webhooks[0]?.payload.sendResult, 'earlierSendArrivedChangesLeft');
+      const h = (await listHistory(store, GATE_PHONE))[0];
+      assert.equal(h?.action, 'pull');
+      assert.equal(h?.result, 'done');
+      assert.equal(
+        h?.summary,
+        'Checked the last send: it had arrived. Remaining changes need confirmation.',
+      );
+      assert.equal(h?.error, undefined);
+      assert.equal(h?.details, undefined);
+    });
+
+    // (19d) stoppedBeforeSend
+    await seedUnknownOp(editedWorking);
+    await withFakeSidecar(portalBase, async (url) => {
+      const { obsJobs, mails, webhooks } = makeObservedJobs(url, foreignEditBoard);
+      const claim = await obsJobs.acquireAccount(gate, { send: true, allowTransmitUnknown: true });
+      const prep = await obsJobs.prepareGateSend(gate);
+      const job = await obsJobs.startSend(gate, prep, claim, { jobOrigin: 'web' });
+      await waitForAppIdle({ ...modules, jobs: obsJobs });
+      assert.equal(job.state, 'failed');
+      assert.equal(job.sendResult, 'stoppedBeforeSend');
+      assert.equal(obsJobs.publicJobFor(gate, { isAdmin: true }).sendResult, 'stoppedBeforeSend');
+      assert.equal(
+        mails.some((m) => m.subject === 'Send to gate failed'),
+        true,
+      );
+      assert.equal(webhooks[0]?.event, 'send.failed');
+      assert.equal(webhooks[0]?.payload.sendResult, 'stoppedBeforeSend');
+      const h = (await listHistory(store, GATE_PHONE))[0];
+      assert.equal(h?.action, 'send');
+      assert.equal(h?.result, 'failed');
+      assert.equal(h?.summary, 'Send stopped before anything was sent');
+      assert.ok(h?.error);
+      assert.equal(h?.details, undefined);
+    });
+
+    // (19e) makeRequest rejection before run still emits stoppedBeforeSend without sent details
+    await run(store, 'DELETE FROM gate_cloud_operations WHERE phone = $1', [GATE_PHONE]);
+    await saveCacheFiles(store, GATE_PHONE, baseFiles, 255);
+    await applyPull(store, GATE_PHONE, baseFiles, 255);
+    await saveCacheFiles(store, GATE_PHONE, editedWorking, 255);
+    await withFakeSidecar(portalBase, async (url) => {
+      const { obsJobs, mails, webhooks } = makeObservedJobs(url, editedWorking);
+      const claim = await obsJobs.acquireAccount(gate, { send: true });
+      const prep = await obsJobs.prepareGateSend(gate);
+      const noCredsGate = { ...gate, user: '', password: '', dksUser: '', dksPassword: '' };
+      const job = await obsJobs.startSend(noCredsGate, prep, claim, { jobOrigin: 'web' });
+      await waitForAppIdle({ ...modules, jobs: obsJobs });
+      assert.equal(job.state, 'failed');
+      assert.equal(job.sendResult, 'stoppedBeforeSend');
+      assert.equal(obsJobs.publicJobFor(gate, { isAdmin: true }).sendResult, 'stoppedBeforeSend');
+      assert.equal(
+        mails.some((m) => m.subject === 'Send to gate failed'),
+        true,
+      );
+      assert.equal(webhooks[0]?.event, 'send.failed');
+      assert.equal(webhooks[0]?.payload.sendResult, 'stoppedBeforeSend');
+      const h = (await listHistory(store, GATE_PHONE))[0];
+      assert.equal(h?.action, 'send');
+      assert.equal(h?.result, 'failed');
+      assert.equal(h?.summary, 'Send stopped before anything was sent');
+      assert.ok(h?.error);
+      assert.equal(h?.details, undefined);
+    });
+
+    // 20. Authoritative stoppedBeforeSend from real push() outcomes (not a callback before apply).
+    // (20a) Sidecar cancels with zero steps -> stoppedBeforeSend.
+    await run(store, 'DELETE FROM gate_cloud_operations WHERE phone = $1', [GATE_PHONE]);
+    await saveCacheFiles(store, GATE_PHONE, baseFiles, 255);
+    await applyPull(store, GATE_PHONE, baseFiles, 255);
+    await saveCacheFiles(store, GATE_PHONE, editedWorking, 255);
+    await withFakeSidecar(portalBase, async (url, fake) => {
+      fake.applyError = {
+        code: 'CANCELLED',
+        message: 'Cancelled',
+        cancelled: true,
+        appliedSteps: [],
+      };
+      const { obsJobs } = makeObservedJobs(url, baseFiles);
+      const claim = await obsJobs.acquireAccount(gate, { send: true });
+      const prep = await obsJobs.prepareGateSend(gate);
+      const job = await obsJobs.startSend(gate, prep, claim, { jobOrigin: 'web' });
+      await waitForAppIdle({ ...modules, jobs: obsJobs });
+      assert.equal(job.state, 'failed');
+      assert.equal(job.sendResult, 'stoppedBeforeSend');
+      const h = (await listHistory(store, GATE_PHONE))[0];
+      assert.equal(h?.summary, 'Send stopped before anything was sent');
+      assert.ok(h?.error);
+      assert.equal(h?.details, undefined);
+    });
+
+    // (20b) Portal drift before step one -> stoppedBeforeSend.
+    await run(store, 'DELETE FROM gate_cloud_operations WHERE phone = $1', [GATE_PHONE]);
+    const driftedPortal = makeSynthPortal({
+      overrides: {
+        residents: [
+          makePortalResident({
+            id: 'res-101',
+            directoryCode: '101',
+            name: 'PORTAL DRIFT',
+            areaCode: '',
+            phone: '555-0100',
+            entryCode: '',
+            securityLevel: '01',
+            elevatorRefno: '1',
+            cards: [{ device: '00508', notes: '' }],
+          }),
+        ],
+      },
+    });
+    await withFakeSidecar(driftedPortal, async (url) => {
+      const { obsJobs } = makeObservedJobs(url, baseFiles);
+      const claim = await obsJobs.acquireAccount(gate, { send: true });
+      const prep = await obsJobs.prepareGateSend(gate);
+      const job = await obsJobs.startSend(gate, prep, claim, { jobOrigin: 'web' });
+      await waitForAppIdle({ ...modules, jobs: obsJobs });
+      assert.equal(job.state, 'failed');
+      assert.equal(job.sendResult, 'stoppedBeforeSend');
+    });
+
+    // (20c) Zero-step retry refused before transmit (post-apply mismatch with 0 applied steps) -> stoppedBeforeSend.
+    await run(store, 'DELETE FROM gate_cloud_operations WHERE phone = $1', [GATE_PHONE]);
+    await saveCacheFiles(store, GATE_PHONE, baseFiles, 255);
+    await applyPull(store, GATE_PHONE, baseFiles, 255);
+    await saveCacheFiles(store, GATE_PHONE, baseFiles, 255);
+    const zeroRetryId = crypto.randomUUID();
+    const pastRetryFence = new Date(Date.now() - 60_000);
+    await createPreflightOperation(store, {
+      operationId: zeroRetryId,
+      phone: GATE_PHONE,
+      accountLockKey: ACCOUNT_KEY,
+      entrySystemId: ENTRY_ID,
+      accountFenceUntil: pastRetryFence,
+      actor: 'admin',
+      jobOrigin: 'web',
+      baseMode: 255,
+      workingMode: 255,
+      nonBinaryIntent: null,
+    });
+    await beginApplying(store, {
+      operationId: zeroRetryId,
+      transferMode: 'full',
+      accountFenceUntil: pastRetryFence,
+      preparedAt: new Date(Date.now() - 5_000),
+      actor: 'admin',
+      jobOrigin: 'web',
+      baseMode: 255,
+      workingMode: 255,
+      nonBinaryIntent: null,
+      stepPlan: [],
+      baseFiles,
+      workingFiles: baseFiles,
+      snapshot: { reason: 'pre_apply', projection: portalBase },
+    });
+    await markPartialApply(store, zeroRetryId, { errorCode: 'CLOUD_PARTIAL_APPLY' });
+    await withFakeSidecar(portalBase, async (url, fake) => {
+      fake.appliedProjection = driftedPortal;
+      const { obsJobs } = makeObservedJobs(url, baseFiles);
+      const claim = await obsJobs.acquireAccount(gate, { send: true });
+      const prep = await obsJobs.prepareGateSend(gate);
+      const job = await obsJobs.startSend(gate, prep, claim, { jobOrigin: 'web' });
+      await waitForAppIdle({ ...modules, jobs: obsJobs });
+      assert.equal(job.state, 'failed');
+      assert.equal(job.sendResult, 'stoppedBeforeSend');
+      assert.equal(fake.transmitCount, 0);
+    });
+
+    // (20d) Partial write (appliedSteps >= 1) -> sendResult absent.
+    await run(store, 'DELETE FROM gate_cloud_operations WHERE phone = $1', [GATE_PHONE]);
+    await saveCacheFiles(store, GATE_PHONE, baseFiles, 255);
+    await applyPull(store, GATE_PHONE, baseFiles, 255);
+    await saveCacheFiles(store, GATE_PHONE, editedWorking, 255);
+    await withFakeSidecar(portalBase, async (url, fake) => {
+      fake.applyError = {
+        code: 'STEP_FAILED',
+        message: 'Mid-apply failure',
+        appliedSteps: [
+          {
+            stepId: 's1',
+            kind: 'update_resident',
+            status: 'applied',
+            at: new Date().toISOString(),
+          },
+        ],
+      };
+      const { obsJobs } = makeObservedJobs(url, baseFiles);
+      const claim = await obsJobs.acquireAccount(gate, { send: true });
+      const prep = await obsJobs.prepareGateSend(gate);
+      const job = await obsJobs.startSend(gate, prep, claim, { jobOrigin: 'web' });
+      await waitForAppIdle({ ...modules, jobs: obsJobs });
+      assert.equal(job.state, 'failed');
+      assert.equal(job.sendResult, undefined);
+      const h = (await listHistory(store, GATE_PHONE))[0];
+      assert.equal(h?.summary, 'Send to gate failed');
+      assert.equal(h?.details, undefined);
+    });
+
+    // (20e) Untyped error (claim loss) inside push() after apply -> sendResult absent (never stoppedBeforeSend).
+    await run(store, 'DELETE FROM gate_cloud_operations WHERE phone = $1', [GATE_PHONE]);
+    await saveCacheFiles(store, GATE_PHONE, baseFiles, 255);
+    await applyPull(store, GATE_PHONE, baseFiles, 255);
+    await saveCacheFiles(store, GATE_PHONE, editedWorking, 255);
+    await withFakeSidecar(portalBase, async (url, fake) => {
+      fake.appliedProjection = portalAfter;
+      const lossJobs = createJobs({
+        ...modules.context,
+        ...modules.editing,
+        ...modules.mail,
+        ...modules.push,
+        ...modules.snapshots,
+        ...modules.webhooks,
+        transportFor: (g) => {
+          const inner = createDkCloudOverlayTransport(
+            g,
+            {
+              ...makeDummyInner(baseFiles),
+              pull: async () => ({ files: baseFiles }),
+            },
+            {
+              config: makeCloudConfig(url),
+              store,
+              client: createCloudSidecarClient({ sidecarUrl: url, sidecarToken: TEST_TOKEN }),
+              decodeWorking: decodeS30,
+              vocab: CAPTURED_VOCAB,
+              pollIntervalMs: 5,
+            },
+          );
+          return {
+            kind: inner.kind,
+            planSend: (ctx) => inner.planSend(ctx),
+            pull: (what, req, opts) => inner.pull(what, req, opts),
+            checkRelays: (opts) => inner.checkRelays(opts),
+            controlRelays: (desired, opts) => inner.controlRelays(desired, opts),
+            push: async (req, opts) => {
+              const wrappedOpts = {
+                ...opts,
+                confirmOwner: async () => {
+                  if (fake.applyCount >= 1) throw new Error('Lost job claim after apply');
+                  await opts.confirmOwner?.();
+                },
+              };
+              return inner.push(req, wrappedOpts);
+            },
+          };
+        },
+      });
+      const claim = await lossJobs.acquireAccount(gate, { send: true });
+      const prep = await lossJobs.prepareGateSend(gate);
+      const job = await lossJobs.startSend(gate, prep, claim, { jobOrigin: 'web' });
+      await waitForAppIdle({ ...modules, jobs: lossJobs });
+      assert.equal(job.state, 'failed');
+      assert.equal(fake.applyCount, 1);
+      assert.equal(job.sendResult, undefined);
+    });
+
+    // 21. Resident active entry-code notice: A -> send B unknown -> resident changes to C -> B arrives:
+    // NO active notice for C; once C is sent and verified, EXACTLY ONE active notice.
+    const makeCodeBoard = (entryCode: string): BoardFiles => {
+      const bufs = {
+        names: Buffer.from(must(baseFiles['names.bin'])),
+        phone: Buffer.from(must(baseFiles['phone.bin'])),
+        cards: Buffer.from(must(baseFiles['cards.bin'])),
+        areaCodeMode: 255 as const,
+      };
+      writeResidentEntry(bufs, 0, {
+        code: '101',
+        name: 'ALICE',
+        phone: '5550100',
+        entryCode,
+      });
+      return buffersToFiles(bufs);
+    };
+    const boardA = makeCodeBoard('1111');
+    const boardB = makeCodeBoard('2222');
+    const boardC = makeCodeBoard('3333');
+    const portalCode = (entryCode: string) =>
+      makeSynthPortal({
+        overrides: {
+          residents: [
+            makePortalResident({
+              id: 'res-101',
+              directoryCode: '101',
+              name: 'ALICE',
+              areaCode: '',
+              phone: '555-0100',
+              entryCode,
+              securityLevel: '01',
+              elevatorRefno: '1',
+              cards: [{ device: '00508', notes: '' }],
+            }),
+          ],
+        },
+      });
+    await run(store, 'DELETE FROM gate_cloud_operations WHERE phone = $1', [GATE_PHONE]);
+    await saveCacheFiles(store, GATE_PHONE, boardA, 255);
+    await applyPull(store, GATE_PHONE, boardA, 255);
+    await saveCacheFiles(store, GATE_PHONE, boardB, 255);
+    const codeOpId = crypto.randomUUID();
+    const pastCodeFence = new Date(Date.now() - 60_000);
+    await createPreflightOperation(store, {
+      operationId: codeOpId,
+      phone: GATE_PHONE,
+      accountLockKey: ACCOUNT_KEY,
+      entrySystemId: ENTRY_ID,
+      accountFenceUntil: pastCodeFence,
+      actor: 'admin',
+      jobOrigin: 'web',
+      baseMode: 255,
+      workingMode: 255,
+      nonBinaryIntent: null,
+    });
+    await beginApplying(store, {
+      operationId: codeOpId,
+      transferMode: 'full',
+      accountFenceUntil: pastCodeFence,
+      preparedAt: new Date(Date.now() - 5_000),
+      actor: 'admin',
+      jobOrigin: 'web',
+      baseMode: 255,
+      workingMode: 255,
+      nonBinaryIntent: null,
+      stepPlan: [],
+      baseFiles: boardA,
+      workingFiles: boardB,
+      snapshot: { reason: 'pre_apply', projection: portalCode('1111') },
+    });
+    await markTransmitPending(store, codeOpId, { accountFenceUntil: pastCodeFence });
+    await markTransmitting(store, codeOpId);
+    await run(
+      store,
+      `UPDATE gate_cloud_operations SET status = 'transmit_unknown', account_fence_until = $2 WHERE operation_id = $1`,
+      [codeOpId, pastCodeFence.toISOString()],
+    );
+    // Resident changes entry code to C while B is unknown.
+    await saveCacheFiles(store, GATE_PHONE, boardC, 255);
+
+    await run(
+      store,
+      `INSERT INTO users (username, password_hash, email, dark, must_change, created_at, created_by, sign_ins)
+       VALUES ('res-notice-user', 'hash', 'res@example.com', FALSE, FALSE, NOW(), 'test', 0)
+       ON CONFLICT (username) DO NOTHING`,
+    );
+    await run(
+      store,
+      `INSERT INTO resident_portal (phone, code, enabled, username, updated_at)
+       VALUES ($1, '101', TRUE, 'res-notice-user', NOW())
+       ON CONFLICT (phone, code) DO UPDATE SET enabled = TRUE, username = 'res-notice-user', updated_at = NOW()`,
+      [GATE_PHONE],
+    );
+    const activeNotices: string[] = [];
+    const codeMail = createMail({
+      ...modules.context,
+      pushUserNotice: async (_username, _title, body) => {
+        if (body.includes('now active on the gate')) activeNotices.push('101');
+      },
+    });
+    const makeCodeJobs = (url: string, pullFiles: BoardFiles) =>
+      createJobs({
+        ...modules.context,
+        ...modules.editing,
+        ...modules.mail,
+        notifyResidentCodeChanged: codeMail.notifyResidentCodeChanged,
+        ...modules.push,
+        ...modules.snapshots,
+        ...modules.webhooks,
+        transportFor: (g) =>
+          createDkCloudOverlayTransport(
+            g,
+            {
+              ...makeDummyInner(boardA),
+              pull: async () => ({ files: pullFiles }),
+            },
+            {
+              config: makeCloudConfig(url),
+              store,
+              client: createCloudSidecarClient({ sidecarUrl: url, sidecarToken: TEST_TOKEN }),
+              decodeWorking: decodeS30,
+              vocab: CAPTURED_VOCAB,
+              pollIntervalMs: 5,
+            },
+          ),
+      });
+
+    await withFakeSidecar(portalCode('2222'), async (url, fake) => {
+      // B arrives while resident's working copy is C -> NO active notice for C.
+      const arriveJobs = makeCodeJobs(url, boardB);
+      const arriveClaim = await arriveJobs.acquireAccount(gate, {
+        send: true,
+        allowTransmitUnknown: true,
+      });
+      const arrivePrep = await arriveJobs.prepareGateSend(gate);
+      const arriveJob = await arriveJobs.startSend(gate, arrivePrep, arriveClaim, {
+        jobOrigin: 'web',
+      });
+      await waitForAppIdle({ ...modules, jobs: arriveJobs });
+      assert.equal(arriveJob.sendResult, 'earlierSendArrivedChangesLeft');
+      assert.deepEqual(activeNotices, []);
+
+      // Now C is sent and verified -> EXACTLY ONE active notice for 101.
+      fake.appliedProjection = portalCode('3333');
+      const sendCJobs = makeCodeJobs(url, boardC);
+      const sendCClaim = await sendCJobs.acquireAccount(gate, { send: true });
+      const sendCPrep = await sendCJobs.prepareGateSend(gate);
+      const sendCJob = await sendCJobs.startSend(gate, sendCPrep, sendCClaim, {
+        jobOrigin: 'web',
+      });
+      await waitForAppIdle({ ...modules, jobs: sendCJobs });
+      assert.equal(sendCJob.sendResult, 'sent', sendCJob.error);
+      assert.deepEqual(activeNotices, ['101']);
+    });
+
+    // (20f) Preflight projection error -> stoppedBeforeSend.
+    await run(store, 'DELETE FROM gate_cloud_operations WHERE phone = $1', [GATE_PHONE]);
+    await saveCacheFiles(store, GATE_PHONE, baseFiles, 255);
+    await applyPull(store, GATE_PHONE, baseFiles, 255);
+    await saveCacheFiles(store, GATE_PHONE, editedWorking, 255);
+    await withFakeSidecar(portalBase, async (url, fake) => {
+      fake.failPreflightProjection = true;
+      const { obsJobs } = makeObservedJobs(url, baseFiles);
+      const claim = await obsJobs.acquireAccount(gate, { send: true });
+      const prep = await obsJobs.prepareGateSend(gate);
+      const job = await obsJobs.startSend(gate, prep, claim, { jobOrigin: 'web' });
+      await waitForAppIdle({ ...modules, jobs: obsJobs });
+      assert.equal(job.state, 'failed');
+      assert.equal(job.sendResult, 'stoppedBeforeSend');
+    });
+
+    // (20g) confirmOwner loss during preflight -> stoppedBeforeSend.
+    await run(store, 'DELETE FROM gate_cloud_operations WHERE phone = $1', [GATE_PHONE]);
+    await withFakeSidecar(portalBase, async (url, fake) => {
+      const preflightLossJobs = createJobs({
+        ...modules.context,
+        ...modules.editing,
+        ...modules.mail,
+        ...modules.push,
+        ...modules.snapshots,
+        ...modules.webhooks,
+        transportFor: (g) => {
+          const inner = createDkCloudOverlayTransport(
+            g,
+            { ...makeDummyInner(baseFiles), pull: async () => ({ files: baseFiles }) },
+            {
+              config: makeCloudConfig(url),
+              store,
+              client: createCloudSidecarClient({ sidecarUrl: url, sidecarToken: TEST_TOKEN }),
+              decodeWorking: decodeS30,
+              vocab: CAPTURED_VOCAB,
+              pollIntervalMs: 5,
+            },
+          );
+          return {
+            kind: inner.kind,
+            planSend: (ctx) => inner.planSend(ctx),
+            pull: (what, req, opts) => inner.pull(what, req, opts),
+            checkRelays: (opts) => inner.checkRelays(opts),
+            controlRelays: (desired, opts) => inner.controlRelays(desired, opts),
+            push: async (req, opts) => {
+              let calls = 0;
+              return inner.push(req, {
+                ...opts,
+                confirmOwner: async () => {
+                  calls += 1;
+                  if (calls === 1 && fake.applyCount === 0) {
+                    throw new Error('Lost job claim in preflight');
+                  }
+                  await opts.confirmOwner?.();
+                },
+              });
+            },
+          };
+        },
+      });
+      const claim = await preflightLossJobs.acquireAccount(gate, { send: true });
+      const prep = await preflightLossJobs.prepareGateSend(gate);
+      const job = await preflightLossJobs.startSend(gate, prep, claim, { jobOrigin: 'web' });
+      await waitForAppIdle({ ...modules, jobs: preflightLossJobs });
+      assert.equal(job.state, 'failed');
+      assert.equal(fake.applyCount, 0);
+      assert.equal(job.sendResult, 'stoppedBeforeSend');
+    });
+
+    // (20h) Failed plain SOAP send (non-cloud) -> History says "Send to gate failed" with no sent details.
+    const plainGate = { ...gate, dkCloudEnabled: false, dkCloudEntrySystemId: undefined };
+    const soapFailJobs = createJobs({
+      ...modules.context,
+      ...modules.editing,
+      ...modules.mail,
+      ...modules.push,
+      ...modules.snapshots,
+      ...modules.webhooks,
+      transportFor: () => ({
+        ...makeDummyInner(baseFiles),
+        push: async () => {
+          throw new Error('SOAP send refused');
+        },
+      }),
+    });
+    const soapClaim = await soapFailJobs.acquireAccount(plainGate, { send: true });
+    const soapPrep = await soapFailJobs.prepareGateSend(plainGate);
+    const soapJob = await soapFailJobs.startSend(plainGate, soapPrep, soapClaim, {
+      jobOrigin: 'web',
+    });
+    await waitForAppIdle({ ...modules, jobs: soapFailJobs });
+    assert.equal(soapJob.state, 'failed');
+    assert.equal(soapJob.sendResult, undefined);
+    const soapHist = (await listHistory(store, GATE_PHONE))[0];
+    assert.equal(soapHist?.action, 'send');
+    assert.equal(soapHist?.result, 'failed');
+    assert.equal(soapHist?.summary, 'Send to gate failed');
+    assert.equal(soapHist?.details, undefined);
+
+    // (21b) Real notifyResidentCodeChanged dispatch check: reroll before dispatch & unreadable working copy send no notice.
+    await run(
+      store,
+      `INSERT INTO users (username, password_hash, email, dark, must_change, created_at, created_by, sign_ins)
+       VALUES ('res-notice-user', 'hash', 'res@example.com', FALSE, FALSE, NOW(), 'test', 0)
+       ON CONFLICT (username) DO NOTHING`,
+    );
+    await run(
+      store,
+      `INSERT INTO resident_portal (phone, code, enabled, username, updated_at)
+       VALUES ($1, '101', TRUE, 'res-notice-user', NOW())
+       ON CONFLICT (phone, code) DO UPDATE SET enabled = TRUE, username = 'res-notice-user', updated_at = NOW()`,
+      [GATE_PHONE],
+    );
+    const pushedNotices: string[] = [];
+    const realMail = createMail({
+      ...modules.context,
+      pushUserNotice: async (username, _title, body) => {
+        pushedNotices.push(`${username}: ${body}`);
+      },
+    });
+    // Working copy holds 3333 -> notice fires for verified 3333, NOT for stale 2222.
+    await saveCacheFiles(store, GATE_PHONE, boardC, 255);
+    await realMail.notifyResidentCodeChanged(GATE_PHONE, '101', {
+      synced: true,
+      verifiedEntryCode: '2222',
+    });
+    assert.deepEqual(pushedNotices, []);
+    await realMail.notifyResidentCodeChanged(GATE_PHONE, '101', {
+      synced: true,
+      verifiedEntryCode: '3333',
+    });
+    assert.equal(pushedNotices.length, 1);
+    assert.match(pushedNotices[0] ?? '', /now active on the gate/);
+    // Unreadable / missing working resident row -> no notice.
+    await run(store, 'DELETE FROM gate_residents WHERE phone = $1', [GATE_PHONE]);
+    await realMail.notifyResidentCodeChanged(GATE_PHONE, '101', {
+      synced: true,
+      verifiedEntryCode: '3333',
+    });
+    assert.equal(pushedNotices.length, 1);
+
+    // (20i) Card-note error in preflight -> stoppedBeforeSend.
+    await run(store, 'DELETE FROM gate_cloud_operations WHERE phone = $1', [GATE_PHONE]);
+    await saveCacheFiles(store, GATE_PHONE, baseFiles, 255);
+    await applyPull(store, GATE_PHONE, baseFiles, 255);
+    let no101Bufs = makeEmptyBuffers(255);
+    writeRawSettingBytes(no101Bufs, 0, [1, 2, 3, 4]);
+    const no101Settings: Record<string, string> = {};
+    for (let lvl = 2; lvl <= 30; lvl++) {
+      for (const tz of [1, 2, 3, 4] as const) {
+        no101Settings[`sec${lvl}tz${tz}Relays`] = '0'.repeat(19);
+        no101Settings[`sec${lvl}tz${tz}Floors`] = '';
+      }
+    }
+    no101Bufs = applyBoardSettings(no101Bufs, no101Settings);
+    writeResidentEntry(no101Bufs, 0, { code: '900', name: 'PLUMBER', vendor: true });
+    const no101Raw = buffersToFiles(no101Bufs);
+    const no101Files: BoardFiles = {
+      'names.bin': must(no101Raw['names.bin']),
+      'phone.bin': must(no101Raw['phone.bin']),
+      'cards.bin': must(no101Raw['cards.bin']),
+    };
+    await saveCacheFiles(store, GATE_PHONE, no101Files, 255);
+    await withFakeSidecar(portalBase, async (url, fake) => {
+      fake.failPreflightCardNotes = true;
+      const { obsJobs } = makeObservedJobs(url, baseFiles);
+      const claim = await obsJobs.acquireAccount(gate, { send: true });
+      const prep = await obsJobs.prepareGateSend(gate);
+      const job = await obsJobs.startSend(gate, prep, claim, { jobOrigin: 'web' });
+      await waitForAppIdle({ ...modules, jobs: obsJobs });
+      assert.equal(job.state, 'failed');
+      assert.equal(fake.applyCount, 0);
+      assert.equal(job.sendResult, 'stoppedBeforeSend');
+    });
+
+    // (20j) confirmOwner loss on a zero-step retry right before transmit -> stoppedBeforeSend.
+    await run(store, 'DELETE FROM gate_cloud_operations WHERE phone = $1', [GATE_PHONE]);
+    await saveCacheFiles(store, GATE_PHONE, baseFiles, 255);
+    await applyPull(store, GATE_PHONE, baseFiles, 255);
+    await saveCacheFiles(store, GATE_PHONE, baseFiles, 255);
+    const zeroConfirmLossId = crypto.randomUUID();
+    const pastZeroLossFence = new Date(Date.now() - 60_000);
+    await createPreflightOperation(store, {
+      operationId: zeroConfirmLossId,
+      phone: GATE_PHONE,
+      accountLockKey: ACCOUNT_KEY,
+      entrySystemId: ENTRY_ID,
+      accountFenceUntil: pastZeroLossFence,
+      actor: 'admin',
+      jobOrigin: 'web',
+      baseMode: 255,
+      workingMode: 255,
+      nonBinaryIntent: null,
+    });
+    await beginApplying(store, {
+      operationId: zeroConfirmLossId,
+      transferMode: 'full',
+      accountFenceUntil: pastZeroLossFence,
+      preparedAt: new Date(Date.now() - 5_000),
+      actor: 'admin',
+      jobOrigin: 'web',
+      baseMode: 255,
+      workingMode: 255,
+      nonBinaryIntent: null,
+      stepPlan: [],
+      baseFiles,
+      workingFiles: baseFiles,
+      snapshot: { reason: 'pre_apply', projection: portalBase },
+    });
+    await markPartialApply(store, zeroConfirmLossId, { errorCode: 'CLOUD_PARTIAL_APPLY' });
+    await withFakeSidecar(portalBase, async (url, fake) => {
+      const zeroLossJobs = createJobs({
+        ...modules.context,
+        ...modules.editing,
+        ...modules.mail,
+        ...modules.push,
+        ...modules.snapshots,
+        ...modules.webhooks,
+        transportFor: (g) => {
+          const inner = createDkCloudOverlayTransport(
+            g,
+            { ...makeDummyInner(baseFiles), pull: async () => ({ files: baseFiles }) },
+            {
+              config: makeCloudConfig(url),
+              store,
+              client: createCloudSidecarClient({ sidecarUrl: url, sidecarToken: TEST_TOKEN }),
+              decodeWorking: decodeS30,
+              vocab: CAPTURED_VOCAB,
+              pollIntervalMs: 5,
+            },
+          );
+          return {
+            kind: inner.kind,
+            planSend: (ctx) => inner.planSend(ctx),
+            pull: (what, req, opts) => inner.pull(what, req, opts),
+            checkRelays: (opts) => inner.checkRelays(opts),
+            controlRelays: (desired, opts) => inner.controlRelays(desired, opts),
+            push: async (req, opts) => {
+              let calls = 0;
+              return inner.push(req, {
+                ...opts,
+                confirmOwner: async () => {
+                  calls += 1;
+                  if (calls >= 2 && fake.applyCount >= 1 && fake.transmitCount === 0) {
+                    throw new Error('Lost job claim on zero-step retry before transmit');
+                  }
+                  await opts.confirmOwner?.();
+                },
+              });
+            },
+          };
+        },
+      });
+      const claim = await zeroLossJobs.acquireAccount(gate, { send: true });
+      const prep = await zeroLossJobs.prepareGateSend(gate);
+      const job = await zeroLossJobs.startSend(gate, prep, claim, { jobOrigin: 'web' });
+      await waitForAppIdle({ ...modules, jobs: zeroLossJobs });
+      assert.equal(job.state, 'failed');
+      assert.equal(fake.applyCount, 1);
+      assert.equal(fake.transmitCount, 0);
+      assert.equal(job.sendResult, 'stoppedBeforeSend');
+    });
+
+    // (21c) Second resident rerolls while the first notice is being dispatched -> only first gets active notice.
+    const makeTwoResBoard = (code1: string, code2: string): BoardFiles => {
+      let bufs = makeEmptyBuffers(255);
+      writeRawSettingBytes(bufs, 0, [1, 2, 3, 4]);
+      const twoSettings: Record<string, string> = {};
+      for (let lvl = 2; lvl <= 30; lvl++) {
+        for (const tz of [1, 2, 3, 4] as const) {
+          twoSettings[`sec${lvl}tz${tz}Relays`] = '0'.repeat(19);
+          twoSettings[`sec${lvl}tz${tz}Floors`] = '';
+        }
+      }
+      bufs = applyBoardSettings(bufs, twoSettings);
+      writeResidentEntry(bufs, 0, {
+        code: '101',
+        name: 'ALICE',
+        phone: '5550100',
+        entryCode: code1,
+        cards: [508],
+      });
+      writeResidentEntry(bufs, 1, {
+        code: '102',
+        name: 'BOB',
+        phone: '5550101',
+        entryCode: code2,
+      });
+      writeResidentEntry(bufs, 2, { code: '900', name: 'PLUMBER', vendor: true });
+      const raw = buffersToFiles(bufs);
+      return {
+        'names.bin': must(raw['names.bin']),
+        'phone.bin': must(raw['phone.bin']),
+        'cards.bin': must(raw['cards.bin']),
+      };
+    };
+    const twoBase = makeTwoResBoard('1111', '1112');
+    const twoEdited = makeTwoResBoard('2222', '2223');
+    const makeTwoPortal = (code1: string, code2: string) =>
+      makeSynthPortal({
+        overrides: {
+          residents: [
+            makePortalResident({
+              id: 'res-101',
+              directoryCode: '101',
+              name: 'ALICE',
+              areaCode: '',
+              phone: '555-0100',
+              entryCode: code1,
+              securityLevel: '01',
+              elevatorRefno: '1',
+              cards: [{ device: '00508', notes: '' }],
+            }),
+            makePortalResident({
+              id: 'res-102',
+              directoryCode: '102',
+              name: 'BOB',
+              areaCode: '',
+              phone: '555-0101',
+              entryCode: code2,
+              securityLevel: '01',
+              elevatorRefno: '1',
+              cards: [],
+            }),
+          ],
+        },
+      });
+    await run(store, 'DELETE FROM gate_cloud_operations WHERE phone = $1', [GATE_PHONE]);
+    await saveCacheFiles(store, GATE_PHONE, twoBase, 255);
+    await applyPull(store, GATE_PHONE, twoBase, 255);
+    await saveCacheFiles(store, GATE_PHONE, twoEdited, 255);
+    await run(
+      store,
+      `INSERT INTO users (username, password_hash, email, dark, must_change, created_at, created_by, sign_ins)
+       VALUES ('res-notice-user-2', 'hash', 'res2@example.com', FALSE, FALSE, NOW(), 'test', 0)
+       ON CONFLICT (username) DO NOTHING`,
+    );
+    await run(
+      store,
+      `INSERT INTO resident_portal (phone, code, enabled, username, updated_at)
+       VALUES ($1, '102', TRUE, 'res-notice-user-2', NOW())
+       ON CONFLICT (phone, code) DO UPDATE SET enabled = TRUE, username = 'res-notice-user-2', updated_at = NOW()`,
+      [GATE_PHONE],
+    );
+    await run(store, `DELETE FROM emails WHERE to_addr IN ('res@example.com', 'res2@example.com')`);
+    const midLoopNotices: string[] = [];
+    const midLoopSentEmails: string[] = [];
+    const midLoopMail = createMail({
+      ...modules.context,
+      mailer: {
+        sendMail: async (msg) => {
+          midLoopSentEmails.push(msg.to);
+        },
+      },
+      pushUserNotice: async (username, _title, body) => {
+        if (!body.includes('now active on the gate')) return;
+        midLoopNotices.push(username);
+        if (username === 'res-notice-user') {
+          await run(
+            store,
+            `UPDATE gate_residents SET entry_code = '8888'
+             WHERE phone = $1 AND directory_code = '101'`,
+            [GATE_PHONE],
+          );
+          await run(
+            store,
+            `UPDATE gate_residents SET entry_code = '9999'
+             WHERE phone = $1 AND directory_code = '102'`,
+            [GATE_PHONE],
+          );
+        }
+      },
+    });
+    await withFakeSidecar(makeTwoPortal('1111', '1112'), async (url, fake) => {
+      fake.appliedProjection = makeTwoPortal('2222', '2223');
+      const midLoopJobs = createJobs({
+        ...modules.context,
+        ...modules.editing,
+        ...modules.mail,
+        notifyResidentCodeChanged: midLoopMail.notifyResidentCodeChanged,
+        ...modules.push,
+        ...modules.snapshots,
+        ...modules.webhooks,
+        transportFor: (g) =>
+          createDkCloudOverlayTransport(
+            g,
+            { ...makeDummyInner(twoBase), pull: async () => ({ files: twoEdited }) },
+            {
+              config: makeCloudConfig(url),
+              store,
+              client: createCloudSidecarClient({ sidecarUrl: url, sidecarToken: TEST_TOKEN }),
+              decodeWorking: decodeS30,
+              vocab: CAPTURED_VOCAB,
+              pollIntervalMs: 5,
+            },
+          ),
+      });
+      const claim = await midLoopJobs.acquireAccount(gate, { send: true });
+      const prep = await midLoopJobs.prepareGateSend(gate);
+      const job = await midLoopJobs.startSend(gate, prep, claim, { jobOrigin: 'web' });
+      await waitForAppIdle({ ...modules, jobs: midLoopJobs });
+      assert.equal(job.sendResult, 'sent', job.error);
+      assert.deepEqual(midLoopNotices, ['res-notice-user']);
+      const queued = await all<{ to_addr: string }>(
+        store,
+        `SELECT to_addr FROM emails WHERE to_addr IN ('res@example.com', 'res2@example.com')`,
+      );
+      assert.deepEqual(queued, []);
+      assert.deepEqual(midLoopSentEmails, []);
+    });
   }),
 );

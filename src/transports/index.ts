@@ -140,16 +140,22 @@ export * from './bridge-stream.ts';
 export {
   DkCloudOperationError,
   DkCloudOverlayTransport,
+  classifyPulledBoard,
   createDkCloudOverlayTransport,
+  formatBoardDiffSummary,
+  formatFenceRetryTime,
   isAllowedJobErrorCode,
+  isConnectionFailure,
   recoverCloudOperation,
   sanitizeConflicts,
   settleCloudVerification,
+  UNKNOWN_OUTCOME_ADVICE,
   type CloudSendMeta,
   type DecodeWorkingFn,
   type DkCloudTransportDeps,
   type PrepareSendFn,
   type PreparedSendFiles,
+  type PulledBoardMatch,
   type RecoverCloudOperationInput,
   type SettleCloudVerificationInput,
   type SettleCloudVerificationResult,
@@ -214,6 +220,12 @@ export interface PushOptions {
   jobOrigin?: string;
   confirmOwner?: () => Promise<void>;
   plan?: TransportSendPlan;
+  /** Atomically transitions a prior `transmit_unknown` op to `verify_mismatch` inside the preflight TX. */
+  settleUnknownOperation?: {
+    operationId: string;
+    errorCode?: string | null;
+    errorDetail?: Record<string, unknown> | null;
+  };
 }
 
 /** A link to one gate. */

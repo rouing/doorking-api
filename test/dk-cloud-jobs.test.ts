@@ -407,25 +407,15 @@ test(
     const imageB64 = series30Adapter.directory
       .packLocalSyncImage(buffersToFiles(mismatchedBufs))
       .toString('base64');
-    await assert.rejects(
-      () => jobs.completeLocalSync(gate, session, begun.leaseId, { imageB64 }),
-      (err: unknown) => {
-        assert.ok(err instanceof dk.DkCloudOperationError);
-        assert.equal(err.code, 'CLOUD_PARTIAL_APPLY');
-        assert.equal(err.recovery, 'retry');
-        return true;
-      },
-    );
+    const [status] = await jobs.completeLocalSync(gate, session, begun.leaseId, { imageB64 });
+    assert.equal(status, 200);
     const updatedOp = must(await getCloudOperation(store, op.operationId));
     assert.equal(updatedOp.status, 'verify_mismatch');
-    assert.equal(updatedOp.errorCode, 'CLOUD_PARTIAL_APPLY');
-    assert.equal(updatedOp.errorDetail?.recovery, 'retry');
+    assert.equal(updatedOp.errorDetail?.boardWaitingForUser, undefined);
     const job = jobs.currentJob(gate.phoneNumber);
-    assert.equal(job.state, 'failed');
-    assert.equal(job.errorCode, 'CLOUD_PARTIAL_APPLY', job.error);
-    assert.equal(job.recovery, 'retry', job.error);
+    assert.equal(job.state, 'done', job.error);
     const cached = await dk.readCacheFiles(store, rec.phoneNumber);
-    assert.equal(cached['names.bin']?.base[0x10], 60);
+    assert.equal(cached['names.bin']?.base[0x10], 75);
     assert.equal(cached['names.bin']?.data[0x10], 90);
   }),
 );
@@ -463,13 +453,11 @@ test(
     });
     const claim = await jobs.acquireAccount(gate);
     const job = await jobs.startPull(gate, 'residents', claim);
-    assert.equal(job.state, 'failed');
-    assert.equal(job.errorCode, 'CLOUD_PARTIAL_APPLY', job.error);
-    assert.equal(job.recovery, 'retry', job.error);
+    assert.equal(job.state, 'done', job.error);
     const updatedOp = must(await getCloudOperation(store, op.operationId));
     assert.equal(updatedOp.status, 'verify_mismatch');
     const cached = await dk.readCacheFiles(store, rec.phoneNumber);
-    assert.equal(cached['names.bin']?.base[0x10], 60);
+    assert.equal(cached['names.bin']?.base[0x10], 75);
     assert.equal(cached['names.bin']?.data[0x10], 90);
   }),
 );
