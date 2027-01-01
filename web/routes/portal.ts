@@ -1249,6 +1249,25 @@ export function portalRoutes(modules: Modules): Route[] {
                   queuePrior(entry.directoryCode, label, null);
                   continue;
                 }
+                // The portal lists a card without an owner under a nameless all-zero code. The card may have been
+                // removed or given to someone since the snapshot, so it is never turned into a card of that code.
+                const boardCards = (baseCardsByCode.get(entry.directoryCode) ?? []).map((card) =>
+                  normalizeCardNumber(card),
+                );
+                if (
+                  /^0+$/.test(entry.directoryCode) &&
+                  entry.name === '' &&
+                  entry.phone === '' &&
+                  entry.entryCode === '' &&
+                  entry.cards.some((card) => !boardCards.includes(normalizeCardNumber(card)))
+                ) {
+                  queuePrior(
+                    entry.directoryCode,
+                    label,
+                    'cards without an owner were not restored. Add them to a person if they are needed.',
+                  );
+                  continue;
+                }
                 // Absent equals default/unset blank on both surfaces; never create a blank code the board lacks.
                 if (
                   isBlankDirectoryEntry(entry) &&
@@ -1552,13 +1571,8 @@ export function portalRoutes(modules: Modules): Route[] {
               if (read.status === 'absent') {
                 if (
                   codec.key.startsWith('displayLine') &&
-                  compareSettingWithPortal(
-                    codec,
-                    baseVal,
-                    snapshot.projection,
-                    PORTAL_LABELS,
-                    baseState.settings,
-                  ) === 'same'
+                  compareSettingWithPortal(codec, baseVal, snapshot.projection, PORTAL_LABELS) ===
+                    'same'
                 ) {
                   continue;
                 }
@@ -1574,10 +1588,9 @@ export function portalRoutes(modules: Modules): Route[] {
                 baseVal,
                 snapshot.projection,
                 PORTAL_LABELS,
-                baseState.settings,
               );
               if (cmp === 'same') continue;
-              if (cmp === 'unknown') {
+              if (cmp === 'unknown' || codec.key.startsWith('displayLine')) {
                 notRestored.push(codec.key);
                 continue;
               }

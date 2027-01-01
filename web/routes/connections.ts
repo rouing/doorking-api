@@ -6,6 +6,8 @@
 import { z } from 'zod';
 import * as dk from '../../index.ts';
 import type { TransactionRow } from '../../src/types.ts';
+import { formatUnassignedCardBlockerMessage } from '../../src/cloud-codec.ts';
+import { normalizeCardNumber } from '../../src/cloud-state.ts';
 import { isHumanGateAdmin } from '../auth.ts';
 import { type Reply, WRITES_1812_DISABLED } from '../context.ts';
 import type { AccountHold } from '../jobs.ts';
@@ -85,17 +87,37 @@ export function connectionsRoutes(modules: Modules): Route[] {
       return [202, { ok: true }];
     }),
 
-    route('GET', `${G}/send`, 'gate', async ({ gate }) => {
+    route('GET', `${G}/send`, 'gate', async ({ session, gate }) => {
       const {
         connType,
         changedBlocks,
         counts,
         files,
-        sendBlockers,
+        mode,
+        sendBlockers: rawSendBlockers,
         changes: rawChanges,
         diffHash,
         cloud,
       } = await prepareGateSend(gate, { preview: true });
+      let sendBlockers = rawSendBlockers;
+      if (
+        isHumanGateAdmin(session, gate) &&
+        rawSendBlockers.some((b) => b.code === 'CLOUD_UNASSIGNED_CARD')
+      ) {
+        const unassignedCards = dk
+          .getFamilyAdapter(gate.systemFamily)
+          .directory.decodeWorking(files, mode)
+          .cards.filter((c) => c.directoryCode === '')
+          .map((c) => normalizeCardNumber(c.cardNumber))
+          .sort();
+        if (unassignedCards.length > 0) {
+          sendBlockers = rawSendBlockers.map((b) =>
+            b.code === 'CLOUD_UNASSIGNED_CARD'
+              ? { ...b, message: formatUnassignedCardBlockerMessage(unassignedCards) }
+              : b,
+          );
+        }
+      }
       const changes = appendTrackerPreviewRow(rawChanges, cloud);
       const bridgeUnsafeSection =
         connType === 'serial_bridge' ? scanBridgeFilesForTrigger(files) : null;

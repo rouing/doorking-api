@@ -37420,7 +37420,7 @@
           "kind": "update_hold_open",
           "slot": {
             "slot": 1,
-            "beginTime": "8:00 AM",
+            "beginTime": "08:00 AM",
             "endTime": "",
             "days": {
               "sun": false,
@@ -37741,7 +37741,7 @@
           "kind": "update_hold_open",
           "slot": {
             "slot": 2,
-            "beginTime": "9:00 AM",
+            "beginTime": "09:00 AM",
             "endTime": "",
             "days": {
               "sun": false,
@@ -37777,7 +37777,7 @@
           "expectedBefore": [
             {
               "slot": 1,
-              "beginTime": "8:00 AM",
+              "beginTime": "08:00 AM",
               "endTime": "",
               "days": {
                 "sun": false,
@@ -38062,7 +38062,7 @@
         "/holdOpen": [
           {
             "slot": 1,
-            "beginTime": "8:00 AM",
+            "beginTime": "08:00 AM",
             "endTime": "",
             "days": {
               "sun": false,
@@ -38097,7 +38097,7 @@
           },
           {
             "slot": 2,
-            "beginTime": "9:00 AM",
+            "beginTime": "09:00 AM",
             "endTime": "",
             "days": {
               "sun": false,

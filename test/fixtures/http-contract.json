@@ -433,8 +433,10 @@
             "entrySystemName": "Synthetic Contract Gate",
             "systemPhone": "5550100",
             "masterCode": "1234",
-            "permission": "Admin",
-            "status": "Active"
+            "permission": "use",
+            "status": "",
+            "usable": true,
+            "unusableReason": null
           }
         ]
       }

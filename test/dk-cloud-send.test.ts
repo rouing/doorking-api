@@ -2656,8 +2656,9 @@ test(
         () => transport.push(dummyReq, { files: plan.files, plan, actor: 'admin' }),
         (err: unknown) => {
           assert.ok(err instanceof DkCloudOperationError);
-          assert.match(err.message, /8-line/i);
-          assert.doesNotMatch(err.message, /must be repaired before sending/i);
+          assert.equal(err.code, 'CLOUD_STATE_CONFLICT');
+          assert.equal(err.recovery, 'repair_in_portal');
+          assert.match(err.message, /DoorKing website/i);
           return true;
         },
       );

@@ -40,6 +40,11 @@ export const PORTAL_LABELS: PortalVocabulary = Object.freeze({
     255: '255 Area Codes',
   }),
   memory: Object.freeze({
+    '25': '25',
+    '75': '75',
+    '125': '125',
+    '250': '250',
+    '500': '500',
     '1000': '1000',
     '2000': '2000',
     '3000': '3000',
@@ -166,6 +171,8 @@ export interface ProjectPortalOptions {
   dirDigits?: number;
   /** Default security level for truly blank `""` values (`""` / `"0"` = no level `0xFF`, `"1"` = MemPLUS). */
   blankLevel?: string;
+  /** Unassigned card numbers on the base board, used to classify a portal `000` placeholder row. */
+  baseUnassignedCards?: readonly string[];
   /** Injected portal `<select>` label vocabulary (defaults to {@link PORTAL_LABELS}). */
   vocab?: PortalVocabulary;
   /** Projects portal settings using the single `CLOUD_SETTING_CODECS` table from `cloud-codec.ts`. */
@@ -175,6 +182,102 @@ export interface ProjectPortalOptions {
   ) => {
     settings: Record<string, string>;
     undecoded: string[];
+  };
+}
+
+/** Classification of an all-zero portal directory row representing unassigned board cards. */
+export type ZeroRowClassification =
+  | { kind: 'none' }
+  | {
+      kind: 'placeholder';
+      tab: DirectoryTab;
+      rawCode: string;
+      /** Sorted normalized card numbers held by the placeholder row. */
+      cards: string[];
+    }
+  | {
+      kind: 'ambiguous';
+      tab: DirectoryTab;
+      rawCode: string;
+    };
+
+/**
+ * Classifies an all-zero DK Cloud directory row (`0`, `00`, `000`, `0000`) against
+ * the base board's `unassignedCards`.
+ *
+ * A single all-zero row with blank name, phone, area code, entry code, notes, and floor
+ * whose cards are non-empty and all belong to `baseUnassignedCards` — and with no populated
+ * zero-code entry on the base or working board — is the portal's disposable placeholder for
+ * those ownerless board cards. Any other all-zero row carrying a base unassigned card (or
+ * multiple all-zero rows while one does) is `'ambiguous'` and must be repaired in the portal.
+ */
+export function classifyPortalZeroRow(
+  portal: PortalContent,
+  baseUnassignedCards: readonly string[],
+  boardStates?: {
+    baseEntries?: Readonly<Record<string, CloudDirectoryEntry>>;
+    workingEntries?: Readonly<Record<string, CloudDirectoryEntry>>;
+  },
+): ZeroRowClassification {
+  const zeroRows: Array<{ tab: DirectoryTab; row: Resident | Vendor }> = [];
+  for (const row of portal.residents) {
+    if (/^0+$/.test(row.directoryCode.trim())) {
+      zeroRows.push({ tab: 'resident', row });
+    }
+  }
+  for (const row of portal.vendors) {
+    if (/^0+$/.test(row.directoryCode.trim())) {
+      zeroRows.push({ tab: 'vendor', row });
+    }
+  }
+  if (zeroRows.length === 0) return { kind: 'none' };
+
+  const baseSet = new Set(baseUnassignedCards.map((c) => normalizeCardNumber(c)));
+  if (baseSet.size === 0) return { kind: 'none' };
+
+  const holdsBaseUnassigned = zeroRows.some(({ row }) =>
+    row.cards.some((c) => baseSet.has(normalizeCardNumber(c.device))),
+  );
+  if (!holdsBaseUnassigned) return { kind: 'none' };
+
+  const first = zeroRows[0];
+  if (!first) return { kind: 'none' };
+  if (zeroRows.length > 1) {
+    return { kind: 'ambiguous', tab: first.tab, rawCode: first.row.directoryCode };
+  }
+
+  const hasBoardZeroEntry = (entries?: Readonly<Record<string, CloudDirectoryEntry>>): boolean => {
+    if (!entries) return false;
+    for (const [code, entry] of Object.entries(entries)) {
+      if (/^0+$/.test(code.trim()) && !isBlankDirectoryEntry(entry)) return true;
+    }
+    return false;
+  };
+
+  const { tab, row } = first;
+  const isRes = tab === 'resident';
+  const hasContent =
+    row.name.trim() !== '' ||
+    row.entryCode.trim() !== '' ||
+    row.notes.trim() !== '' ||
+    row.floor.trim() !== '' ||
+    (isRes && 'areaCode' in row && row.areaCode.trim() !== '') ||
+    (isRes && 'phone' in row && row.phone.trim() !== '');
+  const normCards = row.cards.map((c) => normalizeCardNumber(c.device)).sort();
+  const allFromBase = normCards.length > 0 && normCards.every((c) => baseSet.has(c));
+  if (
+    hasContent ||
+    !allFromBase ||
+    hasBoardZeroEntry(boardStates?.baseEntries) ||
+    hasBoardZeroEntry(boardStates?.workingEntries)
+  ) {
+    return { kind: 'ambiguous', tab, rawCode: row.directoryCode };
+  }
+  return {
+    kind: 'placeholder',
+    tab,
+    rawCode: row.directoryCode,
+    cards: normCards,
   };
 }
 
@@ -326,10 +429,10 @@ export function portalDaysToDayMask(days: DaysOfWeek): string {
     .join('');
 }
 
-/** Converts 24-hour `"HH:MM"` (`""` unset) to portal 12-hour `"H:MM AM"` / `"H:MM PM"`. */
+/** Converts 24-hour `"HH:MM"` (`""` unset) to portal 12-hour `"H:MM AM"` / `"H:MM PM"` (`"00:00 AM"` when unset). */
 export function formatPortalTime12h(time24: string): string {
   const trimmed = time24.trim();
-  if (trimmed === '') return '';
+  if (trimmed === '') return '00:00 AM';
   const match = /^(\d{1,2}):(\d{2})$/.exec(trimmed);
   const hh = match?.[1];
   const mm = match?.[2];
@@ -339,10 +442,10 @@ export function formatPortalTime12h(time24: string): string {
   if (h24 > 23 || min > 59) throw new Error(`Invalid 24-hour time: "${time24}"`);
   const period = h24 >= 12 ? 'PM' : 'AM';
   const h12 = h24 % 12 || 12;
-  return `${h12}:${mm} ${period}`;
+  return `${String(h12).padStart(2, '0')}:${mm} ${period}`;
 }
 
-/** Converts portal 12-hour `"H:MM AM"` / `"H:MM PM"` (`""` unset) to 24-hour `"HH:MM"`. */
+/** Converts portal 12-hour `"H:MM AM"` / `"H:MM PM"` (`""` or `"00:00 AM"` unset; `"12:00 AM"` midnight) to 24-hour `"HH:MM"`. */
 export function parsePortalTime12h(time12: string): string | null {
   const trimmed = time12.trim();
   if (trimmed === '') return '';
@@ -353,8 +456,10 @@ export function parsePortalTime12h(time12: string): string | null {
   if (!hh || !mm || !period) return null;
   const h12 = Number(hh);
   const min = Number(mm);
+  const upperPeriod = period.toUpperCase();
+  if (h12 === 0 && min === 0 && upperPeriod === 'AM') return '';
   if (h12 < 1 || h12 > 12 || min > 59) return null;
-  const h24 = (h12 % 12) + (period.toUpperCase() === 'PM' ? 12 : 0);
+  const h24 = (h12 % 12) + (upperPeriod === 'PM' ? 12 : 0);
   return `${String(h24).padStart(2, '0')}:${mm}`;
 }
 
@@ -628,7 +733,19 @@ export function projectPortalToCloudState(
   const blankAccess: Record<string, BlankCodeAccess> = {};
   const issuesByCode = new Map<string, Set<DirectoryTab>>();
 
+  const zeroRow = classifyPortalZeroRow(portal, options.baseUnassignedCards ?? []);
+  const unassignedCards: string[] = [];
+  if (zeroRow.kind === 'placeholder') {
+    unassignedCards.push(...zeroRow.cards);
+  }
   for (const r of portal.residents) {
+    if (
+      zeroRow.kind === 'placeholder' &&
+      zeroRow.tab === 'resident' &&
+      r.directoryCode === zeroRow.rawCode
+    ) {
+      continue;
+    }
     recordPortalEntry(
       entries,
       blankAccess,
@@ -638,6 +755,13 @@ export function projectPortalToCloudState(
     );
   }
   for (const v of portal.vendors) {
+    if (
+      zeroRow.kind === 'placeholder' &&
+      zeroRow.tab === 'vendor' &&
+      v.directoryCode === zeroRow.rawCode
+    ) {
+      continue;
+    }
     recordPortalEntry(
       entries,
       blankAccess,
@@ -646,6 +770,7 @@ export function projectPortalToCloudState(
       projectPortalRow(v, 'vendor', padWidth, vocab),
     );
   }
+  unassignedCards.sort();
 
   const directoryIssues: CloudDirectoryIssue[] = [...issuesByCode.entries()]
     .map(([code, tabs]) => ({
@@ -668,7 +793,7 @@ export function projectPortalToCloudState(
     defaultAccess,
     blankAccess,
     directoryIssues,
-    unassignedCards: [],
+    unassignedCards,
     rawCards: [],
     extra: {},
     tracker: portalTrackerOf(portal),

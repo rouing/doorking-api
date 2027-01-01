@@ -330,7 +330,106 @@ export const series30Adapter: GateFamilyAdapter = {
     },
   },
 
-  directory: {
+  directory: createSeries30DirectoryCodec(true),
+
+  transactions: {
+    recordSize: RECORD_SIZE,
+    parseRaw(rawHex: string, year?: number): RcvRecord {
+      const parsed = parseRcvOut(Buffer.from(rawHex, 'hex'))[0];
+      if (!parsed) throw new Error('Invalid Series-30 transaction record');
+      return year !== undefined ? { ...parsed, year } : parsed;
+    },
+    orderPull(buf: Buffer, pulledAt: Date = new Date()): RcvRecord[] {
+      return orderRcvOut(buf, pulledAt);
+    },
+    decodeEvent(transaction, relayLabels) {
+      return decodeRcvEvent(transaction, relayLabels);
+    },
+    decodeRelayNumbers(transaction) {
+      return decodeRcvRelayNumbers(transaction);
+    },
+    hasValidDate,
+    recordTime,
+    formatTime(record) {
+      return `${record.hour}:${String(record.minute).padStart(2, '0')} ${record.pm ? 'PM' : 'AM'}`;
+    },
+    hour24(record) {
+      if (!Number.isInteger(record.hour) || record.hour < 0 || record.hour > 12) return null;
+      return (record.hour % 12) + (record.pm ? 12 : 0);
+    },
+    dedupKey(raw: string) {
+      return raw;
+    },
+    minuteRawPrefix({ month, day, minute }) {
+      return `${String(month).padStart(2, '0')}${String(day).padStart(2, '0')}__${String(minute).padStart(2, '0')}`;
+    },
+    hiddenRawPatterns: HIDDEN_RECORD_TYPES.map(
+      (type) => `________${type.toString(16).padStart(2, '0')}%`,
+    ),
+    localSyncFileName: 'rcv_out.bin',
+    localSyncImageSize: S30_TRANSACTIONS_SIZE,
+    validateLocalSyncBuffer(buf) {
+      if (!hasRingTrailer(buf)) {
+        throw httpError('rcvOutB64 must end with a valid TMP.BIN ring-buffer trailer', 400);
+      }
+    },
+    buildTxMarker: buildSeries30TxMarker,
+  },
+
+  relays: {
+    maxRelays: SERIES30_MAX_RELAYS,
+    builtInRelays: SERIES30_BUILT_IN_RELAYS,
+    labelsNeedWorkingFiles: false,
+    openableNeedsBaseFile: null,
+    parseStatus: parseRelayStatus,
+    relayLabels(_working: BoardFiles | null, prefs?: GatePrefs | null): Record<string, string> {
+      const out: Record<string, string> = {};
+      const raw = prefs?.relayLabels;
+      if (!raw) return out;
+      for (const [key, value] of Object.entries(raw)) {
+        const num = Number(key);
+        if (!Number.isInteger(num) || num < 0 || num >= SERIES30_MAX_RELAYS || String(num) !== key)
+          continue;
+        const trimmed = typeof value === 'string' ? value.trim() : '';
+        if (trimmed) out[key] = trimmed;
+      }
+      return out;
+    },
+    openableRelays(_base, prefs, caps): number[] {
+      return allOpenableRelays(prefs).filter(
+        (relay) => (relay !== 0 || caps.supportsRelay0) && relay < caps.maxRelays,
+      );
+    },
+    commandRelays(prefs?: GatePrefs | null): number[] {
+      return commandRelaysOf(prefs);
+    },
+  },
+
+  transports: {
+    createTransport(gate, deps) {
+      const inner = createGateTransport(
+        { ...gate, systemFamily: 'series30' },
+        { ...deps, firmwareRange: series30Adapter.firmwareRange ?? undefined },
+      );
+      if (gate.dkCloudEnabled && isSoapConnType(gate.connType)) {
+        return createDkCloudOverlayTransport(gate, inner, deps.dkCloud);
+      }
+      return inner;
+    },
+    localSyncVerifyIgnore(firmware) {
+      return series30VerifyIgnore(firmware);
+    },
+  },
+};
+
+/**
+ * Builds the Series-30 directory codec with explicit control over adopting ownerless
+ * (`0xFFFF`) card records. Series 4E passes `false` to preserve its existing 409 behavior.
+ */
+export function createSeries30DirectoryCodec(
+  adoptUnassignedCards: boolean,
+): GateFamilyAdapter['directory'] {
+  return {
     maxEntryCodeLength: SERIES30_ENTRY_CODE_DIGITS,
     entryCodeDigits: SERIES30_ENTRY_CODE_DIGITS,
     parseDirectory(files: BoardFiles, mode: AreaCodeMode | null) {
@@ -473,7 +572,11 @@ export const series30Adapter: GateFamilyAdapter = {
       const beforeBufs = toBoardBuffers(files, mode);
       const afterBufs = tidyBoard(
         applyShownRule(
-          addEntry(beforeBufs, { ...(fields as ResidentEdit), vendor: isVendor }, opts),
+          addEntry(
+            beforeBufs,
+            { ...(fields as ResidentEdit), vendor: isVendor },
+            { ...opts, adoptUnassignedCards },
+          ),
           bodyText(body.directoryCode, 'directoryCode'),
           { preserveHidden },
         ),
@@ -501,7 +604,7 @@ export const series30Adapter: GateFamilyAdapter = {
           applyResidentEdit(
             toBoardBuffers(files, mode),
             { ...(fields as Omit<ResidentEdit, 'directoryCode'>), directoryCode: code },
-            opts,
+            { ...opts, adoptUnassignedCards },
           ),
           code,
           { preserveHidden },
@@ -562,6 +665,7 @@ export const series30Adapter: GateFamilyAdapter = {
         cards: Buffer.from(before.cards),
         areaCodeMode: before.areaCodeMode,
       };
+      const rowEditOpts = { ...editOpts, adoptUnassignedCards };
       let added = 0;
       let updated = 0;
       const errors: { row: number; directoryCode: string; error: string }[] = [];
@@ -581,11 +685,11 @@ export const series30Adapter: GateFamilyAdapter = {
           if (isNew) checkName(item.name);
           const next = isNew
             ? applyShownRule(
-                addEntry(simulated, { ...fields, directoryCode: code }, editOpts),
+                addEntry(simulated, { ...fields, directoryCode: code }, rowEditOpts),
                 code,
               )
             : applyShownRule(
-                applyResidentEdit(simulated, { ...fields, directoryCode: code }, editOpts),
+                applyResidentEdit(simulated, { ...fields, directoryCode: code }, rowEditOpts),
                 code,
               );
           const refusal = checkProfileRefusal?.(simulated, next, fields);
@@ -612,94 +716,5 @@ export const series30Adapter: GateFamilyAdapter = {
         notesToSave,
       };
     },
-  },
-
-  transactions: {
-    recordSize: RECORD_SIZE,
-    parseRaw(rawHex: string, year?: number): RcvRecord {
-      const parsed = parseRcvOut(Buffer.from(rawHex, 'hex'))[0];
-      if (!parsed) throw new Error('Invalid Series-30 transaction record');
-      return year !== undefined ? { ...parsed, year } : parsed;
-    },
-    orderPull(buf: Buffer, pulledAt: Date = new Date()): RcvRecord[] {
-      return orderRcvOut(buf, pulledAt);
-    },
-    decodeEvent(transaction, relayLabels) {
-      return decodeRcvEvent(transaction, relayLabels);
-    },
-    decodeRelayNumbers(transaction) {
-      return decodeRcvRelayNumbers(transaction);
-    },
-    hasValidDate,
-    recordTime,
-    formatTime(record) {
-      return `${record.hour}:${String(record.minute).padStart(2, '0')} ${record.pm ? 'PM' : 'AM'}`;
-    },
-    hour24(record) {
-      if (!Number.isInteger(record.hour) || record.hour < 0 || record.hour > 12) return null;
-      return (record.hour % 12) + (record.pm ? 12 : 0);
-    },
-    dedupKey(raw: string) {
-      return raw;
-    },
-    minuteRawPrefix({ month, day, minute }) {
-      return `${String(month).padStart(2, '0')}${String(day).padStart(2, '0')}__${String(minute).padStart(2, '0')}`;
-    },
-    hiddenRawPatterns: HIDDEN_RECORD_TYPES.map(
-      (type) => `________${type.toString(16).padStart(2, '0')}%`,
-    ),
-    localSyncFileName: 'rcv_out.bin',
-    localSyncImageSize: S30_TRANSACTIONS_SIZE,
-    validateLocalSyncBuffer(buf) {
-      if (!hasRingTrailer(buf)) {
-        throw httpError('rcvOutB64 must end with a valid TMP.BIN ring-buffer trailer', 400);
-      }
-    },
-    buildTxMarker: buildSeries30TxMarker,
-  },
-
-  relays: {
-    maxRelays: SERIES30_MAX_RELAYS,
-    builtInRelays: SERIES30_BUILT_IN_RELAYS,
-    labelsNeedWorkingFiles: false,
-    openableNeedsBaseFile: null,
-    parseStatus: parseRelayStatus,
-    relayLabels(_working: BoardFiles | null, prefs?: GatePrefs | null): Record<string, string> {
-      const out: Record<string, string> = {};
-      const raw = prefs?.relayLabels;
-      if (!raw) return out;
-      for (const [key, value] of Object.entries(raw)) {
-        const num = Number(key);
-        if (!Number.isInteger(num) || num < 0 || num >= SERIES30_MAX_RELAYS || String(num) !== key)
-          continue;
-        const trimmed = typeof value === 'string' ? value.trim() : '';
-        if (trimmed) out[key] = trimmed;
-      }
-      return out;
-    },
-    openableRelays(_base, prefs, caps): number[] {
-      return allOpenableRelays(prefs).filter(
-        (relay) => (relay !== 0 || caps.supportsRelay0) && relay < caps.maxRelays,
-      );
-    },
-    commandRelays(prefs?: GatePrefs | null): number[] {
-      return commandRelaysOf(prefs);
-    },
-  },
-
-  transports: {
-    createTransport(gate, deps) {
-      const inner = createGateTransport(
-        { ...gate, systemFamily: 'series30' },
-        { ...deps, firmwareRange: series30Adapter.firmwareRange ?? undefined },
-      );
-      if (gate.dkCloudEnabled && isSoapConnType(gate.connType)) {
-        return createDkCloudOverlayTransport(gate, inner, deps.dkCloud);
-      }
-      return inner;
-    },
-    localSyncVerifyIgnore(firmware) {
-      return series30VerifyIgnore(firmware);
-    },
-  },
-};
+  };
+}

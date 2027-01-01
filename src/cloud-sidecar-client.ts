@@ -111,14 +111,20 @@ const healthResponseSchema: z.ZodType<SidecarHealthResponse> = z.strictObject({
   browserConnected: z.boolean(),
 });
 
-const discoverSystemSchema = z.strictObject({
-  id: z.string(),
-  entrySystemName: z.string(),
-  systemPhone: z.string(),
-  masterCode: z.string(),
-  permission: z.string(),
-  status: z.string(),
-});
+const discoverSystemSchema = z
+  .strictObject({
+    id: z.string(),
+    entrySystemName: z.string(),
+    systemPhone: z.string(),
+    masterCode: z.string(),
+    permission: z.string(),
+    status: z.string(),
+    usable: z.boolean(),
+    unusableReason: z.enum(['permission', 'status']).nullable(),
+  })
+  .refine((sys) => (sys.usable ? sys.unusableReason === null : sys.unusableReason !== null), {
+    message: 'usable and unusableReason must agree',
+  });
 
 const discoverResponseSchema: z.ZodType<DiscoverResponse> = z.strictObject({
   systems: z.array(discoverSystemSchema),

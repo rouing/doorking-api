@@ -74,6 +74,11 @@ export interface EditOptions {
    * decoded from a copy, and for people's edits on a board that has no security levels.
    */
   zeroAccessIsUnset?: boolean;
+  /**
+   * When `true`, assigning a card whose record has `0xFFFF` owner bytes (no directory code)
+   * reuses that record slot in place instead of refusing with 409. Defaults to `false`.
+   */
+  adoptUnassignedCards?: boolean;
 }
 interface AreaCodeUse {
   index: number;
@@ -392,7 +397,13 @@ function holderLabel(bufs: NamesOf | undefined, code: string | null): string {
 
 // Adds missing card numbers to free (all-0xFF) slots and clears removed ones. Mass-Enable records (byte 2 = 0xAB)
 // and cards held by another directory code are refused (409).
-function applyCards(cards: Buffer, code: string, desired: unknown, names?: NamesOf): void {
+function applyCards(
+  cards: Buffer,
+  code: string,
+  desired: unknown,
+  names?: NamesOf,
+  adoptUnassignedCards = false,
+): void {
   if (desired !== undefined && desired !== null && !Array.isArray(desired))
     throw httpError('Cards must be a list of card numbers');
   const want = new Set(
@@ -432,7 +443,8 @@ function applyCards(cards: Buffer, code: string, desired: unknown, names?: Names
         `Card number ${cardNumber} is out of range (device codes are ${String(MIN_CARD_NUMBER).padStart(5, '0')}-${MAX_CARD_NUMBER})`,
       );
     }
-    forEachCardRecord(cards, (rec) => {
+    let adoptedOffset: number | null = null;
+    forEachCardRecord(cards, (rec, recOffset) => {
       if (rec.readUInt16BE(0) !== num) return;
       if (rec[2] === MASS_ENABLE)
         throw httpError(
@@ -440,10 +452,26 @@ function applyCards(cards: Buffer, code: string, desired: unknown, names?: Names
           409,
         );
       const owner = bcd(rec.subarray(2, 4));
+      if (owner === '') {
+        if (adoptUnassignedCards && !/^0+$/.test(code)) {
+          if (adoptedOffset !== null) {
+            throw httpError(`Card ${num} has multiple unassigned records on the gate`, 409);
+          }
+          // Unassigned record (0xFFFF owner bytes): reuse its slot instead of creating a duplicate.
+          adoptedOffset = recOffset;
+          return;
+        }
+        throw httpError(
+          adoptUnassignedCards
+            ? `Card ${num} has no owner on the gate. Assign it to a person with a non-zero directory code.`
+            : `Card ${num} is on the gate without an owner and can't be assigned here.`,
+          409,
+        );
+      }
       if (owner !== code)
         throw httpError(`Card ${num} is already assigned to ${holderLabel(names, owner)}`, 409);
     });
-    const offset = free.shift();
+    const offset = adoptedOffset !== null ? adoptedOffset : free.shift();
     if (offset === undefined || offset === null) throw httpError('No free card slots on the gate');
     cards.writeUInt16BE(num, offset);
     codeBcd.copy(cards, offset + 2);
@@ -506,7 +534,7 @@ function editBuffers(
     (key) => key in edit && bodyText(edit[key], key) !== '',
   );
   if (phoneOffset === null && !phoneValueGiven) {
-    if ('cards' in edit) applyCards(cards, code, edit.cards, named);
+    if ('cards' in edit) applyCards(cards, code, edit.cards, named, opts.adoptUnassignedCards);
     return { names, phone, cards, areaCodeMode: mode };
   }
   if (phoneOffset === null) {
@@ -523,7 +551,7 @@ function editBuffers(
       opts.zeroAccessIsUnset === true || blankAccessByte(names) === 0xff,
     );
   if ('floor' in edit) phone[phoneOffset + 9] = floorByteOf(edit.floor);
-  if ('cards' in edit) applyCards(cards, code, edit.cards, named);
+  if ('cards' in edit) applyCards(cards, code, edit.cards, named, opts.adoptUnassignedCards);
   return { names, phone, cards, areaCodeMode: mode };
 }
 

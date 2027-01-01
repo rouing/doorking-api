@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import test from 'node:test';
 import { compactTrace, expandTrace, type CompactTraceFile } from './helpers/step-trace-format.ts';
+import { applyResidentEdit } from '../src/residents-edit.ts';
 import {
   BOARD_MANAGED_CHECK_PULL_KEYS,
   BOARD_MANAGED_ONLY_KEYS,
@@ -22,6 +23,7 @@ import {
   decodePortalSettings,
   diffDirectoryEntry,
   expectedPortalAfter,
+  formatUnassignedCardBlockerMessage,
   inspectSettingWithPortal,
   isOneSidedTrackerRelayKey,
   mergeCardNotes,
@@ -75,9 +77,9 @@ import type {
   PortalContent,
   RelaysExpectedBefore,
 } from '../src/cloud-wire.ts';
-import { namesLayout } from '../src/board-files.ts';
+import { MASS_ENABLE, namesLayout } from '../src/board-files.ts';
 import { GATE_SETTING_FIELDS } from '../src/gate-settings.ts';
-import { series30Adapter } from '../src/families/index.ts';
+import { series30Adapter, series4eAdapter } from '../src/families/index.ts';
 import type { AreaCodeMode, BoardFiles, SendBlocker } from '../src/types.ts';
 import {
   SYNTH_CAPTURED_APB_LABELS,
@@ -498,16 +500,23 @@ test('codec boundaries: every setting group round-trips at limits', () => {
 
 test('portal time and scalar normalizers handle edge values', () => {
   for (const [t24, t12] of [
-    ['', ''],
+    ['', '00:00 AM'],
     ['00:00', '12:00 AM'],
-    ['01:05', '1:05 AM'],
+    ['01:05', '01:05 AM'],
     ['12:00', '12:00 PM'],
-    ['13:05', '1:05 PM'],
+    ['13:05', '01:05 PM'],
     ['23:59', '11:59 PM'],
   ] as const) {
     assert.equal(formatPortalTime12h(t24), t12);
     assert.equal(parsePortalTime12h(t12), t24);
   }
+  assert.equal(parsePortalTime12h('1:05 AM'), '01:05');
+  assert.equal(parsePortalTime12h('1:05 PM'), '13:05');
+  assert.equal(parsePortalTime12h('8:00 AM'), '08:00');
+  assert.equal(parsePortalTime12h('5:00 PM'), '17:00');
+  assert.equal(parsePortalTime12h(''), '');
+  assert.equal(parsePortalTime12h('00:00 PM'), null);
+  assert.equal(parsePortalTime12h('00:01 AM'), null);
   assert.equal(parsePortalTime12h('25:00 PM'), null);
   assert.equal(parsePortalTime12h('bad'), null);
   assert.throws(() => formatPortalTime12h('24:00'));
@@ -527,7 +536,7 @@ test('portal time and scalar normalizers handle edge values', () => {
   };
   assert.equal(decodePortalMemoryLabel('3000 (Live)', CAPTURED_VOCAB), '3000');
   assert.equal(decodePortalMemoryLabel('3000', PORTAL_LABELS), '3000');
-  assert.equal(decodePortalMemoryLabel('500', PORTAL_LABELS), null);
+  assert.equal(decodePortalMemoryLabel('9999', PORTAL_LABELS), null);
   assert.equal(decodePortalMemoryLabel('3000', unverifiedVocab), null);
   assert.equal(decodePortalMemoryLabel('', CAPTURED_VOCAB), null);
   assert.equal(normalizeElevatorRef('03'), '3');
@@ -846,10 +855,10 @@ test('every written value passes cannotWrite', () => {
   }
   const badHold = structuredClone(portal.holdOpen[0]);
   assert.ok(badHold);
-  badHold.beginTime = '8:00 AM';
+  badHold.beginTime = '08:00 AM';
   const badSec = structuredClone(portal.securityLevels['02:1']);
   assert.ok(badSec);
-  badSec.beginTime = '8:00 AM';
+  badSec.beginTime = '08:00 AM';
   const badElev = structuredClone(portal.elevatorReferences);
   if (badElev[0]) badElev[0].text = '0:00';
   const badApb = structuredClone(portal.antiPassBack);
@@ -2099,9 +2108,23 @@ test('U-3: inactive 8-line text allows blank or agreeing portal, refuses differi
       },
     },
   });
+  // Non-writable Single Line 8-line text difference refuses before any write as repair_in_portal.
   const differBlockers = cloudSendBlockers(base, base, differPortal, CAPTURED_VOCAB);
-  assert.equal(differBlockers.length, 1);
-  assert.match(differBlockers[0]?.message ?? '', /8-line display text/i);
+  assert.equal(
+    differBlockers.some(
+      (b) => b.code === 'SEND_UNSUPPORTED_DK_CLOUD' && /DoorKing website/i.test(b.message),
+    ),
+    true,
+  );
+  const differConflict = checkPortalConflicts({
+    base,
+    working: base,
+    portal: differPortal,
+    blankLevel: '1',
+    vocab: CAPTURED_VOCAB,
+  });
+  assert.equal(differConflict?.recovery, 'repair_in_portal');
+  assert.ok(differConflict?.conflicts.some((c) => c.fields.includes('displayLine1')));
 });
 
 test('U-5: default blank delete, refill, remove-code, and real access edits on both memory profiles', () => {
@@ -2492,9 +2515,17 @@ test('V-7 and V-10: cloudPortalSendBlockers owns differing 8-line text and absen
   assert.match(absent.message, /Undo this change/);
   assert.equal(absent.change?.key, 'setting:facilityCode1');
   assert.equal(absent.change?.fields[0]?.to, 'set');
-  assert.ok(blockers.some((b) => /8-line display text/i.test(b.message)));
-
-  // checkPortalConflicts must NOT report those same fields as unknown portal fields.
+  // Differing Single Line 8-line text refuses before any write with a DoorKing website repair message.
+  assert.equal(
+    blockers.some((b) => /mapping is not confirmed/i.test(b.message)),
+    false,
+  );
+  assert.equal(
+    blockers.some(
+      (b) => b.code === 'SEND_UNSUPPORTED_DK_CLOUD' && /DoorKing website/i.test(b.message),
+    ),
+    true,
+  );
   const conflict = checkPortalConflicts({
     base,
     working: work,
@@ -2502,18 +2533,24 @@ test('V-7 and V-10: cloudPortalSendBlockers owns differing 8-line text and absen
     blankLevel: '1',
     vocab: CAPTURED_VOCAB,
   });
-  assert.equal(conflict, null);
+  assert.equal(conflict?.recovery, 'repair_in_portal');
+  assert.ok(conflict?.conflicts.some((c) => c.fields.includes('displayLine1')));
 });
 
 test('PORTAL_LABELS holds captured memory labels; empty, unknown, or unset memory labels are refused', () => {
   assert.deepEqual(PORTAL_LABELS.memory, {
+    '25': '25',
+    '75': '75',
+    '125': '125',
+    '250': '250',
+    '500': '500',
     '1000': '1000',
     '2000': '2000',
     '3000': '3000',
   });
   const bBufs = makeEmptyBuffers(255);
   const base = projectBoardToCloudState(bBufs, decodeBoard(bBufs));
-  for (const badMemory of ['', '3,000 Numbers', '500']) {
+  for (const badMemory of ['', '3,000 Numbers', '9999']) {
     const portal = makeLivePortal({ memoryLabel: badMemory });
     const conflict = checkPortalConflicts({
       base,
@@ -3486,20 +3523,6 @@ test('M-4 (X-5): any display or setting difference preflight refuses is also ref
   const base = projectBoardToCloudState(bBufs, decodeBoard(bBufs));
   const cases: Array<{ name: string; portal: PortalContent; working?: typeof base }> = [
     {
-      name: 'inactive 8-line drift in Single Line mode',
-      portal: makeLivePortal({
-        overrides: {
-          systemMessage: {
-            mode: 'Single Line',
-            singleLineMessage: 'WELCOME',
-            singleLineInstructions: 'ENTER CODE',
-            eightLineMessages: ['DRIFT', '', '', ''],
-            eightLineInstructions: ['', '', '', ''],
-          },
-        },
-      }),
-    },
-    {
       name: '8 Line mode',
       portal: makeLivePortal({
         overrides: {
@@ -3564,6 +3587,33 @@ test('M-4 (X-5): any display or setting difference preflight refuses is also ref
       `${c.name}: verifyPostApplyIntent must refuse what preflight refuses`,
     );
   }
+
+  // Differing Single Line 8-line text is a normal conflict and must also be refused post-apply.
+  const driftPortal = makeLivePortal({
+    overrides: {
+      systemMessage: {
+        mode: 'Single Line',
+        singleLineMessage: 'WELCOME',
+        singleLineInstructions: 'ENTER CODE',
+        eightLineMessages: ['DRIFT', '', '', ''],
+        eightLineInstructions: ['', '', '', ''],
+      },
+    },
+  });
+  const conflict = checkPortalConflicts({
+    base,
+    working: base,
+    portal: driftPortal,
+    blankLevel: '1',
+    vocab: CAPTURED_VOCAB,
+  });
+  assert.ok(conflict?.conflicts.some((c) => c.fields.includes('displayLine1')));
+  const postDrift = verifyPostApplyIntent(base, driftPortal, {
+    blankLevel: '1',
+    vocab: CAPTURED_VOCAB,
+  });
+  assert.equal(postDrift.ok, false);
+  assert.ok(postDrift.conflicts.some((c) => c.fields.includes('displayLine1')));
 });
 
 test('X-9: relays 3-18 already in use with Tracker already off is a gate-level blocker without change or Undo', () => {
@@ -4224,7 +4274,9 @@ test('Y-10: working-only hazards are edit-level with change; other-board Tracker
     CAPTURED_VOCAB,
   ).find((b) => b.code === 'CLOUD_UNASSIGNED_CARD');
   assert.ok(unassignedBlocker?.change, 'working-only unassigned card must be edit-level');
-  assert.match(unassignedBlocker.message, /Undo this change/i);
+  assert.match(unassignedBlocker.message, /assign .* assign and delete/i);
+  assert.equal(unassignedBlocker.message.includes('00777'), false);
+  assert.match(formatUnassignedCardBlockerMessage(['00777']), /00777/);
 
   // Working-only elevator time 0:00.
   const wElevZero = applyBoardSettings(cloneBuffers(bClean), { elevator1Time: '0' });
@@ -7348,6 +7400,272 @@ test('CC-9: every DK Cloud blocker field marker is strictly set or empty', () =>
   }
 });
 
+test('assigning or deleting a base unassigned card allows a full send through DK Cloud', () => {
+  const bBase = makeEmptyBuffers(255);
+  writeResidentEntry(bBase, 0, {
+    code: '001',
+    name: 'ALICE',
+    phone: '5550101',
+    sec: 1,
+    elev: 1,
+    cards: [],
+  });
+  writeUnassignedCard(bBase, 777);
+  const baseState = projectBoardToCloudState(bBase, decodeBoard(bBase));
+  assert.deepEqual(baseState.unassignedCards, ['00777']);
+
+  // Option 1: assign the unassigned card to an existing resident.
+  const wAssigned = makeEmptyBuffers(255);
+  writeResidentEntry(wAssigned, 0, {
+    code: '001',
+    name: 'ALICE',
+    phone: '5550101',
+    sec: 1,
+    elev: 1,
+    cards: [777],
+  });
+  const assignedState = projectBoardToCloudState(wAssigned, decodeBoard(wAssigned));
+  assert.deepEqual(assignedState.unassignedCards, []);
+  assert.deepEqual(
+    cloudPortalSendBlockers(baseState, assignedState, makeLivePortal(), CAPTURED_VOCAB).filter(
+      (b) => b.code === 'CLOUD_UNASSIGNED_CARD',
+    ),
+    [],
+  );
+
+  // Option 2: delete the unassigned card from the working copy.
+  const wDeleted = makeEmptyBuffers(255);
+  writeResidentEntry(wDeleted, 0, {
+    code: '001',
+    name: 'ALICE',
+    phone: '5550101',
+    sec: 1,
+    elev: 1,
+    cards: [],
+  });
+  const deletedState = projectBoardToCloudState(wDeleted, decodeBoard(wDeleted));
+  assert.deepEqual(deletedState.unassignedCards, []);
+  assert.deepEqual(
+    cloudPortalSendBlockers(baseState, deletedState, makeLivePortal(), CAPTURED_VOCAB).filter(
+      (b) => b.code === 'CLOUD_UNASSIGNED_CARD',
+    ),
+    [],
+  );
+});
+
+test('applyResidentEdit adopts unassigned card records (0xFFFF) in place without duplicates and keeps raw/Mass-Enable refused', () => {
+  const b = makeEmptyBuffers(255);
+  writeResidentEntry(b, 0, {
+    code: '001',
+    name: 'ALICE',
+    phone: '5550101',
+    sec: 1,
+    elev: 1,
+    cards: [],
+  });
+  // Record 0: 0xFFFF owner bytes (empty BCD -> unassigned).
+  b.cards.writeUInt16BE(777, 0);
+  b.cards[2] = 0xff;
+  b.cards[3] = 0xff;
+  // Record 1: invalid BCD owner bytes (0xAA 0xAA -> null BCD -> raw card, stays refused).
+  b.cards.writeUInt16BE(888, 4);
+  b.cards[6] = 0xaa;
+  b.cards[7] = 0xaa;
+  // Record 2: Mass-Enable record (0xAB) must stay refused.
+  b.cards.writeUInt16BE(999, 8);
+  b.cards[10] = MASS_ENABLE;
+  b.cards[11] = 2;
+
+  const before = projectBoardToCloudState(b, decodeBoard(b));
+  assert.deepEqual(before.unassignedCards, ['00777']);
+  assert.ok(before.rawCards.some((c) => c.cardNumber === '00888'));
+
+  // Without explicit opt-in, applyResidentEdit refuses unassigned card takeover (Series 4E safety).
+  assert.throws(
+    () => applyResidentEdit(b, { directoryCode: '001', cards: ['00777'] }),
+    (err: unknown) =>
+      typeof err === 'object' && err !== null && 'status' in err && err.status === 409,
+  );
+
+  // Assign unassigned card 00777 to resident 001 with explicit opt-in: slot 0 is reused.
+  const assigned = applyResidentEdit(
+    b,
+    { directoryCode: '001', cards: ['00777'] },
+    { adoptUnassignedCards: true },
+  );
+  const afterAssign = projectBoardToCloudState(assigned, decodeBoard(assigned));
+  assert.deepEqual(afterAssign.unassignedCards, []);
+  assert.deepEqual(afterAssign.entries['001']?.cards, ['00777']);
+
+  // Verify slot 0 was overwritten rather than duplicated.
+  const matching777 = [];
+  for (let off = 0; off < assigned.cards.length; off += 4) {
+    if (assigned.cards.readUInt16BE(off) === 777) matching777.push(off);
+  }
+  assert.deepEqual(matching777, [0]);
+
+  // Removing it after assigning clears the record cleanly.
+  const removed = applyResidentEdit(assigned, { directoryCode: '001', cards: [] });
+  const afterRemove = projectBoardToCloudState(removed, decodeBoard(removed));
+  assert.deepEqual(afterRemove.unassignedCards, []);
+  assert.deepEqual(afterRemove.entries['001']?.cards, []);
+
+  // Raw (invalid BCD) and Mass-Enable records stay refused (409) even with opt-in.
+  for (const card of ['00888', '00999']) {
+    assert.throws(
+      () =>
+        applyResidentEdit(
+          b,
+          { directoryCode: '001', cards: [card] },
+          { adoptUnassignedCards: true },
+        ),
+      (err: unknown) =>
+        typeof err === 'object' && err !== null && 'status' in err && err.status === 409,
+    );
+  }
+});
+
+test('realistic live-shaped portal projection passes full preflight with zero blockers and conflicts', () => {
+  let bufs = makeEmptyBuffers(255);
+  const settings: Record<string, string> = {
+    displayLine1: '   Synth Line One',
+    displayLine2: '    Synth Line Two',
+    displayLine3: '  Synth Line Three',
+    displayLine4: '   Synth Line Four',
+    displayLine5: 'Instruction 1',
+    displayLine6: 'Instruction 2',
+    displayLine7: 'Instruction 3',
+    displayLine8: 'Instruction 4',
+    holdOpen1Begin: '08:00',
+    holdOpen1End: '17:00',
+    holdOpen1Days: '0111110',
+    apbMode: 'Off',
+    apbCounterEvery: 'Off',
+    apbScheduleTime: '',
+  };
+  for (let lvl = 2; lvl <= 30; lvl++) {
+    for (const tz of [1, 2, 3, 4] as const) {
+      settings[`sec${lvl}tz${tz}Begin`] = '';
+      settings[`sec${lvl}tz${tz}End`] = '';
+      settings[`sec${lvl}tz${tz}Days`] = '0000000';
+      settings[`sec${lvl}tz${tz}Relays`] = '0'.repeat(19);
+      settings[`sec${lvl}tz${tz}Floors`] = '';
+    }
+  }
+  bufs = applyBoardSettings(bufs, settings);
+  writeResidentEntry(bufs, 0, {
+    code: '001',
+    name: 'ALICE',
+    phone: '5550101',
+    sec: 1,
+    elev: 1,
+    cards: [504],
+  });
+  writeResidentEntry(bufs, 1, {
+    code: '900',
+    name: 'PLUMBER',
+    vendor: true,
+    sec: 1,
+    elev: 1,
+    cards: [],
+  });
+
+  const base = projectBoardToCloudState(bufs, decodeBoard(bufs));
+  const portal = makeLivePortal({
+    overrides: {
+      residents: [
+        makePortalResident({
+          directoryCode: '001',
+          name: 'ALICE',
+          phone: '555-0101',
+          securityLevel: '01',
+          elevatorRefno: '1',
+          floor: '',
+          cards: [{ device: '00504', notes: '' }],
+        }),
+      ],
+      vendors: [
+        makePortalVendor({
+          directoryCode: '900',
+          name: 'PLUMBER',
+          securityLevel: '01',
+          elevatorRefno: '1',
+          floor: '',
+          cards: [],
+        }),
+      ],
+      systemInfo: {
+        ...makeLivePortal().systemInfo,
+        memory: '3000',
+      },
+      antiPassBack: {
+        ...makeLivePortal().antiPassBack,
+        mode: 'Off',
+        recordFacilityCounterEvery: 'Off',
+        enableScheduledResyncAll: false,
+        scheduledResyncTime: '00:00 AM',
+        relaysIn: Object.fromEntries(Array.from({ length: 19 }, (_, i) => [i, false])),
+        relaysOut: Object.fromEntries(Array.from({ length: 19 }, (_, i) => [i, false])),
+      },
+      holdOpen: [1, 2, 3, 4, 5, 6, 7, 999].map((slot) => ({
+        slot: slot as 1 | 2 | 3 | 4 | 5 | 6 | 7 | 999,
+        beginTime: slot === 1 ? '08:00 AM' : '00:00 AM',
+        endTime: slot === 1 ? '05:00 PM' : '00:00 AM',
+        days: {
+          sun: false,
+          mon: slot === 1,
+          tue: slot === 1,
+          wed: slot === 1,
+          thu: slot === 1,
+          fri: slot === 1,
+          sat: false,
+        },
+        relays: Object.fromEntries(Array.from({ length: 19 }, (_, i) => [i, false])),
+      })),
+      systemMessage: {
+        mode: 'Single Line',
+        singleLineMessage: base.settings.systemMessage ?? '',
+        singleLineInstructions: base.settings.systemInstruction ?? '',
+        eightLineMessages: [
+          'Synth Line One',
+          'Synth Line Two',
+          'Synth Line Three',
+          'Synth Line Four',
+        ],
+        eightLineInstructions: ['Instruction 1', 'Instruction 2', 'Instruction 3', 'Instruction 4'],
+      },
+      securityLevels: Object.fromEntries(
+        Object.entries(makeLivePortal().securityLevels).map(([key, cfg]) => [
+          key,
+          { ...cfg, beginTime: '00:00 AM', endTime: '00:00 AM' },
+        ]),
+      ),
+    },
+  });
+
+  // Verify board time decoding never confuses 0xFF 0xFF ('') with real midnight ('00:00').
+  assert.equal(base.settings.holdOpen2Begin, '');
+  assert.equal(base.settings.apbScheduleTime, '');
+  assert.deepEqual(cloudPortalSendBlockers(base, base, portal, PORTAL_LABELS), []);
+  assert.deepEqual(cloudSendBlockers(base, base, portal, PORTAL_LABELS), []);
+  assert.equal(
+    checkPortalConflicts({
+      base,
+      working: base,
+      portal,
+      blankLevel: base.defaultAccess?.securityLevel ?? '',
+      vocab: PORTAL_LABELS,
+    }),
+    null,
+  );
+  const plan = planCloudSteps(base, base, portal, {
+    blankLevel: base.defaultAccess?.securityLevel ?? '',
+    vocab: PORTAL_LABELS,
+  });
+  assert.deepEqual(plan.blockers, []);
+  assert.deepEqual(plan.steps, []);
+});
+
 test('partial-apply replay accepts every intermediate prefix between last applied and trailing indeterminate step', () => {
   // 1) Same person: update_resident saved + add_device missing (both indeterminate).
   const b1 = makeEmptyBuffers(255);
@@ -7502,5 +7820,466 @@ test('partial-apply replay accepts every intermediate prefix between last applie
       vocab: CAPTURED_VOCAB,
     }),
     null,
+  );
+});
+
+test('non-writable Single Line displayLine diff refuses person edit before any write as repair_in_portal', () => {
+  const bBufs = makeEmptyBuffers(255);
+  writeResidentEntry(bBufs, 0, {
+    code: '001',
+    name: 'ALICE',
+    phone: '5550101',
+    sec: 1,
+    elev: 1,
+  });
+  const wBufs = makeEmptyBuffers(255);
+  writeResidentEntry(wBufs, 0, {
+    code: '001',
+    name: 'ALICE UPDATED',
+    phone: '5550101',
+    sec: 1,
+    elev: 1,
+  });
+  const base = projectBoardToCloudState(bBufs, decodeBoard(bBufs));
+  const work = projectBoardToCloudState(wBufs, decodeBoard(wBufs));
+  const portal = makeLivePortal({
+    overrides: {
+      residents: [makePortalResident({ directoryCode: '001', name: 'ALICE', phone: '555-0101' })],
+      systemMessage: {
+        mode: 'Single Line',
+        singleLineMessage: base.settings.systemMessage ?? '',
+        singleLineInstructions: base.settings.systemInstruction ?? '',
+        eightLineMessages: ['PORTAL LINE 1', '', '', ''],
+        eightLineInstructions: ['', '', '', ''],
+      },
+    },
+  });
+  const conflict = checkPortalConflicts({
+    base,
+    working: work,
+    portal,
+    blankLevel: '1',
+    vocab: CAPTURED_VOCAB,
+  });
+  assert.equal(conflict?.recovery, 'repair_in_portal');
+  assert.ok(conflict?.conflicts.some((c) => c.fields.includes('displayLine1')));
+  const plan = planCloudSteps(base, work, portal, { blankLevel: '1', vocab: CAPTURED_VOCAB });
+  assert.equal(plan.steps.length, 0);
+  assert.ok(
+    plan.blockers.some(
+      (b) => b.code === 'SEND_UNSUPPORTED_DK_CLOUD' && /DoorKing website/i.test(b.message),
+    ),
+  );
+});
+
+test('invariant: single-setting overwrite conflict is really offered and planned steps resolve that field or refuse', () => {
+  const bBufs = makeEmptyBuffers(255);
+  const base = projectBoardToCloudState(bBufs, decodeBoard(bBufs));
+  const equalPortal = makeLivePortal({
+    overrides: {
+      systemMessage: {
+        mode: 'Single Line',
+        singleLineMessage: base.settings.systemMessage ?? '',
+        singleLineInstructions: base.settings.systemInstruction ?? '',
+        eightLineMessages: ['', '', '', ''],
+        eightLineInstructions: ['', '', '', ''],
+      },
+    },
+  });
+  assert.equal(
+    checkPortalConflicts({
+      base,
+      working: base,
+      portal: equalPortal,
+      blankLevel: '1',
+      vocab: CAPTURED_VOCAB,
+    }),
+    null,
+  );
+
+  const singleFieldCases: Array<[string, () => PortalContent]> = [
+    [
+      'systemMessage',
+      () => {
+        const p = structuredClone(equalPortal);
+        p.systemMessage.singleLineMessage = 'OTHER MESSAGE';
+        return p;
+      },
+    ],
+    [
+      'systemInstruction',
+      () => {
+        const p = structuredClone(equalPortal);
+        p.systemMessage.singleLineInstructions = 'OTHER INSTRUCTION';
+        return p;
+      },
+    ],
+    [
+      'holdOpen1Begin',
+      () => {
+        const p = structuredClone(equalPortal);
+        if (p.holdOpen[0]) p.holdOpen[0].beginTime = '09:00 AM';
+        return p;
+      },
+    ],
+    [
+      'holdOpen1End',
+      () => {
+        const p = structuredClone(equalPortal);
+        if (p.holdOpen[0]) p.holdOpen[0].endTime = '04:00 PM';
+        return p;
+      },
+    ],
+    [
+      'relay0Time',
+      () => {
+        const p = structuredClone(equalPortal);
+        const r = p.relaysConfig.relays.find((row) => row.index === 0);
+        if (r) r.time = '09';
+        return p;
+      },
+    ],
+    [
+      'facilityCode1',
+      () => {
+        const p = structuredClone(equalPortal);
+        const fc = p.facilityCodes.codes.find((c) => c.index === 1);
+        if (fc) fc.value = '123';
+        return p;
+      },
+    ],
+    [
+      'apbMode',
+      () => {
+        const p = structuredClone(equalPortal);
+        p.antiPassBack.mode = CAPTURED_VOCAB.apbMode.Active ?? 'Active';
+        return p;
+      },
+    ],
+  ];
+
+  for (const [key, makePortal] of singleFieldCases) {
+    const portal = makePortal();
+    const conflict = checkPortalConflicts({
+      base,
+      working: base,
+      portal,
+      blankLevel: '1',
+      vocab: CAPTURED_VOCAB,
+    });
+    assert.equal(conflict?.recovery, 'overwrite', `${key} must offer overwrite`);
+    assert.ok(
+      conflict?.conflicts.some((c) => c.fields.includes(key)),
+      `${key} must appear in conflicts`,
+    );
+    const plan = planCloudSteps(base, base, portal, {
+      blankLevel: '1',
+      vocab: CAPTURED_VOCAB,
+    });
+    if (plan.blockers.length === 0) {
+      assert.ok(plan.steps.length > 0, `${key} offered overwrite with neither blockers nor steps`);
+      const after = assertAndApplySteps(portal, plan.steps);
+      assert.equal(
+        checkPortalConflicts({
+          base,
+          working: base,
+          portal: after,
+          blankLevel: '1',
+          vocab: CAPTURED_VOCAB,
+        }),
+        null,
+        `${key} conflict must be cleared by planned steps`,
+      );
+    } else {
+      assert.equal(plan.steps.length, 0, `${key} refused plan must emit zero steps`);
+    }
+  }
+});
+
+test('portal 000 placeholder for unassigned base cards handles untouched, delete, assign, partial subset, and ambiguous rows', () => {
+  const makeBaseWithCards = (cardNums: number[]) => {
+    const bufs = makeEmptyBuffers(255);
+    writeResidentEntry(bufs, 0, {
+      code: '005',
+      name: 'ALICE',
+      phone: '5550105',
+      sec: 1,
+      elev: 1,
+      cards: [],
+    });
+    cardNums.forEach((num, idx) => {
+      bufs.cards.writeUInt16BE(num, idx * 4);
+      bufs.cards[idx * 4 + 2] = 0xff;
+      bufs.cards[idx * 4 + 3] = 0xff;
+    });
+    return bufs;
+  };
+  const makeZeroPlaceholder = (
+    cards: string[],
+    overrides?: Partial<ReturnType<typeof makePortalResident>>,
+  ) =>
+    makePortalResident({
+      directoryCode: '000',
+      name: '',
+      areaCode: '',
+      phone: '',
+      entryCode: '',
+      notes: '',
+      floor: '',
+      securityLevel: '01',
+      elevatorRefno: '1',
+      cards: cards.map((device) => ({ device, notes: '' })),
+      ...overrides,
+    });
+
+  // 1) Untouched: zero conflict against base, still blocked by CLOUD_UNASSIGNED_CARD.
+  const b1 = makeBaseWithCards([777]);
+  const base1 = projectBoardToCloudState(b1, decodeBoard(b1));
+  const portal1 = makeLivePortal({
+    overrides: {
+      residents: [
+        makePortalResident({ directoryCode: '005', name: 'ALICE', phone: '555-0105' }),
+        makeZeroPlaceholder(['00777']),
+      ],
+    },
+  });
+  assert.equal(
+    checkPortalConflicts({
+      base: base1,
+      working: base1,
+      portal: portal1,
+      blankLevel: '1',
+      vocab: CAPTURED_VOCAB,
+    }),
+    null,
+  );
+  assert.ok(
+    cloudSendBlockers(base1, base1, portal1, CAPTURED_VOCAB).some(
+      (b) => b.code === 'CLOUD_UNASSIGNED_CARD',
+    ),
+  );
+
+  // 2) Card deleted in working: no conflict, plans delete_resident 000, verifies clean after apply.
+  const wDel = cloneBuffers(b1);
+  wDel.cards.fill(0xff, 0, 4);
+  const workDel = projectBoardToCloudState(wDel, decodeBoard(wDel));
+  assert.equal(
+    checkPortalConflicts({
+      base: base1,
+      working: workDel,
+      portal: portal1,
+      blankLevel: '1',
+      vocab: CAPTURED_VOCAB,
+    }),
+    null,
+  );
+  const delPlan = planCloudSteps(base1, workDel, portal1, {
+    blankLevel: '1',
+    vocab: CAPTURED_VOCAB,
+  });
+  assert.deepEqual(delPlan.blockers, []);
+  assert.deepEqual(
+    delPlan.steps.map((s) => ({ kind: s.kind, code: 'directoryCode' in s ? s.directoryCode : '' })),
+    [{ kind: 'delete_resident', code: '000' }],
+  );
+  const afterDel = assertAndApplySteps(portal1, delPlan.steps);
+  assert.equal(
+    verifyPostApplyIntent(workDel, afterDel, {
+      blankLevel: '1',
+      vocab: CAPTURED_VOCAB,
+      preflightPortal: portal1,
+      stepPlan: delPlan.steps,
+    }).ok,
+    true,
+  );
+
+  // 3) Card assigned to resident 005: deletes 000 FIRST, then adds card to 005, verifies clean.
+  const wAssign = applyResidentEdit(
+    b1,
+    { directoryCode: '005', cards: ['00777'] },
+    { adoptUnassignedCards: true },
+  );
+  const workAssign = projectBoardToCloudState(wAssign, decodeBoard(wAssign));
+  assert.equal(
+    checkPortalConflicts({
+      base: base1,
+      working: workAssign,
+      portal: portal1,
+      blankLevel: '1',
+      vocab: CAPTURED_VOCAB,
+    }),
+    null,
+  );
+  const assignPlan = planCloudSteps(base1, workAssign, portal1, {
+    blankLevel: '1',
+    vocab: CAPTURED_VOCAB,
+  });
+  assert.deepEqual(assignPlan.blockers, []);
+  assert.deepEqual(
+    assignPlan.steps.map((s) => ({
+      kind: s.kind,
+      code: 'directoryCode' in s ? s.directoryCode : '',
+    })),
+    [
+      { kind: 'delete_resident', code: '000' },
+      { kind: 'add_device', code: '005' },
+    ],
+  );
+  const afterAssign = assertAndApplySteps(portal1, assignPlan.steps);
+  assert.equal(
+    verifyPostApplyIntent(workAssign, afterAssign, {
+      blankLevel: '1',
+      vocab: CAPTURED_VOCAB,
+      preflightPortal: portal1,
+      stepPlan: assignPlan.steps,
+    }).ok,
+    true,
+  );
+
+  // 4) Ambiguous 000 row (name, notes, floor, extra card, or duplicate zero rows) -> repair_in_portal.
+  for (const badResidents of [
+    [
+      makePortalResident({ directoryCode: '005', name: 'ALICE', phone: '555-0105' }),
+      makeZeroPlaceholder(['00777'], { name: 'REAL PERSON' }),
+    ],
+    [
+      makePortalResident({ directoryCode: '005', name: 'ALICE', phone: '555-0105' }),
+      makeZeroPlaceholder(['00777'], { notes: 'KEEP NOTE' }),
+    ],
+    [
+      makePortalResident({ directoryCode: '005', name: 'ALICE', phone: '555-0105' }),
+      makeZeroPlaceholder(['00777'], { floor: '2' }),
+    ],
+    [
+      makePortalResident({ directoryCode: '005', name: 'ALICE', phone: '555-0105' }),
+      makeZeroPlaceholder(['00777', '00888']),
+    ],
+    [
+      makePortalResident({ directoryCode: '005', name: 'ALICE', phone: '555-0105' }),
+      makeZeroPlaceholder(['00777']),
+      makeZeroPlaceholder([]),
+    ],
+  ]) {
+    const badPortal = makeLivePortal({ overrides: { residents: badResidents } });
+    const conflict = checkPortalConflicts({
+      base: base1,
+      working: workDel,
+      portal: badPortal,
+      blankLevel: '1',
+      vocab: CAPTURED_VOCAB,
+    });
+    assert.equal(conflict?.recovery, 'repair_in_portal');
+    const plan = planCloudSteps(base1, workDel, badPortal, {
+      blankLevel: '1',
+      vocab: CAPTURED_VOCAB,
+    });
+    assert.equal(plan.steps.length, 0);
+    assert.ok(plan.blockers.length > 0);
+  }
+
+  // 5) Populated zero-code entry on working board holding a base unassigned card -> refused before first write.
+  const wZero = cloneBuffers(b1);
+  writeResidentEntry(wZero, 1, {
+    code: '000',
+    name: 'ZERO PERSON',
+    phone: '5550199',
+    sec: 1,
+    elev: 1,
+    cards: [],
+  });
+  wZero.cards.writeUInt16BE(777, 0);
+  wZero.cards[2] = 0xf0;
+  wZero.cards[3] = 0x00;
+  const workZero = projectBoardToCloudState(wZero, decodeBoard(wZero));
+  assert.ok(
+    cloudSendBlockers(base1, workZero, null, CAPTURED_VOCAB).some(
+      (b) => b.code === 'CLOUD_PORTAL_UNKNOWN',
+    ),
+  );
+  const zeroWorkConflict = checkPortalConflicts({
+    base: base1,
+    working: workZero,
+    portal: portal1,
+    blankLevel: '1',
+    vocab: CAPTURED_VOCAB,
+  });
+  assert.equal(zeroWorkConflict?.recovery, 'repair_in_portal');
+  const zeroWorkPlan = planCloudSteps(base1, workZero, portal1, {
+    blankLevel: '1',
+    vocab: CAPTURED_VOCAB,
+  });
+  assert.equal(zeroWorkPlan.steps.length, 0);
+  assert.ok(zeroWorkPlan.blockers.length > 0);
+});
+
+test('Series 30 adopts unassigned cards for non-zero codes; CSV 000 refuses with 409 leaving bytes unchanged; Series 4E refuses 409', () => {
+  const b = makeEmptyBuffers(10);
+  writeResidentEntry(b, 0, {
+    code: '001',
+    name: 'ALICE',
+    phone: '5550101',
+    sec: 1,
+    elev: 1,
+    cards: [],
+  });
+  const ownCards = Array.from({ length: 24 }, (_, idx) => 100 + idx);
+  writeResidentEntry(b, 1, {
+    code: '000',
+    name: 'EXISTING ZERO',
+    phone: '5550100',
+    sec: 1,
+    elev: 1,
+    cards: ownCards,
+  });
+  // Place ownerless card 00777 (0xFFFF) right after the 24 owned cards.
+  const unassignedOff = ownCards.length * 4;
+  b.cards.writeUInt16BE(777, unassignedOff);
+  b.cards[unassignedOff + 2] = 0xff;
+  b.cards[unassignedOff + 3] = 0xff;
+  const originalCards = Buffer.from(b.cards);
+  const files = { 'names.bin': b.names, 'phone.bin': b.phone, 'cards.bin': b.cards };
+
+  // Series 30 updateResident on non-zero code 001 adopts 0xFFFF in place.
+  const s30Res = series30Adapter.directory.updateResident(
+    files,
+    10,
+    '001',
+    { cards: ['00777'] },
+    {},
+  );
+  const s30Card = s30Res.files['cards.bin'];
+  assert.ok(s30Card);
+  assert.equal(s30Card.readUInt16BE(unassignedOff), 777);
+  assert.equal(s30Card[unassignedOff + 2], 0xf0);
+  assert.equal(s30Card[unassignedOff + 3], 0x01);
+
+  // Series 30 CSV import on populated 000 with 24 own cards claiming ownerless 00777 (within 25-card limit):
+  // refused with honest 409 error and zero card bytes changed.
+  const csvRes = series30Adapter.directory.importResidents(
+    files,
+    10,
+    [
+      {
+        directoryCode: '000',
+        name: 'EXISTING ZERO',
+        cards: [...ownCards.map((c) => String(c).padStart(5, '0')), '00777'],
+      },
+    ],
+    { editOpts: {} },
+  );
+  assert.equal(csvRes.errors.length, 1);
+  assert.match(csvRes.errors[0]?.error ?? '', /has no owner.*non-zero/i);
+  assert.ok(csvRes.files['cards.bin']?.equals(originalCards));
+
+  // Series 4E updateResident refuses unassigned 0xFFFF card takeover with honest 409 message.
+  assert.throws(
+    () => series4eAdapter.directory.updateResident(files, 10, '001', { cards: ['00777'] }, {}),
+    (err: unknown) =>
+      typeof err === 'object' &&
+      err !== null &&
+      'status' in err &&
+      err.status === 409 &&
+      err instanceof Error &&
+      /without an owner and can't be assigned here/.test(err.message),
   );
 });

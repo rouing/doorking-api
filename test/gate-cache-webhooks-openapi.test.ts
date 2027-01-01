@@ -873,14 +873,17 @@ test(
       "A live relay check is running on this gate's DKS login. Try again in a moment.";
 
     // While the lock is held: a timed hold, Buzz and a Web Serial lease are refused and write no row; each synchronous save is refused.
+    const entered = Promise.withResolvers<void>();
     let finish!: () => void;
     const holding = app.modules.jobs.withAccount(
       gate,
       () =>
         new Promise<void>((resolve) => {
           finish = resolve;
+          entered.resolve();
         }),
     );
+    await Promise.race([entered.promise, holding]);
     try {
       assert.strictEqual(
         (await call('PUT', relays, { cookie, body: { '1': true, holdMinutes: 5 } })).status,

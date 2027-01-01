@@ -8,7 +8,7 @@
 import { SERIES4E_FAMILY_RULES, SERIES4E_MODELS, soapMemPlus } from '../board-profiles.ts';
 import type { StartSession } from '../gate-pull.ts';
 import { createGateTransport } from '../transports/index.ts';
-import { series30Adapter } from './series30.ts';
+import { createSeries30DirectoryCodec, series30Adapter } from './series30.ts';
 import type { GateFamilyAdapter } from './types.ts';
 
 const startSessionSeries4e: StartSession = {
@@ -34,6 +34,7 @@ export const series4eAdapter: GateFamilyAdapter = {
   firmwareRange: [0x15, 0x1e],
   models: SERIES4E_MODELS,
   familyRules: SERIES4E_FAMILY_RULES,
+  directory: createSeries30DirectoryCodec(false),
   transports: {
     createTransport(gate, deps) {
       return createGateTransport(

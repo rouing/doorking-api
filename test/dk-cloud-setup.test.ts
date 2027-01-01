@@ -54,6 +54,7 @@ import {
 } from './helpers/cloud-fixtures.ts';
 import { syntheticGate } from './helpers/gate-cache-harness.ts';
 import { assertStillWaiting, watchPhoneQueueWait } from './helpers/hold-query.ts';
+import { loadHttpContract } from './helpers/sidecar-contract.ts';
 
 const SIDECAR_TOKEN = 'a'.repeat(64);
 const GATE_PHONE = '5550100';
@@ -121,30 +122,37 @@ interface FakeSidecarState {
   close: () => Promise<void>;
 }
 
+const CONTRACT_DISCOVER_SYSTEM: DiscoverEntrySystem = (() => {
+  const entry = loadHttpContract().find(
+    (e) => e.method === 'POST' && e.path === '/internal/v1/discover' && e.status === 200,
+  );
+  const body = entry?.responseBody as { systems?: DiscoverEntrySystem[] } | undefined;
+  const sys = body?.systems?.[0];
+  if (!sys) throw new Error('http-contract.json missing 200 discover system fixture');
+  return sys;
+})();
+
 const DEFAULT_SYSTEMS: DiscoverEntrySystem[] = [
   {
+    ...CONTRACT_DISCOVER_SYSTEM,
     id: ENTRY_ID_A,
     entrySystemName: 'Main Gate',
     systemPhone: '555-0100',
     masterCode: '1234',
-    permission: 'Full Access',
-    status: 'Active',
   },
   {
+    ...CONTRACT_DISCOVER_SYSTEM,
     id: ENTRY_ID_B,
     entrySystemName: 'Backup Gate',
     systemPhone: '555-0100',
     masterCode: '1234',
-    permission: 'Full Access',
-    status: 'Active',
   },
   {
+    ...CONTRACT_DISCOVER_SYSTEM,
     id: ENTRY_ID_SIBLING,
     entrySystemName: 'Sibling Gate',
     systemPhone: SIBLING_PHONE,
     masterCode: '9999',
-    permission: 'Full Access',
-    status: 'Active',
   },
 ];
 
@@ -627,12 +635,11 @@ describe('DK Cloud setup routes (sidecar enabled)', { timeout: 60000 }, () => {
   test('enabling DK Cloud refuses mismatched wire phone', async () => {
     sidecar.systems = [
       {
+        ...CONTRACT_DISCOVER_SYSTEM,
         id: ENTRY_ID_A,
         entrySystemName: 'Wrong Phone',
         systemPhone: '555-9999',
         masterCode: '1234',
-        permission: 'Full Access',
-        status: 'Active',
       },
     ];
     const res = await srv.call('PUT', `/api/gates/${GATE_PHONE}/login`, {
@@ -646,12 +653,11 @@ describe('DK Cloud setup routes (sidecar enabled)', { timeout: 60000 }, () => {
   test('enabling DK Cloud refuses mismatched master code', async () => {
     sidecar.systems = [
       {
+        ...CONTRACT_DISCOVER_SYSTEM,
         id: ENTRY_ID_A,
         entrySystemName: 'Wrong Code',
         systemPhone: GATE_PHONE,
         masterCode: '4321',
-        permission: 'Full Access',
-        status: 'Active',
       },
     ];
     const res = await srv.call('PUT', `/api/gates/${GATE_PHONE}/login`, {
@@ -662,11 +668,21 @@ describe('DK Cloud setup routes (sidecar enabled)', { timeout: 60000 }, () => {
     assert.match(String(res.body.error), /master code/i);
   });
 
-  test('enabling DK Cloud refuses blank permission, read-only permission, and inactive status', async () => {
+  test('enabling DK Cloud refuses unusable sidecar verdicts and reports unknown texts to the gate admin', async () => {
     for (const bad of [
-      { permission: '', status: 'Active' },
-      { permission: 'Read Only', status: 'Active' },
-      { permission: 'Full Access', status: 'Inactive' },
+      { permission: '', status: '', unusableReason: 'permission' as const, expect: /writable/i },
+      {
+        permission: 'mystery_role',
+        status: '',
+        unusableReason: 'permission' as const,
+        expect: /access right this program does not know: "mystery_role"/i,
+      },
+      {
+        permission: CONTRACT_DISCOVER_SYSTEM.permission,
+        status: 'Suspended',
+        unusableReason: 'status' as const,
+        expect: /status this program does not know: "Suspended"/i,
+      },
     ]) {
       sidecar.systems = [
         {
@@ -676,6 +692,8 @@ describe('DK Cloud setup routes (sidecar enabled)', { timeout: 60000 }, () => {
           masterCode: '1234',
           permission: bad.permission,
           status: bad.status,
+          usable: false,
+          unusableReason: bad.unusableReason,
         },
       ];
       const res = await srv.call('PUT', `/api/gates/${GATE_PHONE}/login`, {
@@ -683,6 +701,7 @@ describe('DK Cloud setup routes (sidecar enabled)', { timeout: 60000 }, () => {
         dkCloudEntrySystemId: ENTRY_ID_A,
       });
       assert.equal(res.status, 400, `expected 400 for ${JSON.stringify(bad)}`);
+      assert.match(String(res.body.error), bad.expect);
     }
   });
 
@@ -723,12 +742,11 @@ describe('DK Cloud setup routes (sidecar enabled)', { timeout: 60000 }, () => {
     assert.equal(first.status, 200);
     sidecar.systems = [
       {
+        ...CONTRACT_DISCOVER_SYSTEM,
         id: ENTRY_ID_A,
         entrySystemName: 'Other Gate',
         systemPhone: OTHER_PHONE,
         masterCode: '1234',
-        permission: 'Full Access',
-        status: 'Active',
       },
     ];
     const dup = await srv.call('PUT', `/api/gates/${OTHER_PHONE}/login`, {
@@ -1135,6 +1153,54 @@ describe('DK Cloud setup routes (sidecar enabled)', { timeout: 60000 }, () => {
     );
   });
 
+  test('snapshot restore never turns a card without an owner into a card of code 000', async () => {
+    const plainSyn = await seedEditableGate(srv.store, OTHER_PHONE, { nonMemPlus: true });
+    const { snapshotId } = await seedSnapshot(
+      srv.store,
+      OTHER_PHONE,
+      ENTRY_ID_B,
+      plainSyn,
+      makePortalContentFixture({
+        residents: [
+          makePortalResident({
+            id: 'r-zero',
+            name: '',
+            areaCode: '',
+            phone: '',
+            notes: '',
+            floor: '',
+            directoryCode: '000',
+            entryCode: '',
+            device: '00777',
+            cards: [portalCard('00777')],
+          }),
+        ],
+        vendors: [],
+      }),
+      { status: 'partial_apply' },
+    );
+    const res = await srv.call(
+      'POST',
+      `/api/gates/${OTHER_PHONE}/cloud-snapshots/${snapshotId}/restore`,
+      {},
+    );
+    assert.equal(res.status, 200, res.raw);
+    const notRestored = res.body.notRestored as string[];
+    assert.ok(
+      notRestored.some((r) => /000: cards without an owner were not restored/.test(r)),
+      JSON.stringify(notRestored),
+    );
+    const adapter = dk.getFamilyAdapter('series30');
+    const work = await dk.readCacheFiles(srv.store, OTHER_PHONE);
+    const decoded = adapter.directory.decodeWorking(
+      dk.extractFiles(adapter, work, 'data'),
+      dk.extractMode(adapter, work, 'data'),
+    );
+    assert.equal(
+      decoded.cards.some((c) => Number(c.cardNumber) === 777),
+      false,
+    );
+  });
   test('stale enable is refused after the target changed', async () => {
     sidecar.onDiscover = async () => {
       await dk.updateGateLogin(srv.store, GATE_PHONE, {
@@ -1782,6 +1848,14 @@ describe('DK Cloud setup routes (sidecar enabled)', { timeout: 60000 }, () => {
       elev: 1,
       cards: [101],
     });
+    writeResidentEntry(bufs, 1, {
+      code: '000',
+      name: 'ZERO PERSON',
+      phone: '5550102',
+      sec: 1,
+      elev: 1,
+      cards: [102],
+    });
     writeUnassignedCard(bufs, 777);
     writeRawCard(bufs, 888, 0xab, 0x01);
     await dk.applyPull(
@@ -1805,6 +1879,17 @@ describe('DK Cloud setup routes (sidecar enabled)', { timeout: 60000 }, () => {
             elevatorRefno: '1',
             cards: [portalCard('00101')],
           }),
+          makePortalResident({
+            id: 'r-zero',
+            name: '',
+            areaCode: '',
+            phone: '',
+            notes: '',
+            floor: '',
+            directoryCode: '000',
+            entryCode: '',
+            cards: [portalCard('00777')],
+          }),
         ],
       },
     });
@@ -1818,6 +1903,10 @@ describe('DK Cloud setup routes (sidecar enabled)', { timeout: 60000 }, () => {
     );
     assert.equal(res.status, 200, res.raw);
     assert.ok((res.body.notRestored as string[]).includes('unassignedOrRawCards'));
+    assert.ok(
+      (res.body.notRestored as string[]).some((r) => /000: cards without an owner/.test(r)),
+      res.raw,
+    );
     const adapter = dk.getFamilyAdapter('series30');
     const work = await dk.readCacheFiles(srv.store, GATE_PHONE);
     const decoded = adapter.directory.decodeWorking(
@@ -1826,6 +1915,8 @@ describe('DK Cloud setup routes (sidecar enabled)', { timeout: 60000 }, () => {
     );
     assert.ok(decoded.cards.some((c) => c.cardNumber === '00777' && c.directoryCode === ''));
     assert.ok(decoded.cards.some((c) => c.cardNumber === '00888' && c.rawCode === 'ab01'));
+    assert.equal(decoded.residents.find((r) => r.directoryCode === '000')?.name, 'ZERO PERSON');
+    assert.ok(decoded.cards.some((c) => c.cardNumber === '00102' && c.directoryCode === '000'));
   });
 
   test('M-4 (X-6, X-7): restore skips absent default blank portal row and preserves existing vendor phone/areaCode', async () => {

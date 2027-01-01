@@ -788,14 +788,17 @@ test(
       password: 'dks-secret',
       dir: '',
     };
+    const entered = Promise.withResolvers<void>();
     let finish!: () => void;
     const holding = app.modules.jobs.withAccount(
       gate,
       () =>
         new Promise<void>((resolve) => {
           finish = resolve;
+          entered.resolve();
         }),
     );
+    await Promise.race([entered.promise, holding]);
     try {
       const reset = await call('DELETE', `${G}/working-copy`, { cookie });
       assert.strictEqual(reset.status, 200, JSON.stringify(reset.body));

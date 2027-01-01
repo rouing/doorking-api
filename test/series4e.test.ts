@@ -256,12 +256,13 @@ test('the series4e adapter is built from the Series 30 codecs, with its own mode
     'imageSizeBytes',
     'sizeOk',
     'settings',
-    'directory',
     'transactions',
     'relays',
   ] as const) {
     assert.equal(Reflect.get(s4e, part), Reflect.get(s30, part), part);
   }
+  // Series 4E uses createSeries30DirectoryCodec(false) so it does not adopt unassigned 0xFFFF cards.
+  assert.notEqual(s4e.directory, s30.directory);
   assert.notEqual(s4e.transports, s30.transports);
   assert.deepEqual(
     s4e.models.map((m) => m.model),

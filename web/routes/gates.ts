@@ -48,8 +48,6 @@ const LogoSettingsBodySchema = z.object({
 });
 
 const CLOUD_WEB_DISABLED_ERROR = 'DK Cloud web integration is not enabled on this server.';
-const ACCEPTED_DK_CLOUD_PERMISSIONS: Record<string, true> = { 'Full Access': true };
-const ACCEPTED_DK_CLOUD_STATUSES: Record<string, true> = { Active: true };
 const AddGateDiscoverBodySchema = z.strictObject({
   dksUser: z.string({ message: 'DKS user is required' }).trim().min(1, 'DKS user is required'),
   dksPassword: z.string({ message: 'DKS password is required' }).min(1, 'DKS password is required'),
@@ -403,19 +401,32 @@ export function gatesRoutes(modules: Modules): Route[] {
         { error: 'The selected DK Cloud entry system master code does not match this gate.' },
       ];
     }
-    if (!Object.hasOwn(ACCEPTED_DK_CLOUD_STATUSES, target.status.trim())) {
-      return [
-        400,
-        { error: 'The selected DK Cloud entry system is not active and cannot be enabled.' },
-      ];
-    }
-    if (!Object.hasOwn(ACCEPTED_DK_CLOUD_PERMISSIONS, target.permission.trim())) {
-      return [
-        400,
-        {
-          error: 'The selected DK Cloud login does not have writable access to that entry system.',
-        },
-      ];
+    if (!target.usable) {
+      const rawStatus = target.status.trim();
+      const rawPermission = target.permission.trim();
+      if (target.unusableReason === 'status') {
+        return [
+          400,
+          {
+            error:
+              rawStatus === ''
+                ? 'The selected DK Cloud entry system is not active and cannot be enabled.'
+                : `The selected DK Cloud entry system is not active and cannot be enabled. DoorKing reports a status this program does not know: "${rawStatus}".`,
+          },
+        ];
+      }
+      if (target.unusableReason === 'permission') {
+        return [
+          400,
+          {
+            error:
+              rawPermission === ''
+                ? 'The selected DK Cloud login does not have writable access to that entry system.'
+                : `The selected DK Cloud login does not have writable access to that entry system. DoorKing reports an access right this program does not know: "${rawPermission}".`,
+          },
+        ];
+      }
+      return [400, { error: 'The selected DK Cloud entry system cannot be enabled.' }];
     }
     return null;
   }

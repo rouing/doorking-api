@@ -14,6 +14,7 @@ import { GATE_SETTING_FIELDS } from './gate-settings.ts';
 import {
   MAX_PORTAL_SECURITY_LEVEL_LENGTH,
   PORTAL_LABELS,
+  classifyPortalZeroRow,
   dayMaskToPortalDays,
   decodePortalAreaCodeLabel,
   decodePortalMemoryLabel,
@@ -38,6 +39,7 @@ import {
   type CloudState,
   type PortalVocabulary,
   type TrackerIntent,
+  type ZeroRowClassification,
 } from './cloud-state.ts';
 import type {
   AppliedStepRecord,
@@ -346,6 +348,39 @@ const portalRepairBlocker = (fields: readonly string[]): SendBlocker => ({
   code: 'CLOUD_PORTAL_UNKNOWN',
   message: `DK Cloud has ${fields.join(', ')} that can't be compared. Fix it in DK Cloud, then send again.`,
 });
+
+const displayLineWebsiteBlocker = (): SendBlocker => ({
+  source: 'dk_cloud',
+  code: 'SEND_UNSUPPORTED_DK_CLOUD',
+  message:
+    '8-line display text differs between this gate and DK Cloud. Change it on the DoorKing website to match the gate, then send.',
+});
+
+/** Returns `displayLine1..8` keys whose non-blank Single Line portal value differs from `working`. */
+function collectNonWritableDisplayLineDiffs(
+  working: CloudState,
+  portal: PortalContent,
+  vocab: PortalVocabulary,
+): string[] {
+  if (portal.systemMessage.mode !== 'Single Line') return [];
+  const diffs: string[] = [];
+  for (const codec of CLOUD_SETTING_CODECS) {
+    if (!codec.key.startsWith('displayLine')) continue;
+    const cmp = inspectSettingWithPortal(codec, working.settings[codec.key] ?? '', portal, vocab);
+    if (cmp.status === 'different') diffs.push(codec.key);
+  }
+  return diffs;
+}
+
+/** Formats the actionable `CLOUD_UNASSIGNED_CARD` blocker message; names card numbers only when supplied for a human gate admin. */
+export function formatUnassignedCardBlockerMessage(cards?: readonly string[]): string {
+  if (cards && cards.length > 0) {
+    const label = cards.length === 1 ? `card ${cards[0]}` : `cards ${cards.join(', ')}`;
+    const pronoun = cards.length === 1 ? 'it' : 'them';
+    return `Unassigned ${label} cannot be sent through DK Cloud. Assign ${pronoun} to a person (or assign and delete ${pronoun}), then send.`;
+  }
+  return 'Unassigned cards cannot be sent through DK Cloud. Assign each card to a person (or assign and delete it), then send.';
+}
 
 /**
  * Classifies a hazard as gate-level (present in `base`, so Undo won't help), edit-level
@@ -788,9 +823,22 @@ function buildCodecs(): CloudSettingCodec[] {
     codecs.push(
       makeCodec(
         `displayLine${i}`,
-        (p) => (p.systemMessage.mode === '8 Line' ? unknownRead('8 Line mode') : absentRead),
+        (p) => {
+          if (p.systemMessage.mode === '8 Line') return unknownRead('8 Line mode');
+          const allBlank = [
+            ...p.systemMessage.eightLineMessages,
+            ...p.systemMessage.eightLineInstructions,
+          ].every((line) => line.trim() === '');
+          if (allBlank) return absentRead;
+          const rawLine =
+            i <= 4
+              ? (p.systemMessage.eightLineMessages[i - 1] ?? '')
+              : (p.systemMessage.eightLineInstructions[i - 5] ?? '');
+          return valueRead(rawLine.trim());
+        },
         {
-          cannotWrite: () => `displayLine${i} mapping is unconfirmed`,
+          equals: (boardValue, portalValue) => boardValue.trim() === portalValue.trim(),
+          cannotWrite: () => `displayLine${i} cannot be changed through DK Cloud yet`,
         },
       ),
     );
@@ -1067,30 +1115,17 @@ export function decodePortalSettings(
 /** Convenience wrapper projecting a portal snapshot into canonical `CloudState`. */
 export function projectPortalState(
   portal: PortalContent,
-  options?: { dirDigits?: number; blankLevel?: string; vocab?: PortalVocabulary },
+  options?: {
+    dirDigits?: number;
+    blankLevel?: string;
+    baseUnassignedCards?: readonly string[];
+    vocab?: PortalVocabulary;
+  },
 ): CloudState {
   return projectPortalToCloudState(portal, {
     ...options,
     decodeSettings: decodePortalSettings,
   });
-}
-
-type EightLineRelation = 'active_mode' | 'portal_blank' | 'agree' | 'differ';
-
-function eightLineDisplayRelation(
-  settings: Readonly<Record<string, string>>,
-  portal: PortalContent,
-): EightLineRelation {
-  if (portal.systemMessage.mode === '8 Line') return 'active_mode';
-  const portalLines = [
-    ...portal.systemMessage.eightLineMessages,
-    ...portal.systemMessage.eightLineInstructions,
-  ].map((line) => line.trimEnd());
-  if (portalLines.every((line) => line === '')) return 'portal_blank';
-  const boardLines = Array.from({ length: 8 }, (_, i) =>
-    (settings[`displayLine${i + 1}`] ?? '').trimEnd(),
-  );
-  return boardLines.every((line, i) => line === portalLines[i]) ? 'agree' : 'differ';
 }
 
 function usedExpansionRelays(
@@ -1129,21 +1164,7 @@ export function inspectSettingWithPortal(
   boardValue: string,
   portal: PortalContent,
   vocab: PortalVocabulary = PORTAL_LABELS,
-  settings?: Readonly<Record<string, string>>,
 ): PortalSettingComparison {
-  if (codec.key.startsWith('displayLine') && portal.systemMessage.mode === 'Single Line') {
-    const rel = settings
-      ? eightLineDisplayRelation(settings, portal)
-      : [
-            ...portal.systemMessage.eightLineMessages,
-            ...portal.systemMessage.eightLineInstructions,
-          ].every((line) => line.trimEnd() === '')
-        ? 'portal_blank'
-        : 'differ';
-    return rel === 'differ'
-      ? { status: 'unknown', reason: `${codec.key} differs from inactive 8-line portal text` }
-      : { status: 'absent' };
-  }
   const read = codec.readPortal(portal, vocab);
   if (read.status === 'unknown') return { status: 'unknown', reason: read.reason };
   if (read.status === 'absent') return { status: 'absent' };
@@ -1166,9 +1187,8 @@ export function compareSettingWithPortal(
   boardValue: string,
   portal: PortalContent,
   vocab: PortalVocabulary = PORTAL_LABELS,
-  settings?: Readonly<Record<string, string>>,
 ): FieldCompareResult {
-  const cmp = inspectSettingWithPortal(codec, boardValue, portal, vocab, settings);
+  const cmp = inspectSettingWithPortal(codec, boardValue, portal, vocab);
   if (cmp.status === 'absent') {
     if (codec.key.startsWith('displayLine') && portal.systemMessage.mode === 'Single Line') {
       return 'same';
@@ -1187,8 +1207,8 @@ function settingDiffersOnPortal(
   const codec = CODEC_BY_KEY.get(key);
   if (!codec) return false;
   return (
-    inspectSettingWithPortal(codec, workingSettings[key] ?? '', portal, vocab, workingSettings)
-      .status === 'different'
+    inspectSettingWithPortal(codec, workingSettings[key] ?? '', portal, vocab).status ===
+    'different'
   );
 }
 
@@ -1281,13 +1301,6 @@ export function diffDirectoryEntry(
   return fields;
 }
 
-function inactiveEightLineMismatch(states: readonly CloudState[], portal: PortalContent): boolean {
-  return (
-    portal.systemMessage.mode === 'Single Line' &&
-    states.some((s) => eightLineDisplayRelation(s.settings, portal) === 'differ')
-  );
-}
-
 function collectUnknownPortalFields(
   base: CloudState,
   working: CloudState,
@@ -1327,25 +1340,26 @@ function collectUnknownPortalFields(
   for (const entry of Object.values(portalState.entries)) {
     if (entry.floor !== '') fields.add('floor');
   }
-  // In preflight, differing inactive 8-line text in Single Line mode is reported once by
-  // cloudPortalSendBlockers. Post-apply passes skipSpecificBlockers=false so drift stops transmit.
-  if (
-    portal.systemMessage.mode === '8 Line' ||
-    (!skipSpecificBlockers && inactiveEightLineMismatch([base, working], portal))
-  ) {
+  if (portal.systemMessage.mode === '8 Line') {
     fields.add('displayLine1..8');
   }
   for (const codec of CLOUD_SETTING_CODECS) {
-    if (codec.key.startsWith('displayLine')) continue;
     const baseVal = base.settings[codec.key] ?? '';
     const workVal = working.settings[codec.key] ?? '';
-    const baseCmp = inspectSettingWithPortal(codec, baseVal, portal, vocab, base.settings);
+    const baseCmp = inspectSettingWithPortal(codec, baseVal, portal, vocab);
     const workCmp =
-      baseVal === workVal
-        ? baseCmp
-        : inspectSettingWithPortal(codec, workVal, portal, vocab, working.settings);
+      baseVal === workVal ? baseCmp : inspectSettingWithPortal(codec, workVal, portal, vocab);
     if (baseCmp.status === 'unknown' || workCmp.status === 'unknown') {
       fields.add(codec.key);
+      continue;
+    }
+    // In Single Line mode, all-blank portal 8-line fields are treated as absent and ignored.
+    if (
+      codec.key.startsWith('displayLine') &&
+      portal.systemMessage.mode === 'Single Line' &&
+      baseCmp.status === 'absent' &&
+      workCmp.status === 'absent'
+    ) {
       continue;
     }
     // Edited absent controls / sparse bits are reported by cloudPortalSendBlockers as "Undo this change".
@@ -1507,21 +1521,44 @@ function collectDirectoryBlockers(
   return out;
 }
 
+function findWorkingZeroEntryWithBaseUnassignedCard(
+  base: CloudState,
+  working: CloudState,
+): { tab: 'resident' | 'vendor'; directoryCode: string } | null {
+  if (base.unassignedCards.length === 0) return null;
+  const baseSet = new Set(base.unassignedCards.map((c) => normalizeCardNumber(c)));
+  for (const [code, entry] of Object.entries(working.entries)) {
+    if (!/^0+$/.test(code.trim())) continue;
+    if (entry.cards.some((c) => baseSet.has(normalizeCardNumber(c)))) {
+      return { tab: entry.tab, directoryCode: code };
+    }
+  }
+  return null;
+}
+
 function collectCardBlockers(base: CloudState, working: CloudState): SendBlocker[] {
   const out: SendBlocker[] = [];
-  const unassigned = classifyBlocker(
-    base.unassignedCards.length > 0,
-    working.unassignedCards.length > 0,
-    () => gateBlocker('CLOUD_UNASSIGNED_CARD', 'unassigned cards'),
-    () =>
-      editBlocker('CLOUD_UNASSIGNED_CARD', 'Unassigned cards', {
-        key: 'cards:unassigned',
-        label: 'Unassigned cards',
-        change: 'changed',
-        fields: [{ field: 'Unassigned cards', from: 'empty', to: 'set' }],
-      }),
-  );
-  if (unassigned) out.push(unassigned);
+  if (findWorkingZeroEntryWithBaseUnassignedCard(base, working)) {
+    out.push(portalRepairBlocker(['entry 000 with unassigned cards']));
+  }
+  // Full sends replace the whole board, so assigning or deleting an unassigned card in working clears this blocker.
+  if (working.unassignedCards.length > 0) {
+    out.push({
+      source: 'dk_cloud',
+      code: 'CLOUD_UNASSIGNED_CARD',
+      message: formatUnassignedCardBlockerMessage(),
+      ...(base.unassignedCards.length === 0
+        ? {
+            change: {
+              key: 'cards:unassigned',
+              label: 'Unassigned cards',
+              change: 'changed',
+              fields: [{ field: 'Unassigned cards', from: 'empty', to: 'set' }],
+            },
+          }
+        : {}),
+    });
+  }
 
   const raw = classifyBlocker(
     base.rawCards.length > 0,
@@ -1613,9 +1650,11 @@ function collectSettingBlockers(
       continue;
     }
     if (from !== to && codec.key.startsWith('displayLine')) {
-      out.push(
-        editBlocker('SEND_UNSUPPORTED_DK_CLOUD', codec.key, settingChange(codec.key, from, to)),
-      );
+      if (!portal || inspectSettingWithPortal(codec, to, portal, vocab).status !== 'different') {
+        out.push(
+          editBlocker('SEND_UNSUPPORTED_DK_CLOUD', codec.key, settingChange(codec.key, from, to)),
+        );
+      }
       continue;
     }
     const baseHoldErr = cannotHoldSetting(codec.key, from, base.settings);
@@ -1634,8 +1673,8 @@ function collectSettingBlockers(
     if (holdBlocker) out.push(holdBlocker);
 
     if (portal && from !== to) {
-      const baseCmp = inspectSettingWithPortal(codec, from, portal, vocab, base.settings);
-      const workCmp = inspectSettingWithPortal(codec, to, portal, vocab, working.settings);
+      const baseCmp = inspectSettingWithPortal(codec, from, portal, vocab);
+      const workCmp = inspectSettingWithPortal(codec, to, portal, vocab);
       const absentBlocker = classifyBlocker(
         baseCmp.status === 'absent' && !codec.isEmpty(from),
         workCmp.status === 'absent',
@@ -1781,6 +1820,16 @@ export function cloudPortalSendBlockers(
     if (portalDupes.length > 0) {
       out.push(portalRepairBlocker(['duplicate cards']));
     }
+    const zeroRow = classifyPortalZeroRow(portal, base.unassignedCards, {
+      baseEntries: base.entries,
+      workingEntries: working.entries,
+    });
+    if (zeroRow.kind === 'ambiguous') {
+      out.push(portalRepairBlocker(['entry 000 with unassigned cards']));
+    }
+    if (collectNonWritableDisplayLineDiffs(working, portal, vocab).length > 0) {
+      out.push(displayLineWebsiteBlocker());
+    }
     const baseLabel = base.areaCodeMode !== null ? vocab.areaCodes[base.areaCodeMode] : null;
     const workLabel = working.areaCodeMode !== null ? vocab.areaCodes[working.areaCodeMode] : null;
     const baseAreaBad =
@@ -1813,14 +1862,6 @@ export function cloudPortalSendBlockers(
     ...collectCardBlockers(base, working),
     ...collectSettingBlockers(base, working, portal, vocab, trackerTarget),
   );
-  if (portal && inactiveEightLineMismatch([base, working], portal)) {
-    out.push({
-      source: 'dk_cloud',
-      code: 'SEND_UNSUPPORTED_DK_CLOUD',
-      message:
-        '8-line display text differs between the board and DK Cloud, and the line mapping is not confirmed yet.',
-    });
-  }
   return out;
 }
 
@@ -1840,6 +1881,7 @@ export function cloudSendBlockers(
     const portalState = projectPortalState(portal, {
       dirDigits: working.dirDigits ?? undefined,
       blankLevel: working.defaultAccess?.securityLevel,
+      baseUnassignedCards: base.unassignedCards,
       vocab,
     });
     const unknowns = collectUnknownPortalFields(base, working, portal, portalState, vocab);
@@ -2162,6 +2204,7 @@ function buildDirectorySteps(
   vocab: PortalVocabulary,
   nextId: (prefix: string) => string,
   carriedNotes?: CarriedNotes | null,
+  zeroRow: ZeroRowClassification = { kind: 'none' },
 ): {
   owners: PlannedOwnerBefore[];
   deviceDeletes: CloudStep[];
@@ -2209,6 +2252,31 @@ function buildDirectorySteps(
   const ownerAdds: CloudStep[] = [];
   const deviceAdds: CloudStep[] = [];
   const ownerUpdates: CloudStep[] = [];
+
+  const planZeroPlaceholderRemoval = (): void => {
+    if (zeroRow.kind !== 'placeholder') return;
+    const resRow =
+      zeroRow.tab === 'resident'
+        ? portal.residents.find((r) => r.directoryCode === zeroRow.rawCode)
+        : undefined;
+    const venRow =
+      zeroRow.tab === 'vendor'
+        ? portal.vendors.find((v) => v.directoryCode === zeroRow.rawCode)
+        : undefined;
+    if (resRow) {
+      recordResidentBefore(resRow);
+    } else if (venRow) {
+      recordVendorBefore(venRow);
+    } else {
+      return;
+    }
+    ownerDeletes.push({
+      stepId: nextId(zeroRow.tab === 'resident' ? 'del_res' : 'del_ven'),
+      kind: zeroRow.tab === 'resident' ? 'delete_resident' : 'delete_vendor',
+      directoryCode: zeroRow.rawCode,
+    });
+  };
+  planZeroPlaceholderRemoval();
 
   const allCodes = [
     ...new Set([...Object.keys(portalState.entries), ...Object.keys(working.entries)]),
@@ -3404,7 +3472,15 @@ function compareStates(
     const want = target.settings[codec.key] ?? '';
     const have = actual.settings[codec.key] ?? '';
     if (surface === 'portal') {
-      if (codec.key.startsWith('displayLine') && actual.displayMode !== '8 Line') continue;
+      // In Single Line mode, skip displayLine1..8 only when all 8 portal lines are blank (absent).
+      if (
+        codec.key.startsWith('displayLine') &&
+        actual.displayMode !== '8 Line' &&
+        actual.settings[codec.key] === undefined &&
+        !actual.undecodedSettings.includes(codec.key)
+      ) {
+        continue;
+      }
       if (actual.settings[codec.key] === undefined) {
         if (!codec.isEmpty(want) || actual.undecodedSettings.includes(codec.key)) {
           settingFields.push(codec.key);
@@ -3461,15 +3537,35 @@ export function checkPortalConflicts(
   input: CheckPortalConflictsInput,
 ): PortalConflictResult | null {
   const vocab = input.vocab ?? PORTAL_LABELS;
+  const zeroRow = classifyPortalZeroRow(input.portal, input.base.unassignedCards, {
+    baseEntries: input.base.entries,
+    workingEntries: input.working.entries,
+  });
   const portalState = projectPortalState(input.portal, {
     dirDigits: input.working.dirDigits ?? undefined,
     blankLevel: input.blankLevel ?? input.working.defaultAccess?.securityLevel,
+    baseUnassignedCards: input.base.unassignedCards,
     vocab,
   });
 
   const repairConflicts: CloudConflictItem[] = [];
   if (hasUnverifiedApbLabels(vocab)) {
     repairConflicts.push({ kind: 'setting', fields: ['apbMode', 'apbCounterEvery'] });
+  }
+  const workingZeroConflict = findWorkingZeroEntryWithBaseUnassignedCard(input.base, input.working);
+  if (workingZeroConflict) {
+    repairConflicts.push({
+      kind: workingZeroConflict.tab,
+      directoryCode: workingZeroConflict.directoryCode,
+      fields: ['directoryCode'],
+    });
+  }
+  if (zeroRow.kind === 'ambiguous') {
+    repairConflicts.push({
+      kind: zeroRow.tab,
+      directoryCode: zeroRow.rawCode,
+      fields: ['directoryCode'],
+    });
   }
   for (const issue of portalState.directoryIssues) {
     repairConflicts.push({
@@ -3488,6 +3584,10 @@ export function checkPortalConflicts(
       directoryCode: ref.directoryCode,
       fields: ['cards'],
     });
+  }
+  const displayLineDiffs = collectNonWritableDisplayLineDiffs(input.working, input.portal, vocab);
+  if (displayLineDiffs.length > 0) {
+    repairConflicts.push({ kind: 'setting', fields: displayLineDiffs });
   }
   const unknownFields = collectUnknownPortalFields(
     input.base,
@@ -3534,20 +3634,17 @@ export function checkPortalConflicts(
 
   const unmatchedSettings = new Map<string, CloudSettingCodec>();
   for (const codec of CLOUD_SETTING_CODECS) {
-    if (codec.key.startsWith('displayLine')) continue;
     const baseCmp = inspectSettingWithPortal(
       codec,
       input.base.settings[codec.key] ?? '',
       input.portal,
       vocab,
-      input.base.settings,
     );
     const workCmp = inspectSettingWithPortal(
       codec,
       input.working.settings[codec.key] ?? '',
       input.portal,
       vocab,
-      input.working.settings,
     );
     if (baseCmp.status !== 'different' && workCmp.status !== 'different') continue;
     if (baseCmp.status === 'same' || workCmp.status === 'same') continue;
@@ -4060,9 +4157,14 @@ export function planCloudSteps(
   const targetTracker =
     options.trackerTarget !== undefined ? options.trackerTarget : working.tracker;
   const blockers = cloudPortalSendBlockers(base, working, portal, vocab, targetTracker);
+  const zeroRow = classifyPortalZeroRow(portal, base.unassignedCards, {
+    baseEntries: base.entries,
+    workingEntries: working.entries,
+  });
   const portalState = projectPortalState(portal, {
     dirDigits: working.dirDigits ?? undefined,
     blankLevel: options.blankLevel ?? working.defaultAccess?.securityLevel,
+    baseUnassignedCards: base.unassignedCards,
     vocab,
   });
   const unknownPortal = collectUnknownPortalFields(base, working, portal, portalState, vocab);
@@ -4080,7 +4182,8 @@ export function planCloudSteps(
   const portalMatchesBase =
     portalState.directoryIssues.length === 0 &&
     unknownPortal.length === 0 &&
-    compareStates(baseForCompare, portalState, 'portal', false).length === 0;
+    compareStates(baseForCompare, portalState, 'portal', false).length === 0 &&
+    sameMultiset(baseForCompare.unassignedCards, portalState.unassignedCards);
   const transferMode = selectTransferMode(options.latestWriterStatus ?? null, portalMatchesBase);
 
   if (blockers.length > 0) {
@@ -4101,6 +4204,7 @@ export function planCloudSteps(
     vocab,
     nextId,
     options.carriedNotes,
+    zeroRow,
   );
   steps.push(
     ...dir.deviceDeletes,
@@ -4807,6 +4911,7 @@ export function verifyPostApplyIntent(
   const portalState = projectPortalState(portalAfter, {
     dirDigits: frozenWorking.dirDigits ?? undefined,
     blankLevel: options?.blankLevel ?? frozenWorking.defaultAccess?.securityLevel,
+    baseUnassignedCards: frozenWorking.unassignedCards,
     vocab,
   });
   if (portalState.directoryIssues.length > 0) {

@@ -130,8 +130,10 @@ test('covers health, discover, preflight, apply, transmit, status, projection, a
               entrySystemName: 'Synthetic Gate',
               systemPhone: '5550100',
               masterCode: '1234',
-              permission: 'Full',
-              status: 'Active',
+              permission: 'use',
+              status: '',
+              usable: true,
+              unusableReason: null,
             },
           ],
         });
