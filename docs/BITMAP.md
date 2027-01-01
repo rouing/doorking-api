@@ -183,7 +183,7 @@ byte 8 = `01` on exactly the 116 populated directory entries and `FF` on the
 | 2–3  | 2    | Directory code / Mass-Enable | BCD, F-padded; or Mass-Enable record `[cardHi, cardLo, AB, secLevel]` where byte 2 is `AB` and byte 3 is the security level (`00`–`1E`, 0–30) — **real-sample verified**: mass-enabled cards are written as `[BE16 card, AB, 01]`, replacing dir-code records in place |
 
 An all-`FF` record is unused. DoorKing's software keeps the records **sorted by card number, packed from the first
-record** (no unused records in between); the app does the same after each edit (`tidyBoard`), preserving any `AB` Mass-Enable records in sorted order.
+record** (no unused records in between); the app does the same whenever cards change (`tidyBoard`), preserving any `AB` Mass-Enable records in sorted order while leaving `cards.bin` untouched on unrelated edits.
 
 ## rcv_out.bin (transactions, read only)
 

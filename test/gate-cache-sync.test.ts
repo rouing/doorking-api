@@ -2244,7 +2244,7 @@ test(
         ),
     });
     assert.strictEqual(job.state, 'failed', JSON.stringify(job.log));
-    // Only 102's entry code saved during the send is lost: the board holds card 00777, and 103 only moved in the directory.
+    // Only 102's entry code saved during the send is lost: the board holds card 00777, and card-only edits leave names.bin untouched.
     assert.ok(
       jobLines(job).includes(
         `Your 1 unsent change was dropped and the working copy now matches the gate: ${DROP_REASON}`,
@@ -2254,7 +2254,7 @@ test(
     const outcome = `Your 1 unsent change was dropped: ${DROP_REASON}. The working copy now matches the gate except for the Area codes setting (10 Area Codes), which was converted again and is unsent.`;
     assert.strictEqual(
       job.error,
-      `Check pull differs from what was sent: {"names.bin":[1,31],"phone.bin":[0]}. ${outcome}`,
+      `Check pull differs from what was sent: {"phone.bin":[0]}. ${outcome}`,
     );
     assert.doesNotMatch(dk.toText(job.error), /still unsent/);
     assert.ok(
@@ -2333,7 +2333,7 @@ test(
     const outcome = `None of your unsent changes to residents, cards or settings were lost: ${DROP_REASON}. The working copy now matches the gate except for the Area codes setting (10 Area Codes), which was converted again and is unsent.`;
     assert.strictEqual(
       job.error,
-      `Check pull differs from what was sent: {"names.bin":[1,31],"phone.bin":[0]}. ${outcome}`,
+      `Check pull differs from what was sent: {"phone.bin":[0]}. ${outcome}`,
     );
     assert.ok(
       jobLines(job).includes(
@@ -2475,7 +2475,7 @@ test(
       "Your 1 unsent change was dropped and the working copy now matches the gate: the new pull can't be edited (its round-trip check failed).";
     assert.strictEqual(
       job.error,
-      `Check pull differs from what was sent: {"names.bin":[0,1,20,31]}. ${outcome}`,
+      `Check pull differs from what was sent: {"names.bin":[0,20,31]}. ${outcome}`,
     );
     assert.ok(
       !jobLines(job).some(

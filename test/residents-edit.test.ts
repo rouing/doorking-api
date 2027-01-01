@@ -512,6 +512,9 @@ test('middle pointer updates only when the directory changes', () => {
   const start = sorted();
   const phoneOnly = applyResidentEdit(start, { directoryCode: '300', phone: '5551234' });
   assert.ok(phoneOnly.names.subarray(0xf8, 0xfb).equals(start.names.subarray(0xf8, 0xfb)));
+  const tidiedPhoneOnly = tidyBoard(phoneOnly, start);
+  assert.ok(tidiedPhoneOnly.names.equals(start.names));
+  assert.ok(tidiedPhoneOnly.cards.equals(start.cards));
   const hidden = applyResidentEdit(start, { directoryCode: '300', hidden: true }); // only "miles" shown
   assert.strictEqual(pointer(hidden.names), 0xf80 + 2 * 20);
 });

@@ -14,6 +14,7 @@ import {
 } from '../src/board-1812.ts';
 import { series1812Adapter } from '../src/families/series1812.ts';
 import { series30Adapter } from '../src/families/series30.ts';
+import { series4eAdapter } from '../src/families/series4e.ts';
 import { applySettings1812, decodeSettings1812 } from '../src/settings-1812.ts';
 import { must } from './helpers/assert.ts';
 
@@ -798,4 +799,216 @@ test('R4-2: rebasePlan and describeConflict describe raw metadata conflicts with
   const phoneDesc = dk.describeConflict('resident', residentOf(phoneGate), residentOf(phoneMine));
   assert.deepEqual(phoneDesc, { gate: 'stored device phone bytes', mine: 'none' });
   assert.ok(!phoneDesc.gate.includes('55aa77bb') && !phoneDesc.mine.includes('a1b2c3d4'));
+});
+
+test('shown-without-phone entries stay byte-identical on unchanged/unrelated edits and only clear 0x20 on real shown-dependent changes', () => {
+  const makeShownWithoutPhoneBoard = () => {
+    const bufs = synthGate();
+    // 101: Lee, K (shown, has phone 5550101)
+    // 102: Office (shown 0x20 on gate, NO phone digits, WITH a phone.bin record)
+    bufs.names.write('Office'.padEnd(15, ' '), 0xf80 + 20, 15, 'latin1');
+    bufs.names[0xf80 + 20 + 15] = 0x20;
+    bufs.names.write(' 102', 0xf80 + 20 + 16, 4, 'latin1');
+    bufs.phone.set([0xf1, 0x02, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x01, 0xff], 10);
+    // 103: Pool House (shown 0x20 on gate, NO phone.bin record at all)
+    bufs.names.write('Pool House'.padEnd(15, ' '), 0xf80 + 40, 15, 'latin1');
+    bufs.names[0xf80 + 40 + 15] = 0x20;
+    bufs.names.write(' 103', 0xf80 + 40 + 16, 4, 'latin1');
+    // 104: Zed, M (hidden 0x00, no phone, with phone.bin record)
+    bufs.names.write('Zed, M'.padEnd(15, ' '), 0xf80 + 60, 15, 'latin1');
+    bufs.names[0xf80 + 60 + 15] = 0x00;
+    bufs.names.write(' 104', 0xf80 + 60 + 16, 4, 'latin1');
+    bufs.phone.set([0xf1, 0x04, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x01, 0xff], 20);
+    const tidied = dk.tidyBoard(bufs);
+    const files: dk.BoardFiles = {
+      'names.bin': Buffer.from(tidied.names),
+      'phone.bin': Buffer.from(tidied.phone),
+      'cards.bin': Buffer.from(tidied.cards),
+    };
+    return { files, mode: tidied.areaCodeMode };
+  };
+
+  const flagOf = (files: dk.BoardFiles, mode: dk.AreaCodeMode | null, code: string) =>
+    must(
+      dk
+        .parseNamesBin(must(files['names.bin']), mode)
+        .directory.find((entry) => entry.directoryCode === code),
+    ).flag;
+
+  for (const adapter of [series30Adapter, series4eAdapter]) {
+    const { files: base, mode } = makeShownWithoutPhoneBoard();
+
+    // 1. Unchanged full-form save on shown-without-phone (with or without phone.bin record) is byte-identical.
+    for (const [code, name, securityLevel] of [
+      ['102', 'Office', 1],
+      ['103', 'Pool House', ''],
+    ] as const) {
+      const same = adapter.directory.updateResident(
+        base,
+        mode,
+        code,
+        {
+          name,
+          phone: '',
+          areaCode: '',
+          hidden: false,
+          vendor: false,
+          entryCode: '',
+          securityLevel,
+          cards: [],
+        },
+        {},
+      );
+      assert.ok(must(same.files['names.bin']).equals(must(base['names.bin'])));
+      assert.ok(must(same.files['phone.bin']).equals(must(base['phone.bin'])));
+      assert.ok(must(same.files['cards.bin']).equals(must(base['cards.bin'])));
+    }
+
+    // 2. Unrelated edit (entryCode) keeps 0x20 set AND leaves names.bin (including 0xF8-0xFA pointer) byte-identical.
+    for (const code of ['102', '103']) {
+      const edited = adapter.directory.updateResident(base, mode, code, { entryCode: '4321' }, {});
+      assert.equal(flagOf(edited.files, edited.mode, code), 0x20);
+      assert.ok(must(edited.files['names.bin']).equals(must(base['names.bin'])));
+      assert.ok(must(edited.files['cards.bin']).equals(must(base['cards.bin'])));
+    }
+
+    // 3. Non-blank rename keeps 0x20 set; a name that truncates to 15 spaces clears 0x20.
+    const renamed = adapter.directory.updateResident(
+      base,
+      mode,
+      '102',
+      { name: 'Main Office' },
+      {},
+    );
+    assert.equal(flagOf(renamed.files, renamed.mode, '102'), 0x20);
+    const truncatedBlank = adapter.directory.updateResident(
+      base,
+      mode,
+      '102',
+      { name: `${' '.repeat(15)}X` },
+      {},
+    );
+    assert.equal(flagOf(truncatedBlank.files, truncatedBlank.mode, '102'), 0x00);
+
+    // 4. Adding a phone to an already-hidden resident keeps them hidden (0x00).
+    const hiddenWithPhone = adapter.directory.updateResident(
+      base,
+      mode,
+      '104',
+      { phone: '5550199' },
+      {},
+    );
+    assert.equal(flagOf(hiddenWithPhone.files, hiddenWithPhone.mode, '104'), 0x00);
+
+    // 5. Clearing name clears 0x20 — even when the entry has no phone.bin record (code 103).
+    for (const code of ['102', '103']) {
+      const clearedName = adapter.directory.updateResident(base, mode, code, { name: '' }, {});
+      assert.equal(flagOf(clearedName.files, clearedName.mode, code), 0x00);
+    }
+
+    // 6. Clearing phone on a shown-with-phone entry clears 0x20.
+    const clearedPhone = adapter.directory.updateResident(base, mode, '101', { phone: '' }, {});
+    assert.equal(flagOf(clearedPhone.files, clearedPhone.mode, '101'), 0x00);
+
+    // 7. Turning a shown entry into a vendor clears 0x20 (leaves 0x01) — including non-boolean truthy vendor and no phone record.
+    for (const code of ['102', '103']) {
+      const asVendor = adapter.directory.updateResident(base, mode, code, { vendor: true }, {});
+      assert.equal(flagOf(asVendor.files, asVendor.mode, code), 0x01);
+    }
+    const truthyVendor = adapter.directory.updateResident(base, mode, '102', { vendor: 1 }, {});
+    assert.equal(flagOf(truthyVendor.files, truthyVendor.mode, '102'), 0x01);
+
+    // 8. Explicit hidden: true clears 0x20; hidden: false on hidden-without-phone stays hidden AND preserves names.bin pointer byte-for-byte.
+    const explicitHide = adapter.directory.updateResident(base, mode, '102', { hidden: true }, {});
+    assert.equal(flagOf(explicitHide.files, explicitHide.mode, '102'), 0x00);
+    const cannotShowNoPhone = adapter.directory.updateResident(
+      base,
+      mode,
+      '104',
+      { hidden: false },
+      {},
+    );
+    assert.equal(flagOf(cannotShowNoPhone.files, cannotShowNoPhone.mode, '104'), 0x00);
+    assert.ok(must(cannotShowNoPhone.files['names.bin']).equals(must(base['names.bin'])));
+
+    // 8b. Even on a board with zero shown entries and a custom pointer, denied hidden: false leaves names.bin byte-identical.
+    const allHiddenNames = Buffer.from(must(base['names.bin']));
+    for (let i = 0; i < 4; i++) allHiddenNames[0xf80 + i * 20 + 15] = 0x00;
+    allHiddenNames.set([0x00, 0x12, 0x34], dk.NAMES_MIDDLE_POINTER_OFFSET);
+    const allHiddenBase: dk.BoardFiles = { ...base, 'names.bin': allHiddenNames };
+    const deniedAllHidden = adapter.directory.updateResident(
+      allHiddenBase,
+      mode,
+      '104',
+      { hidden: false },
+      {},
+    );
+    assert.ok(must(deniedAllHidden.files['names.bin']).equals(allHiddenNames));
+
+    // 8c. Orphan phone.bin/cards.bin-only codes (no names.bin directory entry) still fail with 404 instead of no-oping or creating.
+    const orphanPhone = Buffer.from(must(base['phone.bin']));
+    orphanPhone.set([0xf1, 0x99, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x01, 0xff], 30);
+    assert.throws(
+      () =>
+        adapter.directory.updateResident(
+          { ...base, 'phone.bin': orphanPhone },
+          mode,
+          '199',
+          { name: '', phone: '' },
+          {},
+        ),
+      (err: Error & { status?: number }) => err.status === 404,
+    );
+    const orphanCards = Buffer.from(must(base['cards.bin']));
+    orphanCards.set([0x01, 0xf5, 0xf1, 0x98], 8); // card 501 owned by orphan code 198 with no names.bin entry
+    const orphanCardImport = adapter.directory.importResidents(
+      { ...base, 'cards.bin': orphanCards },
+      mode,
+      [{ directoryCode: '198', name: 'Ghost, G', cards: ['00501'] }],
+      { editOpts: {} },
+    );
+    assert.equal(orphanCardImport.errors.length, 1);
+    assert.match(must(orphanCardImport.errors[0]).error, /No directory entry/);
+
+    // 9. Bulk setSecurityLevel leaves names.bin (including 0x20 and middle pointer) and cards.bin byte-identical.
+    const bulk = adapter.directory.bulkResidents(base, mode, 'setSecurityLevel', ['102', '103'], {
+      securityLevel: 2,
+      editOpts: {},
+    });
+    assert.equal(flagOf(bulk.files, bulk.mode, '102'), 0x20);
+    assert.equal(flagOf(bulk.files, bulk.mode, '103'), 0x20);
+    assert.ok(must(bulk.files['names.bin']).equals(must(base['names.bin'])));
+    assert.ok(must(bulk.files['cards.bin']).equals(must(base['cards.bin'])));
+
+    // 10. CSV/JSON import updating a shown-without-phone entry keeps 0x20 and names.bin byte-identical.
+    const noopImport = adapter.directory.importResidents(
+      base,
+      mode,
+      [{ directoryCode: '102', name: 'Office', phone: '' }],
+      { editOpts: {} },
+    );
+    assert.equal(noopImport.errors.length, 0);
+    assert.ok(must(noopImport.files['names.bin']).equals(must(base['names.bin'])));
+    assert.ok(must(noopImport.files['phone.bin']).equals(must(base['phone.bin'])));
+    assert.ok(must(noopImport.files['cards.bin']).equals(must(base['cards.bin'])));
+
+    const codeOnlyImport = adapter.directory.importResidents(
+      base,
+      mode,
+      [{ directoryCode: '103', entryCode: '5678' }],
+      { editOpts: {} },
+    );
+    assert.equal(codeOnlyImport.errors.length, 0);
+    assert.equal(flagOf(codeOnlyImport.files, codeOnlyImport.mode, '103'), 0x20);
+    assert.ok(must(codeOnlyImport.files['names.bin']).equals(must(base['names.bin'])));
+
+    const hideViaImport = adapter.directory.importResidents(
+      base,
+      mode,
+      [{ directoryCode: '103', vendor: true }],
+      { editOpts: {} },
+    );
+    assert.equal(hideViaImport.errors.length, 0);
+    assert.equal(flagOf(hideViaImport.files, hideViaImport.mode, '103'), 0x01);
+  }
 });

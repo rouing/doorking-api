@@ -1580,3 +1580,113 @@ test(
     assert.strictEqual(after.body.elevatorRef, 3);
   }),
 );
+
+test(
+  'resident portal reroll-code, visibility toggle, and PUT /api/me phone sync preserve shown-without-phone and hidden states',
+  withServer(async ({ store, call }) => {
+    await dk.createUser(store, {
+      username: 'alice',
+      password: PW,
+      createdBy: 'test',
+      mustChangePassword: false,
+    });
+    await dk.registerGate(store, GATE_A, 'alice');
+    const raw = syntheticGate();
+    Buffer.from([1, 2, 3, 4]).copy(raw.names, 0);
+    // Seed 101 as shown (0x20) on the gate WITHOUT a phone number, and add 103 as hidden (0x00) without a phone.
+    raw.phone.fill(0xff, 2, 6);
+    const off103 = 0xf80 + 40;
+    raw.names.write('Hidden, U'.padEnd(15, ' '), off103, 15, 'latin1');
+    raw.names[off103 + 15] = 0x00;
+    raw.names.write(' 103', off103 + 16, 4, 'latin1');
+    raw.phone.set([0xf1, 0x03, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x01, 0xff], 20);
+    const board = dk.tidyBoard(raw);
+    await pullInto(store, board);
+
+    const cookie = await signIn(call, 'alice', PW);
+    const G = `/api/gates/${GATE_A.phoneNumber}`;
+    assert.strictEqual(
+      (
+        await call('PUT', `${G}/prefs`, {
+          cookie,
+          body: { residentPortal: { enabled: true } },
+        })
+      ).status,
+      200,
+    );
+
+    // Bind unit 101 (shown without phone) and unit 103 (hidden without phone) to separate portal accounts.
+    const bind101 = await call('PUT', `${G}/residents/101`, {
+      cookie,
+      body: { email: 'shown101@unit.test', portalEnabled: true },
+    });
+    assert.strictEqual(bind101.status, 200, JSON.stringify(bind101.body));
+    await dk.acceptInvite(store, (bind101.body.portal as PortalInfo).inviteUsername, PW);
+    const cookie101 = await signIn(call, 'shown101@unit.test', PW);
+
+    const bind103 = await call('PUT', `${G}/residents/103`, {
+      cookie,
+      body: { email: 'hidden103@unit.test', portalEnabled: true },
+    });
+    assert.strictEqual(bind103.status, 200, JSON.stringify(bind103.body));
+    await dk.acceptInvite(store, (bind103.body.portal as PortalInfo).inviteUsername, PW);
+    const cookie103 = await signIn(call, 'hidden103@unit.test', PW);
+
+    // Binding email alone did not alter names.bin or clear 101's 0x20 shown flag.
+    const beforeReroll = await working(store);
+    assert.strictEqual(resOf(beforeReroll, '101').hidden, false);
+    assert.ok(beforeReroll.names.equals(board.names));
+
+    // 1. Portal reroll-code (web/routes/portal.ts:665) keeps 101 shown and names.bin byte-identical.
+    const reroll = await call('POST', `/api/portal/gates/${GATE_A.phoneNumber}/reroll-code`, {
+      cookie: cookie101,
+      body: {},
+    });
+    assert.strictEqual(reroll.status, 200, JSON.stringify(reroll.body));
+    const afterReroll = await working(store);
+    assert.strictEqual(resOf(afterReroll, '101').hidden, false);
+    assert.ok(afterReroll.names.equals(beforeReroll.names));
+
+    // 2. Portal visibility toggle (web/routes/portal.ts:735): explicit hidden: true hides 101.
+    const hide101 = await call('POST', `/api/portal/gates/${GATE_A.phoneNumber}/visibility`, {
+      cookie: cookie101,
+      body: { hidden: true },
+    });
+    assert.strictEqual(hide101.status, 200, JSON.stringify(hide101.body));
+    assert.strictEqual(resOf(await working(store), '101').hidden, true);
+
+    // Explicit hidden: false on hidden-without-phone 103 is refused with 409 and keeps 103 hidden.
+    const show103NoPhone = await call(
+      'POST',
+      `/api/portal/gates/${GATE_A.phoneNumber}/visibility`,
+      {
+        cookie: cookie103,
+        body: { hidden: false },
+      },
+    );
+    assert.strictEqual(show103NoPhone.status, 409, JSON.stringify(show103NoPhone.body));
+    assert.strictEqual(resOf(await working(store), '103').hidden, true);
+
+    // 3. Account phone sync (web/routes/account.ts:221): adding a phone keeps hidden 103 hidden until explicitly shown.
+    const syncPhone103 = await call('PUT', '/api/me', {
+      cookie: cookie103,
+      body: { phone: '(214) 555-0188' },
+    });
+    assert.strictEqual(syncPhone103.status, 200, JSON.stringify(syncPhone103.body));
+    const afterSync103 = await working(store);
+    assert.strictEqual(resOf(afterSync103, '103').phone, '555-0188');
+    assert.strictEqual(resOf(afterSync103, '103').hidden, true);
+
+    // Once 103 has a phone, explicit hidden: false shows them.
+    const show103WithPhone = await call(
+      'POST',
+      `/api/portal/gates/${GATE_A.phoneNumber}/visibility`,
+      {
+        cookie: cookie103,
+        body: { hidden: false },
+      },
+    );
+    assert.strictEqual(show103WithPhone.status, 200, JSON.stringify(show103WithPhone.body));
+    assert.strictEqual(resOf(await working(store), '103').hidden, false);
+  }),
+);

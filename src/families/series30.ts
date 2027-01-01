@@ -69,6 +69,7 @@ import {
   tidyBoard,
   withPointer,
   type BoardBuffers,
+  type EditOptions,
   type ResidentEdit,
 } from '../residents-edit.ts';
 import { allOpenableRelays, commandRelaysOf } from '../shared.ts';
@@ -517,6 +518,33 @@ function fieldMatchesRow(key: string, value: unknown, row: ResidentRow): boolean
   }
 }
 
+/**
+ * Whether a diffed update touches a field that governs the directory shown bit (`0x20`).
+ * Existing gate-shown entries (even without a phone number) keep their flag unless this edit
+ * explicitly changes `hidden`, clears `name` (after 15-byte truncation) or `phone`, or sets `vendor` truthy.
+ */
+function editAffectsShown(fields: Record<string, unknown>): boolean {
+  if ('hidden' in fields) return true;
+  if (fields.vendor) return true;
+  if ('name' in fields && bodyText(fields.name, 'name').slice(0, 15).trim() === '') return true;
+  if ('phone' in fields && (normFieldDigits(fields.phone) ?? '') === '') return true;
+  return false;
+}
+
+function editExisting(
+  bufs: BoardBuffers,
+  code: string,
+  fields: Record<string, unknown>,
+  opts: EditOptions,
+): BoardBuffers {
+  const edited = applyResidentEdit(
+    bufs,
+    { ...(fields as Omit<ResidentEdit, 'directoryCode'>), directoryCode: code },
+    opts,
+  );
+  return editAffectsShown(fields) ? applyShownRule(edited, code, { preserveHidden: true }) : edited;
+}
+
 function changedFields(
   row: ResidentRow,
   rawFields: Record<string, unknown>,
@@ -702,6 +730,7 @@ export function createSeries30DirectoryCodec(
           bodyText(body.directoryCode, 'directoryCode'),
           { preserveHidden },
         ),
+        beforeBufs,
       );
       const createdCode = bodyText(body.directoryCode, 'directoryCode')
         .replace(/\D/g, '')
@@ -724,25 +753,28 @@ export function createSeries30DirectoryCodec(
       const paddedCode = code.padStart(namesDirDigits(beforeBufs.names), '0');
       const existingRow = residentRows(beforeBufs).rows.find((r) => r.directoryCode === paddedCode);
       const effectiveFields = existingRow ? changedFields(existingRow, fields) : fields;
-      const afterBufs = tidyBoard(
-        applyShownRule(
-          applyResidentEdit(
-            beforeBufs,
-            { ...(effectiveFields as Omit<ResidentEdit, 'directoryCode'>), directoryCode: code },
-            { ...opts, adoptUnassignedCards },
-          ),
-          code,
-          { preserveHidden: true },
-        ),
-      );
+      if (
+        existingRow &&
+        existingRow.entryOffset !== null &&
+        Object.keys(effectiveFields).length === 0
+      ) {
+        return { files, mode };
+      }
+      const afterShown = editExisting(beforeBufs, code, effectiveFields, {
+        ...opts,
+        adoptUnassignedCards,
+      });
+      const afterBufs = tidyBoard(afterShown, beforeBufs);
       return { files: fromBoardBuffers(afterBufs), mode: afterBufs.areaCodeMode };
     },
     deleteResident(files, mode, code) {
-      const afterBufs = tidyBoard(deleteResident(toBoardBuffers(files, mode), code));
+      const beforeBufs = toBoardBuffers(files, mode);
+      const afterBufs = tidyBoard(deleteResident(beforeBufs, code), beforeBufs);
       return { files: fromBoardBuffers(afterBufs), mode: afterBufs.areaCodeMode };
     },
     removeDirectoryCode(files, mode, code) {
-      const afterBufs = tidyBoard(removeDirectoryCode(toBoardBuffers(files, mode), code));
+      const beforeBufs = toBoardBuffers(files, mode);
+      const afterBufs = tidyBoard(removeDirectoryCode(beforeBufs, code), beforeBufs);
       return { files: fromBoardBuffers(afterBufs), mode: afterBufs.areaCodeMode };
     },
     bulkResidents(files, mode, action, rawCodes, { securityLevel, editOpts }) {
@@ -761,7 +793,10 @@ export function createSeries30DirectoryCodec(
         removeCode: (bufs, code) => removeDirectoryCode(bufs, code),
       };
       const applyAction = handlers[action];
-      const afterBufs = tidyBoard(codes.reduce((cur, code) => applyAction(cur, code), beforeBufs));
+      const afterBufs = tidyBoard(
+        codes.reduce((cur, code) => applyAction(cur, code), beforeBufs),
+        beforeBufs,
+      );
       const summary =
         action === 'setSecurityLevel'
           ? `Bulk set security level ${securityLevel} on ${codes.length} entries`
@@ -819,25 +854,22 @@ export function createSeries30DirectoryCodec(
                   ([key, value]) => key !== 'directoryCode' && value !== undefined,
                 ),
               );
-          const next = isNew
-            ? applyShownRule(
-                addEntry(
-                  simulated,
-                  { ...(fields as ResidentEdit), directoryCode: code },
-                  rowEditOpts,
-                ),
-                code,
-                { preserveHidden: typeof fields.hidden === 'boolean' },
-              )
-            : applyShownRule(
-                applyResidentEdit(
-                  simulated,
-                  { ...(fields as ResidentEdit), directoryCode: code },
-                  rowEditOpts,
-                ),
-                code,
-                { preserveHidden: true },
-              );
+          let next: BoardBuffers;
+          if (isNew) {
+            next = applyShownRule(
+              addEntry(
+                simulated,
+                { ...(fields as ResidentEdit), directoryCode: code },
+                rowEditOpts,
+              ),
+              code,
+              { preserveHidden: typeof fields.hidden === 'boolean' },
+            );
+          } else if (existingRow.entryOffset !== null && Object.keys(fields).length === 0) {
+            next = simulated;
+          } else {
+            next = editExisting(simulated, code, fields, rowEditOpts);
+          }
           const refusal = checkProfileRefusal?.(simulated, next, fields);
           if (refusal) throw httpError(refusal, 409);
           simulated = next;
@@ -852,7 +884,7 @@ export function createSeries30DirectoryCodec(
           errors.push({ row: index + 1, directoryCode: code, error: (err as Error).message });
         }
       }
-      const tidied = tidyBoard(simulated);
+      const tidied = tidyBoard(simulated, before);
       return {
         files: fromBoardBuffers(tidied),
         mode: tidied.areaCodeMode,

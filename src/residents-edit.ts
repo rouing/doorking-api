@@ -368,32 +368,59 @@ export function areaCodeUsage(
  * users' edits only: files rebuilt from stored values keep the gate's layout.
  *
  * @param buffers - Board file buffers (`names`, `phone`, `cards`).
+ * @param before - Optional pre-edit buffers; when supplied, unchanged directory/card regions stay byte-identical.
  * @returns `BoardBuffers` result.
  */
-export function tidyBoard(buffers: BoardBuffers): BoardBuffers {
-  const names = Buffer.from(buffers.names);
+export function tidyBoard(
+  buffers: BoardBuffers,
+  before?: Pick<BoardBuffers, 'names' | 'cards' | 'areaCodeMode'>,
+): BoardBuffers {
   const mode = buffers.areaCodeMode;
-  const start = dirStart(names, mode);
-  const end = directoryEnd(names, mode);
-  const entries = [];
-  for (let offset = start; offset < end; offset += NAMES_ENTRY_SIZE) {
-    entries.push({
-      group: entryGroup(names, offset),
-      key: nameKey(names.toString('latin1', offset, offset + 15)),
-      bytes: Buffer.from(names.subarray(offset, offset + NAMES_ENTRY_SIZE)),
-    });
-  }
-  entries.sort((a, b) => a.group - b.group || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
-  entries.forEach((entry, i) => entry.bytes.copy(names, start + i * NAMES_ENTRY_SIZE));
-  updateMiddlePointer(names, mode);
+  const start = dirStart(buffers.names, mode);
+  const end = directoryEnd(buffers.names, mode);
+  const dirUnchanged =
+    before !== undefined &&
+    before.areaCodeMode === mode &&
+    dirStart(before.names, before.areaCodeMode) === start &&
+    directoryEnd(before.names, before.areaCodeMode) === end &&
+    before.names.subarray(start, end).equals(buffers.names.subarray(start, end));
 
-  const recs: Buffer[] = [];
-  forEachCardRecord(buffers.cards, (rec) => {
-    recs.push(Buffer.from(rec));
-  });
-  recs.sort((a, b) => a.readUInt16BE(0) - b.readUInt16BE(0));
-  const cards = Buffer.alloc(buffers.cards.length, 0xff);
-  recs.forEach((record, i) => record.copy(cards, i * CARD_RECORD_SIZE));
+  let names = buffers.names;
+  if (dirUnchanged) {
+    const ptrEnd = NAMES_MIDDLE_POINTER_OFFSET + 3;
+    if (
+      !before.names
+        .subarray(NAMES_MIDDLE_POINTER_OFFSET, ptrEnd)
+        .equals(buffers.names.subarray(NAMES_MIDDLE_POINTER_OFFSET, ptrEnd))
+    ) {
+      names = Buffer.from(buffers.names);
+      before.names.copy(names, NAMES_MIDDLE_POINTER_OFFSET, NAMES_MIDDLE_POINTER_OFFSET, ptrEnd);
+    }
+  } else {
+    names = Buffer.from(buffers.names);
+    const entries = [];
+    for (let offset = start; offset < end; offset += NAMES_ENTRY_SIZE) {
+      entries.push({
+        group: entryGroup(names, offset),
+        key: nameKey(names.toString('latin1', offset, offset + 15)),
+        bytes: Buffer.from(names.subarray(offset, offset + NAMES_ENTRY_SIZE)),
+      });
+    }
+    entries.sort((a, b) => a.group - b.group || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+    entries.forEach((entry, i) => entry.bytes.copy(names, start + i * NAMES_ENTRY_SIZE));
+    updateMiddlePointer(names, mode);
+  }
+
+  let cards = buffers.cards;
+  if (before === undefined || !before.cards.equals(buffers.cards)) {
+    const recs: Buffer[] = [];
+    forEachCardRecord(buffers.cards, (rec) => {
+      recs.push(Buffer.from(rec));
+    });
+    recs.sort((a, b) => a.readUInt16BE(0) - b.readUInt16BE(0));
+    cards = Buffer.alloc(buffers.cards.length, 0xff);
+    recs.forEach((record, i) => record.copy(cards, i * CARD_RECORD_SIZE));
+  }
   return { names, phone: buffers.phone, cards, areaCodeMode: mode };
 }
 
@@ -745,12 +772,15 @@ export function applyShownRule(
   const mode = buffers.areaCodeMode;
   const code = dirCode(names, directoryCode);
   const entry = findNamesEntry(names, mode, code);
+  if (entry === null) return buffers;
   const phoneOffset = findPhoneRecord(buffers.phone, code);
-  if (entry === null || phoneOffset === null) return buffers;
-  const { phone } = readPhoneFields(
-    buffers.phone.subarray(phoneOffset, phoneOffset + PHONE_RECORD_SIZE),
-    phoneMode(names, mode),
-  );
+  const phone =
+    phoneOffset === null
+      ? null
+      : readPhoneFields(
+          buffers.phone.subarray(phoneOffset, phoneOffset + PHONE_RECORD_SIZE),
+          phoneMode(names, mode),
+        ).phone;
   const flag = names[entry + 15] ?? 0;
   const canShow =
     !(flag & 0x01) &&

@@ -723,6 +723,7 @@ export function portalRoutes(modules: Modules): Route[] {
             session.user,
             dk.bodyText(body.code, 'code') || undefined,
           );
+          const adapter = dk.getFamilyAdapter(gate.systemFamily);
           const opts = await editOpts(gate);
           const actionWord = hidden ? 'hid' : 'showed';
           const editReply = await withHistory(
@@ -731,8 +732,39 @@ export function portalRoutes(modules: Modules): Route[] {
             {
               summary: `Resident ${session.user} (unit ${unit.directoryCode}) ${actionWord} directory listing`,
             },
-            (ctx) =>
-              editResidentInCache(gate.phoneNumber, unit.directoryCode, { hidden }, opts, ctx),
+            async (ctx): Promise<Reply> => {
+              if (!hidden && ctx.beforeFiles) {
+                const live = adapter.directory.matchResidentRow(
+                  ctx.beforeFiles,
+                  ctx.beforeMode ?? null,
+                  unit.directoryCode,
+                ).row;
+                if (live?.hidden) {
+                  if (live.type === 'Vendor') {
+                    return [
+                      409,
+                      { error: 'Vendor entries cannot be listed in the entry-panel directory.' },
+                    ];
+                  }
+                  if (!live.name.trim() || !live.phone) {
+                    return [
+                      409,
+                      {
+                        error:
+                          'A name and phone number are required before listing this unit in the entry-panel directory.',
+                      },
+                    ];
+                  }
+                }
+              }
+              return editResidentInCache(
+                gate.phoneNumber,
+                unit.directoryCode,
+                { hidden },
+                opts,
+                ctx,
+              );
+            },
           );
           if (editReply[0] >= 300) return editReply;
           const { syncing, nextSend } = await maybeAutoSendOrAlert(
@@ -1647,12 +1679,15 @@ export function portalRoutes(modules: Modules): Route[] {
               const bPhone = rawBuilt['phone.bin'];
               const bCards = rawBuilt['cards.bin'];
               if (Buffer.isBuffer(bNames) && Buffer.isBuffer(bPhone) && Buffer.isBuffer(bCards)) {
-                const tidied = tidyBoard({
-                  names: bNames,
-                  phone: bPhone,
-                  cards: bCards,
-                  areaCodeMode,
-                });
+                const tidied = tidyBoard(
+                  {
+                    names: bNames,
+                    phone: bPhone,
+                    cards: bCards,
+                    areaCodeMode,
+                  },
+                  { names: baseNames, cards: baseCards, areaCodeMode: baseMode },
+                );
                 built = {
                   'names.bin': tidied.names,
                   'phone.bin': tidied.phone,
