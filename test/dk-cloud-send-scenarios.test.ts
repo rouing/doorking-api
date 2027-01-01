@@ -164,7 +164,7 @@ function makeSynthBuffers(settings?: Readonly<Record<string, string>>) {
     }
   }
   bufs = applyBoardSettings(bufs, { ...baseSettings, ...settings });
-  writeResidentEntry(bufs, 0, { code: '101', name: 'ALICE', phone: '5550100', cards: [504] });
+  writeResidentEntry(bufs, 0, { code: '101', name: 'ALICE', phone: '5550100', cards: [508] });
   writeResidentEntry(bufs, 1, { code: '900', name: 'PLUMBER', vendor: true });
   return bufs;
 }
@@ -193,7 +193,7 @@ function makeSynthPortal(options: LivePortalOptions = {}): PortalContent {
           entryCode: '',
           securityLevel: '01',
           elevatorRefno: '1',
-          cards: [{ device: '00504', notes: '' }],
+          cards: [{ device: '00508', notes: '' }],
         }),
       ],
       vendors: [
@@ -1239,7 +1239,7 @@ test(
             entryCode: '',
             securityLevel: '01',
             elevatorRefno: '1',
-            cards: [{ device: '00504', notes: '' }],
+            cards: [{ device: '00508', notes: '' }],
           }),
           makePortalResident({ id: 'res-888', directoryCode: '888', name: 'DRIFTED' }),
         ],
@@ -1704,7 +1704,7 @@ test(
                 entryCode: '',
                 securityLevel: '01',
                 elevatorRefno: '1',
-                cards: [{ device: '00504', notes: '' }],
+                cards: [{ device: '00508', notes: '' }],
               }),
               makePortalResident({ id: 'res-991', directoryCode: '991', name: 'CONFLICT' }),
             ],
@@ -1866,7 +1866,7 @@ test(
               entryCode: '',
               securityLevel: '01',
               elevatorRefno: '1',
-              cards: [{ device: '00504', notes: '' }],
+              cards: [{ device: '00508', notes: '' }],
             }),
             makePortalResident({ id: 'res-dup', directoryCode: '101', name: 'DUPLICATE' }),
           ],

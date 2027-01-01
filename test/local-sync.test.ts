@@ -2251,11 +2251,11 @@ test(
   { timeout: 60000 },
   () =>
     withServer(async ({ store, call }) => {
-      // Another program wrote the board with card 00504 assigned to 101 and to 102; the pull keeps both.
+      // Another program wrote the board with card 00508 assigned to 101 and to 102; the pull keeps both.
       const base = syntheticFiles();
       let bufs = dk.applyResidentEdit(dk.toBoardBuffers(base, 255), {
         directoryCode: '101',
-        cards: ['00504'],
+        cards: ['00508'],
       });
       bufs = dk.addEntry(bufs, {
         directoryCode: '102',
@@ -2270,7 +2270,7 @@ test(
       const cards = Buffer.from(bufs.cards);
       let slot = 0;
       while (cards.readUInt16BE(slot) !== 777) slot += 4;
-      cards.writeUInt16BE(504, slot);
+      cards.writeUInt16BE(508, slot);
       const files = { 'names.bin': bufs.names, 'phone.bin': bufs.phone, 'cards.bin': cards };
       const duplicates = dk.findDuplicates(dk.toBoardBuffers(files, 255));
       assert.deepEqual(
@@ -2300,7 +2300,7 @@ test(
       );
       assert.equal(
         refused.body.error,
-        'Fix these before sending: Card 00504 is assigned to directory code 101 (Smith, J) and directory code 102 (Lee, M)',
+        'Fix these before sending: Card 00508 is assigned to directory code 101 (Smith, J) and directory code 102 (Lee, M)',
       );
       assert.notEqual((await call('GET', `${G}/job`)).body.state, 'running');
       assert.equal((await dk.cacheStatus(store, phone)).edited, true);
@@ -2390,7 +2390,7 @@ test(
 
       let bufs = dk.applyResidentEdit(dk.toBoardBuffers(files, 255), {
         directoryCode: '101',
-        cards: ['00504'],
+        cards: ['00508'],
       });
       bufs = dk.addEntry(bufs, {
         directoryCode: '102',
@@ -2405,11 +2405,11 @@ test(
       const cards = Buffer.from(bufs.cards);
       let slot = 0;
       while (cards.readUInt16BE(slot) !== 777) slot += 4;
-      cards.writeUInt16BE(504, slot);
+      cards.writeUInt16BE(508, slot);
       await replaceBase({ 'names.bin': bufs.names, 'phone.bin': bufs.phone, 'cards.bin': cards });
       assert.equal((await call('PUT', `${G}/settings`, { talkTime: '2:00' })).status, 200);
       await refusedThenFree(
-        'Fix these before sending: Card 00504 is assigned to directory code 101 (Smith, J) and directory code 102 (Lee, M)',
+        'Fix these before sending: Card 00508 is assigned to directory code 101 (Smith, J) and directory code 102 (Lee, M)',
       );
 
       await replaceBase(files);

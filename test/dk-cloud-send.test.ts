@@ -189,7 +189,7 @@ function makeSynthBuffers(settings?: Readonly<Record<string, string>>) {
     }
   }
   bufs = applyBoardSettings(bufs, { ...baseSettings, ...settings });
-  writeResidentEntry(bufs, 0, { code: '101', name: 'ALICE', phone: '5550100', cards: [504] });
+  writeResidentEntry(bufs, 0, { code: '101', name: 'ALICE', phone: '5550100', cards: [508] });
   writeResidentEntry(bufs, 1, { code: '900', name: 'PLUMBER', vendor: true });
   return bufs;
 }
@@ -218,7 +218,7 @@ function makeSynthPortal(options: LivePortalOptions = {}): PortalContent {
           entryCode: '',
           securityLevel: '01',
           elevatorRefno: '1',
-          cards: [{ device: '00504', notes: '' }],
+          cards: [{ device: '00508', notes: '' }],
         }),
       ],
       vendors: [
@@ -1035,7 +1035,7 @@ test(
             entryCode: '',
             securityLevel: '01',
             elevatorRefno: '1',
-            cards: [{ device: '00504', notes: '' }],
+            cards: [{ device: '00508', notes: '' }],
           }),
           makePortalResident({ id: 'res-999', directoryCode: '999', name: 'DRIFT' }),
         ],
@@ -1106,7 +1106,7 @@ test(
             entryCode: '',
             securityLevel: '01',
             elevatorRefno: '1',
-            cards: [{ device: '00504', notes: '' }],
+            cards: [{ device: '00508', notes: '' }],
           }),
           makePortalResident({ id: 'res-777', directoryCode: '777', name: 'PORTALONLY' }),
         ],
@@ -2452,7 +2452,7 @@ for (const direction of ['resident_to_vendor', 'vendor_to_resident'] as const) {
           vendor: true,
           sec: 1,
           elev: 1,
-          cards: [504],
+          cards: [508],
         });
       } else {
         // Flip vendor 900 -> resident (entry 1), keep phone blank.
@@ -2477,7 +2477,7 @@ for (const direction of ['resident_to_vendor', 'vendor_to_resident'] as const) {
               securityLevel: '01',
               elevatorRefno: '1',
               notes: direction === 'resident_to_vendor' ? noteText : '',
-              cards: [{ device: '00504', notes: '' }],
+              cards: [{ device: '00508', notes: '' }],
             }),
           ],
           vendors: [
@@ -2556,7 +2556,7 @@ for (const direction of ['resident_to_vendor', 'vendor_to_resident'] as const) {
         stepPlan: [deleteStep, addStep],
         carriedNotes: {
           owners: { [targetCode]: noteText },
-          devices: direction === 'resident_to_vendor' ? { '00504': 'Owner key fob' } : {},
+          devices: direction === 'resident_to_vendor' ? { '00508': 'Owner key fob' } : {},
         },
         baseFiles,
         workingFiles,
@@ -2842,7 +2842,7 @@ test(
       vendor: true,
       sec: 1,
       elev: 1,
-      cards: [504],
+      cards: [508],
     });
     const moveWorkingFiles = buffersToFiles(moveWorkingBufs);
     const gate = await seedCloudGate(store, baseFiles);
@@ -2862,7 +2862,7 @@ test(
             securityLevel: '01',
             elevatorRefno: '1',
             notes: 'Alice owner note',
-            cards: [{ device: '00504', notes: 'Blue gate fob' }],
+            cards: [{ device: '00508', notes: 'Blue gate fob' }],
           }),
         ],
         vendors: [
@@ -2909,10 +2909,10 @@ test(
       assert.equal(pushed.status, 'Complete');
       assert.equal(fake.cardNotesCount, 2, 'expected preflight_ready + applied card-notes calls');
       assert.deepEqual(portalState.vendors[0]?.cards, [
-        { device: '00504', notes: 'Blue gate fob' },
+        { device: '00508', notes: 'Blue gate fob' },
       ]);
       const opRow = must(await getCloudOperation(store, must(pushed.operationId)));
-      assert.equal(opRow.carriedNotes.devices['00504'], 'Blue gate fob');
+      assert.equal(opRow.carriedNotes.devices['00508'], 'Blue gate fob');
       assert.equal(opRow.carriedNotes.owners['101'], 'Alice owner note');
     });
 
@@ -2961,7 +2961,7 @@ test(
       vendor: true,
       sec: 1,
       elev: 1,
-      cards: [504],
+      cards: [508],
     });
     writeResidentEntry(switchBufs, 1, {
       code: '900',
@@ -2983,7 +2983,7 @@ test(
             securityLevel: '01',
             elevatorRefno: '1',
             notes: 'Switch owner note',
-            cards: [{ device: '00504', notes: 'Switch card note' }],
+            cards: [{ device: '00508', notes: 'Switch card note' }],
           }),
         ],
       },
@@ -3037,7 +3037,7 @@ test(
       );
       const interruptedOp = must(await getCloudOperation(store, interrupted.operation_id));
       assert.equal(interruptedOp.carriedNotes.owners['101'], 'Switch owner note');
-      assert.equal(interruptedOp.carriedNotes.devices['00504'], 'Switch card note');
+      assert.equal(interruptedOp.carriedNotes.devices['00508'], 'Switch card note');
 
       // Simulated restart: fresh transport instance retries against portalState missing resident 101.
       fake.preflightProjection = portalState;
@@ -3065,7 +3065,7 @@ test(
       assert.equal(retried.status, 'Complete');
       const newVendor = must(portalState.vendors.find((v) => v.directoryCode === '101'));
       assert.equal(newVendor.notes, 'Switch owner note');
-      assert.deepEqual(newVendor.cards, [{ device: '00504', notes: 'Switch card note' }]);
+      assert.deepEqual(newVendor.cards, [{ device: '00508', notes: 'Switch card note' }]);
     });
   }),
 );
@@ -5998,7 +5998,7 @@ test(
       phone: '5550100',
       sec: 1,
       elev: 1,
-      cards: [504],
+      cards: [508],
     });
     const workBufs = makeSynthBuffers();
     workBufs.cards.fill(0xff);
@@ -6008,7 +6008,7 @@ test(
       phone: '5550199',
       sec: 1,
       elev: 1,
-      cards: [504],
+      cards: [508],
     });
     const baseFiles = buffersToFiles(baseBufs);
     const workFiles = buffersToFiles(workBufs);
@@ -6025,7 +6025,7 @@ test(
               entryCode: '',
               securityLevel: '01',
               elevatorRefno: '1',
-              cards: code === '101' ? [{ device: '00504', notes: 'gate-fob' }] : [],
+              cards: code === '101' ? [{ device: '00508', notes: 'gate-fob' }] : [],
             }),
           ),
         },

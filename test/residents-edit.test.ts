@@ -60,11 +60,11 @@ test('findDuplicates: directory codes, entry codes and cards held by more than o
   Buffer.from([0xf1, 0x01, 0xff, 0xff, 0xff, 0xff, 0x12, 0x34, 0x01, 0xff]).copy(phone, 0);
   Buffer.from([0xf1, 0x02, 0xff, 0xff, 0xff, 0xff, 0x56, 0x78, 0x01, 0xff]).copy(phone, 10);
   const cards = Buffer.alloc(32000, 0xff);
-  Buffer.from([0x01, 0xf8, 0xf1, 0x01]).copy(cards, 0); // card 504 -> 101
+  Buffer.from([0x01, 0xfc, 0xf1, 0x01]).copy(cards, 0); // card 508 -> 101
   const bufs = { names, phone, cards, areaCodeMode: 255 as const };
   assert.deepStrictEqual(findDuplicates(bufs), []);
   phone.writeUInt16BE(0x1234, 16); // 102 gets 101's entry code
-  Buffer.from([0x01, 0xf8, 0xf1, 0x02]).copy(cards, 4); // card 504 also on 102
+  Buffer.from([0x01, 0xfc, 0xf1, 0x02]).copy(cards, 4); // card 508 also on 102
   entry(0xfa8, 'Brown, B', '102'); // a second directory entry with code 102
   const d = findDuplicates(bufs);
   assert.deepStrictEqual(
@@ -72,7 +72,7 @@ test('findDuplicates: directory codes, entry codes and cards held by more than o
     [
       ['directoryCode', '102'],
       ['entryCode', '1234'],
-      ['card', '00504'],
+      ['card', '00508'],
     ],
   );
   assert.deepStrictEqual(must(d[0]).holders, ['Jones, A', 'Brown, B']);
@@ -82,7 +82,7 @@ test('findDuplicates: directory codes, entry codes and cards held by more than o
   );
   assert.match(
     must(d[2]).text,
-    /^Card 00504 is assigned to directory code 101 \(Smith, J\) and directory code 102 \(Jones, A\)$/,
+    /^Card 00508 is assigned to directory code 101 \(Smith, J\) and directory code 102 \(Jones, A\)$/,
   );
 });
 
@@ -149,7 +149,7 @@ test('name, entry code and phone round-trip through the parser', () => {
 });
 
 test('cards add and remove against the 4-byte records', () => {
-  const added = applyResidentEdit(baseline(), { directoryCode: '701', cards: ['504', '10002'] });
+  const added = applyResidentEdit(baseline(), { directoryCode: '701', cards: ['508', '10002'] });
   const mine = (buf: Buffer) =>
     [...Array(buf.length / 4).keys()]
       .map((i) => buf.subarray(i * 4, i * 4 + 4))
@@ -157,10 +157,10 @@ test('cards add and remove against the 4-byte records', () => {
       .map((r) => r.readUInt16BE(0));
   assert.deepStrictEqual(
     mine(added.cards).sort((a, b) => a - b),
-    [504, 10002],
+    [508, 10002],
   );
-  const removed = applyResidentEdit(added, { directoryCode: '701', cards: ['504'] });
-  assert.deepStrictEqual(mine(removed.cards), [504]);
+  const removed = applyResidentEdit(added, { directoryCode: '701', cards: ['508'] });
+  assert.deepStrictEqual(mine(removed.cards), [508]);
 });
 
 test('phone longer than 7 digits is rejected (area code is separate)', () => {
@@ -259,7 +259,7 @@ test('a directory code holds at most 25 cards', () => {
 });
 
 test('an entry code or card held by another directory code is refused (409)', () => {
-  const b = applyResidentEdit(withVacant('101'), { directoryCode: '701', cards: ['504'] }); // 701 has entry code 4821
+  const b = applyResidentEdit(withVacant('101'), { directoryCode: '701', cards: ['508'] }); // 701 has entry code 4821
   assert.throws(
     () => addEntry(b, { directoryCode: '101', name: 'New, Person', entryCode: '4821' }),
     (e: Error & { status?: number }) =>
@@ -267,15 +267,15 @@ test('an entry code or card held by another directory code is refused (409)', ()
       /Entry code 4821 is already used by directory code 701 \(Doe, Jane\)/.test(e.message),
   );
   assert.throws(
-    () => addEntry(b, { directoryCode: '101', name: 'New, Person', cards: ['00504'] }),
+    () => addEntry(b, { directoryCode: '101', name: 'New, Person', cards: ['00508'] }),
     (e: Error & { status?: number }) =>
-      e.status === 409 && /Card 504 is already assigned to directory code 701/.test(e.message),
+      e.status === 409 && /Card 508 is already assigned to directory code 701/.test(e.message),
   );
   // Unchanged values on the same code are accepted; a card freed from 701 can then go to 101.
   const same = applyResidentEdit(b, {
     directoryCode: '701',
     entryCode: '4821',
-    cards: ['504'],
+    cards: ['508'],
     name: 'Doe, J',
   });
   const freed = applyResidentEdit(same, { directoryCode: '701', cards: [] });
@@ -283,7 +283,7 @@ test('an entry code or card held by another directory code is refused (409)', ()
     directoryCode: '101',
     name: 'New, Person',
     entryCode: '1111',
-    cards: ['504'],
+    cards: ['508'],
   });
   assert.strictEqual(
     must(parsePhoneBin(r.phone).find((x) => x.directoryCode === '101')).entryCode,
@@ -296,7 +296,7 @@ test('delete returns the slot to the gate empty-slot format (name blank, flag 0x
     directoryCode: '701',
     phone: '5551234',
     entryCode: '1234',
-    cards: ['504', '600'],
+    cards: ['508', '600'],
   });
   const r = deleteResident(start, '701');
   // names: 15 spaces + flag 0x00 + ' ' + '701'
@@ -654,7 +654,7 @@ test('convertAreaCodeMode refuses 10 mode while more than 10 area codes are in u
   const b = withAreaCodes(codes);
   // Give each area code a user: phone records after Cody's, codes 800-810.
   codes.forEach((_, i) =>
-    Buffer.from([0xf8, i, i, 0x74, 0xf0, 0xe6, 0xff, 0xff, 0x01, 0xff]).copy(
+    Buffer.from([0xf8, i, i, 0x54, 0xb0, 0x42, 0xff, 0xff, 0x01, 0xff]).copy(
       b.phone,
       PHONE_OFF + 10 * (i + 1),
     ),

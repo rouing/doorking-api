@@ -2245,7 +2245,7 @@ test(
     const opId = crypto.randomUUID();
     const carried = {
       owners: { '101': 'Gate dog on site' },
-      devices: { '00504': 'Blue fob' },
+      devices: { '00508': 'Blue fob' },
     };
     await createPreflightOperation(store, {
       operationId: opId,

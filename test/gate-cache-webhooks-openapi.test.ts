@@ -1357,7 +1357,7 @@ test(
   withStore(async (store) => {
     await pullInto(store);
     await dk.ensureCache(store, PHONE);
-    // Seed two transactions: card 00504 (belongs to 101 Smith, J) admitted, and unknown card 20000 admitted; 102 stays dormant.
+    // Seed two transactions: card 00508 (belongs to 101 Smith, J) admitted, and unknown card 20000 admitted; 102 stays dormant.
     const bcd = (n: number) => parseInt(String(n), 16);
     const now = new Date();
     const makeRec = (type: number, cardNum: number, admit: boolean) => {
@@ -1380,7 +1380,7 @@ test(
     await dk.mergeTransactions(
       store,
       PHONE,
-      Buffer.concat([makeRec(2, 504, true), makeRec(2, 20000, true), makeRec(2, 20000, false)]),
+      Buffer.concat([makeRec(2, 508, true), makeRec(2, 20000, true), makeRec(2, 20000, false)]),
       now,
     );
     const audit = await dk.buildAccessAudit(store, PHONE, { days: 90, now: now.getTime() + 60000 });
@@ -1390,7 +1390,7 @@ test(
     );
     assert.ok(
       !audit.dormant.some((d) => d.directoryCode === '101'),
-      '101 used card 00504 recently',
+      '101 used card 00508 recently',
     );
     assert.strictEqual(audit.unknownCards.length, 1);
     const unknown0 = must(audit.unknownCards[0]);

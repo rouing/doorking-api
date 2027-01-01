@@ -53,7 +53,7 @@ async function gateWithUnsentCard(store: dk.Store, call: TestCall, dks: FakeDks)
   await dk.ensureCache(store, phone);
   const G = `/api/gates/${phone}`;
   assert.strictEqual(
-    (await call('PUT', `${G}/residents/101`, { cookie, body: { cards: ['00504', '00777'] } }))
+    (await call('PUT', `${G}/residents/101`, { cookie, body: { cards: ['00508', '00777'] } }))
       .status,
     200,
   );
@@ -110,7 +110,7 @@ test(
     );
     assert.deepStrictEqual(
       resOf(boardBuffers(board), '101').cards,
-      ['00504', '00777'],
+      ['00508', '00777'],
       'the board holds the send',
     );
   }),
@@ -143,7 +143,7 @@ test(
       [during?.status, during?.body.error],
       [409, 'A gate connection is already running'],
     );
-    assert.deepStrictEqual(resOf(boardBuffers(board), '101').cards, ['00504', '00777']);
+    assert.deepStrictEqual(resOf(boardBuffers(board), '101').cards, ['00508', '00777']);
   }),
 );
 
@@ -185,7 +185,7 @@ test(
     await refusedThenFree('The working copy has no changes to send.');
 
     assert.strictEqual(
-      (await call('PUT', `${G}/residents/101`, { cookie, body: { cards: ['00504', '00777'] } }))
+      (await call('PUT', `${G}/residents/101`, { cookie, body: { cards: ['00508', '00777'] } }))
         .status,
       200,
     );
@@ -205,7 +205,7 @@ test(
     });
 
     const doubled = syntheticGate();
-    Buffer.from([0x01, 0xf8, 0xf1, 0x02]).copy(doubled.cards, 12);
+    Buffer.from([0x01, 0xfc, 0xf1, 0x02]).copy(doubled.cards, 12);
     await pullInto(store, doubled);
     await dk.resetCache(store, phone);
     assert.strictEqual(
@@ -213,7 +213,7 @@ test(
       200,
     );
     await refusedThenFree(
-      'Fix these before sending: Card 00504 is assigned to directory code 101 (Smith, J) and directory code 102 (ACME Deliveries)',
+      'Fix these before sending: Card 00508 is assigned to directory code 101 (Smith, J) and directory code 102 (ACME Deliveries)',
     );
 
     await pullInto(store);
@@ -406,7 +406,7 @@ test(
     assert.deepStrictEqual([finished.lastResult, finished.lastError], ['done', null]);
     const sends = (await dk.listHistory(store, phone)).filter((e) => e.action === 'send');
     assert.strictEqual(sends.length, 2, JSON.stringify(sends));
-    assert.deepStrictEqual(resOf(boardBuffers(board), '101').cards, ['00504', '00777']);
+    assert.deepStrictEqual(resOf(boardBuffers(board), '101').cards, ['00508', '00777']);
     assert.strictEqual(
       resOf(boardBuffers(board), '102').name,
       'ACME Parcels',
@@ -567,7 +567,7 @@ test(
     assert.strictEqual(d.readOnly.status, 403, 'a read-only user is refused by role first');
     assert.deepStrictEqual(d.after, d.before, 'no working-copy write and no History event');
     assert.deepStrictEqual([job.state, job.error ?? null], ['done', null], JSON.stringify(job.log));
-    assert.deepStrictEqual(resOf(boardBuffers(board), '101').cards, ['00504', '00777']);
+    assert.deepStrictEqual(resOf(boardBuffers(board), '101').cards, ['00508', '00777']);
     assert.ok(await boardHolds(store, phone, board), 'the base is what the board holds');
     assert.strictEqual(
       (await dk.cacheStatus(store, phone)).edited,
@@ -614,7 +614,7 @@ test(
       ['send', 'done', null],
       JSON.stringify(job.log),
     );
-    assert.deepStrictEqual(resOf(boardBuffers(board), '101').cards, ['00504', '00777']);
+    assert.deepStrictEqual(resOf(boardBuffers(board), '101').cards, ['00508', '00777']);
     assert.strictEqual(
       (await dk.cacheStatus(store, phone)).edited,
       false,
@@ -697,14 +697,14 @@ test(
     assert.strictEqual(reset.status, 200, JSON.stringify(reset.body));
     assert.deepStrictEqual(
       resOf(await working(store), '101').cards,
-      ['00504'],
+      ['00508'],
       'the reset dropped the card',
     );
     // The gate's own change (its master code) is what is left; the card the reset dropped is not sent.
     const next = await call('POST', `${G}/send`, { cookie, body: { confirm: true } });
     assert.strictEqual(next.status, 202, JSON.stringify(next.body));
     assert.strictEqual((await endedJob(call, cookie, G)).state, 'done');
-    assert.deepStrictEqual(resOf(boardBuffers(board), '101').cards, ['00504']);
+    assert.deepStrictEqual(resOf(boardBuffers(board), '101').cards, ['00508']);
     assert.strictEqual((await dk.cacheStatus(store, phone)).edited, false);
   }),
 );
@@ -755,7 +755,7 @@ test(
 
     // A residents pull of the same gate, held before its session starts: the reset is saved, and the pull ends done.
     assert.strictEqual(
-      (await call('PUT', `${G}/residents/101`, { cookie, body: { cards: ['00504'] } })).status,
+      (await call('PUT', `${G}/residents/101`, { cookie, body: { cards: ['00508'] } })).status,
       200,
     );
     let duringPull: CallResponse | null = null;
@@ -1089,14 +1089,14 @@ for (const [label, replace] of [
       assert.strictEqual(replaced.status, 200, JSON.stringify(replaced.body));
       assert.deepStrictEqual(
         resOf(await working(store), '101').cards.toSorted(),
-        ['00504'],
+        ['00508'],
         'the card was dropped',
       );
       const undo = await revertOf(call, cookie, G, (await newestEvent(store, phone)).id);
       assert.strictEqual(undo.status, 200, JSON.stringify(undo.body));
       assert.deepStrictEqual(
         resOf(await working(store), '101').cards.toSorted(),
-        ['00504', '00777'],
+        ['00508', '00777'],
         'the card is back',
       );
       const undoEvent = await newestEvent(store, phone);
@@ -1131,7 +1131,7 @@ for (const [label, replace] of [
         JSON.stringify(job.log),
       );
       assert.deepStrictEqual(resOf(boardBuffers(board), '101').cards.toSorted(), [
-        '00504',
+        '00508',
         '00777',
       ]);
       assert.strictEqual((await dk.cacheStatus(store, phone)).edited, false);
@@ -1139,7 +1139,7 @@ for (const [label, replace] of [
       assert.strictEqual(after.status, 200, JSON.stringify(after.body));
       assert.deepStrictEqual(
         resOf(await working(store), '101').cards.toSorted(),
-        ['00504'],
+        ['00508'],
         'the redo dropped the card again, as an unsent change',
       );
       assert.strictEqual((await dk.cacheStatus(store, phone)).edited, true);
@@ -1197,7 +1197,7 @@ test(
       [await baseModes(store), (await dk.cacheStatus(store, phone)).edited],
       [[255], false],
     );
-    assert.deepStrictEqual(resOf(boardBuffers(board), '101').cards, ['00504', '00777']);
+    assert.deepStrictEqual(resOf(boardBuffers(board), '101').cards, ['00508', '00777']);
   }),
 );
 
@@ -1307,7 +1307,7 @@ test(
     const run = await finishedRun(store, phone, sch.id);
     assert.deepStrictEqual([run.lastResult, run.lastError], ['done', null]);
     assert.strictEqual((await call('GET', `${G}/job`, { cookie })).body.what, 'send');
-    assert.deepStrictEqual(resOf(boardBuffers(board), '101').cards, ['00504', '00777']);
+    assert.deepStrictEqual(resOf(boardBuffers(board), '101').cards, ['00508', '00777']);
   }),
 );
 
@@ -1355,7 +1355,7 @@ test(
     );
     assert.deepStrictEqual(
       [resOf(boardBuffers(board), '101').cards, resOf(boardBuffers(board), '101').hidden],
-      [['00504', '00777'], true],
+      [['00508', '00777'], true],
     );
   }),
 );

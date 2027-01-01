@@ -1193,7 +1193,7 @@ test('decodeRcvEvent: board status events 0xFF80-0xFFFF have their DoorKing32 te
 
 test("decodeRcvEvent: relay byte 7 is relay 0-2 or Tracker relays 3-18, with the gate's relay labels", () => {
   const relay = (flags: number, labels?: Record<string, string>) =>
-    dk.decodeRcvEvent({ raw: rcvRec(0x02, '01f8', flags).toString('hex') }, labels).relay;
+    dk.decodeRcvEvent({ raw: rcvRec(0x02, '01fc', flags).toString('hex') }, labels).relay;
   assert.deepStrictEqual(
     [0x12, 0x00, 0x01, 0x02, 0x11].map((flags) => relay(flags)),
     ['Relay 0', 'Relay 1', 'Relay 2', 'Relay 3', 'Relay 18'],
@@ -1272,7 +1272,7 @@ function phase0Gate({ memPlus = true } = {}) {
   Buffer.from([0xf1, 0x01, 0xff, 0xff, 0xff, 0xff, 0x12, 0x34, access, 0xff]).copy(phone, 0);
   Buffer.from([0xf1, 0x02, 0xff, 0xff, 0xff, 0xff, 0x56, 0x78, access, 0xff]).copy(phone, 10);
   const cards = Buffer.alloc(32000, 0xff);
-  Buffer.from([0x01, 0xf8, 0xf1, 0x01, 0x27, 0x10, 0xab, 0x05]).copy(cards, 0); // 00504 -> 101; 10000 Mass-Enable level 5
+  Buffer.from([0x01, 0xfc, 0xf1, 0x01, 0x27, 0x10, 0xab, 0x05]).copy(cards, 0); // 00508 -> 101; 10000 Mass-Enable level 5
   return { names, phone, cards, areaCodeMode: 255 as const };
 }
 const MASTER = { masterCode: '1234' };
@@ -1646,7 +1646,7 @@ test('MemPLUS boards: security level 0 set by a person is stored as no access, n
 test('cards.bin: Mass-Enable records are kept through edits, refused as duplicates, and not unassigned cards', () => {
   const base = phase0Gate();
   assert.deepStrictEqual(dk.parseCardsBin(base.cards).slice(0, 2), [
-    { cardNumber: '00504', directoryCode: '101' },
+    { cardNumber: '00508', directoryCode: '101' },
     { cardNumber: '10000', directoryCode: null, massEnable: true, securityLevel: 5 },
   ]);
   assert.deepStrictEqual(dk.residentRows(base).unassignedCards, []);
@@ -1658,7 +1658,7 @@ test('cards.bin: Mass-Enable records are kept through edits, refused as duplicat
     });
     return found;
   };
-  const edited = dk.applyResidentEdit(base, { directoryCode: '101', cards: ['00504', '65405'] });
+  const edited = dk.applyResidentEdit(base, { directoryCode: '101', cards: ['00508', '65405'] });
   assert.deepStrictEqual(massEnable(edited.cards), ['2710ab05']);
   assertSaves(base, edited);
   assert.deepStrictEqual(
@@ -1673,7 +1673,7 @@ test('cards.bin: Mass-Enable records are kept through edits, refused as duplicat
       .parseCardsBin(tidy.cards)
       .slice(0, 3)
       .map((c) => c.cardNumber),
-    ['00504', '10000', '65405'],
+    ['00508', '10000', '65405'],
   );
   assert.strictEqual(tidy.cards.subarray(4, 8).toString('hex'), '2710ab05');
   assert.throws(

@@ -631,7 +631,7 @@ test('V-6: rejects mismatched operationId and mismatched projection phase', asyn
 test('Y-2: projection schema validates PortalCard { device, notes: string | null } and rejects bare strings or extra keys', async () => {
   const basePortal = makeLivePortal();
   const validCards = [
-    { device: '00504', notes: 'Gate fob' },
+    { device: '00508', notes: 'Gate fob' },
     { device: '00505', notes: null },
   ];
   let mode: 'valid' | 'bare-string' | 'extra-key' = 'valid';
@@ -643,8 +643,8 @@ test('Y-2: projection schema validates PortalCard { device, notes: string | null
         mode === 'valid'
           ? [{ ...res0, cards: validCards }]
           : mode === 'bare-string'
-            ? [{ ...res0, cards: ['00504'] }]
-            : [{ ...res0, cards: [{ device: '00504', notes: 'ok', extra: true }] }];
+            ? [{ ...res0, cards: ['00508'] }]
+            : [{ ...res0, cards: [{ device: '00508', notes: 'ok', extra: true }] }];
       sendJson(res, 200, {
         operationId: 'op-y2',
         phase: 'preflight',
@@ -741,7 +741,7 @@ test('BB-1/AA-1/Z-1: startCardNotes, getCardNotes, and renewLease enforce grantU
             {
               tab: 'resident',
               directoryCode: '101',
-              cards: [{ device: '00504', notes: 'Primary fob' }],
+              cards: [{ device: '00508', notes: 'Primary fob' }],
             },
           ],
         });
@@ -846,7 +846,7 @@ test('BB-1/AA-1/Z-1: startCardNotes, getCardNotes, and renewLease enforce grantU
       getStatus = 'done';
       const done = await client.getCardNotes('op-cn', 'preflight_ready');
       assert.equal(done.grantUntil, grantUntil);
-      assert.deepEqual(done.owners?.[0]?.cards, [{ device: '00504', notes: 'Primary fob' }]);
+      assert.deepEqual(done.owners?.[0]?.cards, [{ device: '00508', notes: 'Primary fob' }]);
 
       getStatus = 'failed';
       const failed = await client.getCardNotes('op-cn', 'preflight_ready');

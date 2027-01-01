@@ -156,7 +156,7 @@ test(
       directoryCode: '101',
       name: 'Smith, Joan',
       entryCode: '4711',
-      cards: ['00504', '12001'],
+      cards: ['00508', '12001'],
     });
     await saveWorking(store, b);
     b = dk.addEntry(await working(store), {
@@ -199,7 +199,7 @@ test(
           'SELECT card_number FROM gate_cards ORDER BY slot',
         )
       ).map((r) => r.card_number),
-      ['12001', '00504', '15984'],
+      ['12001', '00508', '20001'],
     );
   }),
 );
@@ -445,7 +445,7 @@ test(
     const edited = dk.applyResidentEdit(
       dk.applyResidentEdit(await working(store), {
         directoryCode: '101',
-        cards: ['00504', '00777'],
+        cards: ['00508', '00777'],
       }),
       { directoryCode: '102', name: 'ACME Freight' },
     );
@@ -555,13 +555,13 @@ test(
   'tidied edits save to the working copy and are what a send writes',
   withPull(async (store) => {
     await dk.ensureCache(store, PHONE);
-    // Fill the empty 103 with a name that sorts first, move card 504 to it, and give it an area code.
+    // Fill the empty 103 with a name that sorts first, move card 508 to it, and give it an area code.
     let b = dk.applyResidentEdit(await working(store), { directoryCode: '101', cards: [] });
     b = dk.tidyBoard(
       dk.applyResidentEdit(b, {
         directoryCode: '103',
         name: 'Adams, A',
-        cards: ['504', '7'],
+        cards: ['508', '7'],
         areaCode: '214',
         phone: '5550100',
       }),
@@ -575,7 +575,7 @@ test(
     );
     assert.deepStrictEqual(
       [0, 4, 8, 12].map((o) => w.cards.subarray(o, o + 4).toString('hex')),
-      ['0007f103', '01f8f103', '3e70ffff', 'ffffffff'],
+      ['0007f103', '01fcf103', '4e21ffff', 'ffffffff'],
     );
     const sent = (await dk.prepareSend(store, PHONE)).files;
     assert.ok(must(sent['names.bin']).equals(b.names) && must(sent['cards.bin']).equals(b.cards));
@@ -627,7 +627,7 @@ async function sendCardWithLaterEdits(
     dk.tidyBoard(
       dk.applyResidentEdit(await working(store), {
         directoryCode: '101',
-        cards: ['00504', '00777'],
+        cards: ['00508', '00777'],
       }),
     ),
   );
@@ -638,7 +638,7 @@ async function sendCardWithLaterEdits(
 const cardsOf101 = (b: dk.BoardBuffers) =>
   must(dk.residentRows(b).rows.find((r) => r.directoryCode === '101')).cards;
 const withoutCard777 = (b: dk.BoardBuffers) =>
-  dk.tidyBoard(dk.applyResidentEdit(b, { directoryCode: '101', cards: ['00504'] }));
+  dk.tidyBoard(dk.applyResidentEdit(b, { directoryCode: '101', cards: ['00508'] }));
 const newEntryCode102 = (b: dk.BoardBuffers) =>
   dk.applyResidentEdit(b, { directoryCode: '102', entryCode: '4321' });
 // The unsent changes as GET /send lists them: rows of the working copy against the base.
@@ -660,10 +660,10 @@ test(
   withPull(async (store) => {
     const r = await sendCardWithLaterEdits(store, withoutCard777);
     assert.deepStrictEqual([r?.outcome, r?.kept, r?.fromGate, r?.conflicts], ['rebased', 1, 0, []]);
-    assert.deepStrictEqual(cardsOf101(await working(store)), ['00504']);
+    assert.deepStrictEqual(cardsOf101(await working(store)), ['00508']);
     assert.deepStrictEqual(
       cardsOf101(await baseBoard(store)),
-      ['00504', '00777'],
+      ['00508', '00777'],
       'the base is what the board holds',
     );
     assert.deepStrictEqual(await unsentRows(store), ['Resident 101 (Smith, J)']);
@@ -681,9 +681,9 @@ test(
         cardsOf101(w),
         must(dk.residentRows(w).rows.find((x) => x.directoryCode === '102')).entryCode,
       ],
-      [['00504'], '4321'],
+      [['00508'], '4321'],
     );
-    assert.deepStrictEqual(cardsOf101(await baseBoard(store)), ['00504', '00777']);
+    assert.deepStrictEqual(cardsOf101(await baseBoard(store)), ['00508', '00777']);
     assert.deepStrictEqual(await unsentRows(store), [
       'Resident 101 (Smith, J)',
       'Vendor 102 (ACME Deliveries)',
@@ -702,7 +702,7 @@ test(
         cardsOf101(w),
         must(dk.residentRows(w).rows.find((x) => x.directoryCode === '102')).entryCode,
       ],
-      [['00504', '00777'], '4321'],
+      [['00508', '00777'], '4321'],
     );
     assert.deepStrictEqual(await unsentRows(store), ['Vendor 102 (ACME Deliveries)']);
   }),
@@ -722,7 +722,7 @@ async function sendWithFailedCheck(
       dk.tidyBoard(
         dk.applyResidentEdit(await working(store), {
           directoryCode: '101',
-          cards: ['00504', '00777'],
+          cards: ['00508', '00777'],
         }),
       ),
     ),
@@ -755,7 +755,7 @@ test(
       ['rebased', 1, 0, [], []],
     );
     const w = await working(store);
-    assert.deepStrictEqual([cardsOf101(w), entryCodeOf102(w)], [['00504', '00777'], '9999']);
+    assert.deepStrictEqual([cardsOf101(w), entryCodeOf102(w)], [['00508', '00777'], '9999']);
     assert.strictEqual(
       entryCodeOf102(await baseBoard(store)),
       '5678',
@@ -786,7 +786,7 @@ test(
       ['rebased', 1, [], [['card', '00777']]],
     );
     const w = await working(store);
-    assert.deepStrictEqual([cardsOf101(w), entryCodeOf102(w)], [['00504'], '9999']);
+    assert.deepStrictEqual([cardsOf101(w), entryCodeOf102(w)], [['00508'], '9999']);
     assert.ok(
       w.cards.equals((await baseBoard(store)).cards),
       "the working copy holds the gate's cards",
@@ -891,7 +891,7 @@ test(
     await saveWorking(
       store,
       dk.tidyBoard(
-        dk.applyResidentEdit(await working(store), { directoryCode: '101', cards: ['504', '200'] }),
+        dk.applyResidentEdit(await working(store), { directoryCode: '101', cards: ['508', '200'] }),
       ),
     );
     const r = await pullInto(
@@ -900,18 +900,18 @@ test(
     );
     assert.deepStrictEqual([r.outcome, r.conflicts, r.notKept], ['rebased', [], []]);
     const w = await working(store);
-    assert.deepStrictEqual(cardsOf(w), { 101: ['00200', '00504'], 102: ['00050'], 103: [] });
-    assert.deepStrictEqual(dk.residentRows(w).unassignedCards, ['15984']);
+    assert.deepStrictEqual(cardsOf(w), { 101: ['00200', '00508'], 102: ['00050'], 103: [] });
+    assert.deepStrictEqual(dk.residentRows(w).unassignedCards, ['20001']);
   }),
 );
 
 test('reverting a card change still works after a later edit re-packed the slots', () => {
   const gate = syntheticGate();
   const b1 = dk.tidyBoard(
-    dk.applyResidentEdit(gate, { directoryCode: '101', cards: ['504', '900'] }),
+    dk.applyResidentEdit(gate, { directoryCode: '101', cards: ['508', '900'] }),
   );
   const p1 = must(dk.diffStates(dk.decodeWorking(gate), dk.decodeWorking(b1)));
-  assert.deepStrictEqual(Object.keys(must(p1.cards)), ['00900']); // 15984 only moved slot: not a change
+  assert.deepStrictEqual(Object.keys(must(p1.cards)), ['00900']); // 20001 only moved slot: not a change
   const b2 = dk.tidyBoard(dk.applyResidentEdit(b1, { directoryCode: '102', cards: ['100'] })); // moves 900 to another slot
   const undone = dk.undoValues(dk.decodeWorking(b2), p1);
   assert.ok(undone);
@@ -919,7 +919,7 @@ test('reverting a card change still works after a later edit re-packed the slots
   assert.deepStrictEqual(
     rows.map((x) => [x.directoryCode, x.cards]),
     [
-      ['101', ['00504']],
+      ['101', ['00508']],
       ['102', ['00100']],
       ['103', []],
     ],
@@ -1069,8 +1069,8 @@ test('round-trip check: the files rebuild byte for byte from their decoded value
   const gate = syntheticGate();
   assert.deepStrictEqual(dk.checkRoundTrip(gate).problems, []);
   assert.deepStrictEqual(dk.cardSlots(gate.cards), [
-    { slot: 2, cardNumber: '00504', directoryCode: '101' },
-    { slot: 3, cardNumber: '15984', directoryCode: '' },
+    { slot: 2, cardNumber: '00508', directoryCode: '101' },
+    { slot: 3, cardNumber: '20001', directoryCode: '' },
   ]);
   assert.ok(dk.buildCards(gate.cards.length, dk.cardSlots(gate.cards)).equals(gate.cards));
   const tone = Buffer.from(gate.names);

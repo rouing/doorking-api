@@ -1052,15 +1052,15 @@ test(
     await expect(
       'PUT',
       `${G}/residents/101`,
-      { name: 'Smith, Jo', cards: ['00504', '00777'] },
+      { name: 'Smith, Jo', cards: ['00508', '00777'] },
       409,
       cardsText,
     );
     assert.deepStrictEqual(
       [(await resident('101')).name, (await resident('101')).cards],
-      ['Smith, J', ['00504']],
+      ['Smith, J', ['00508']],
     );
-    await expect('PUT', `${G}/residents/101`, { name: 'Smith, Jo', cards: ['504'] }, 200);
+    await expect('PUT', `${G}/residents/101`, { name: 'Smith, Jo', cards: ['508'] }, 200);
     await expect('PUT', `${G}/residents/101`, { cards: [] }, 200);
     assert.deepStrictEqual((await resident('101')).cards, []);
 
@@ -1247,7 +1247,7 @@ test(
     // Changes made while the gate had no profile, then 210 new entries, more than the 200 rows the diff view lists.
     await profile(null);
     assert.strictEqual(
-      (await call('PUT', `${G}/residents/101`, { cookie, body: { cards: ['00504', '00777'] } }))
+      (await call('PUT', `${G}/residents/101`, { cookie, body: { cards: ['00508', '00777'] } }))
         .status,
       200,
     );
@@ -1746,7 +1746,7 @@ test(
       gateConfig: { areaCodes: '255 Area Codes', antiPassBack: 'Y' },
     });
     assert.strictEqual(
-      (await call('PUT', `${G}/residents/101`, { cookie, body: { cards: ['00504', '00777'] } }))
+      (await call('PUT', `${G}/residents/101`, { cookie, body: { cards: ['00508', '00777'] } }))
         .status,
       200,
     );
@@ -1778,7 +1778,7 @@ test(
     await dk.ensureCache(store, phone);
     const G = `/api/gates/${phone}`;
     assert.strictEqual(
-      (await call('PUT', `${G}/residents/101`, { cookie, body: { cards: ['00504', '00777'] } }))
+      (await call('PUT', `${G}/residents/101`, { cookie, body: { cards: ['00508', '00777'] } }))
         .status,
       200,
     );
@@ -1809,7 +1809,7 @@ test(
       const waiter = watchPhoneQueueWait(phone);
       const undoning = call('PUT', `${G}/residents/101`, {
         cookie,
-        body: { cards: ['00504'], name: 'Smith, Jo' },
+        body: { cards: ['00508'], name: 'Smith, Jo' },
       });
       await waiter.wait(undoning, 'PUT /residents/101 during blocked send preparation');
       held.release();
@@ -1829,7 +1829,7 @@ test(
     });
     assert.deepStrictEqual(
       must(onBoard.rows.find((row) => row.directoryCode === '101')).cards,
-      ['00504'],
+      ['00508'],
       'the card did not reach the board',
     );
     const saved = await call('GET', `${G}/residents`, { cookie });
@@ -1840,7 +1840,7 @@ test(
       ),
     );
     assert.strictEqual(savedRow.name, 'Smith, Jo');
-    assert.deepStrictEqual(savedRow.cards, ['00504']);
+    assert.deepStrictEqual(savedRow.cards, ['00508']);
     // The send refused the copy it had loaded, which held the card.
     assert.strictEqual(send.status, 409, JSON.stringify(send.body));
   }),
@@ -1860,7 +1860,7 @@ async function sendWhileUploading(
   await pullInto(store);
   await dk.ensureCache(store, phone);
   const G = `/api/gates/${phone}`;
-  for (const { code = '101', ...body } of [{ cards: ['00504', '00777'] }, ...sentEdits]) {
+  for (const { code = '101', ...body } of [{ cards: ['00508', '00777'] }, ...sentEdits]) {
     assert.strictEqual((await call('PUT', `${G}/residents/${code}`, { cookie, body })).status, 200);
   }
   const pulled = syntheticGate();
@@ -1898,13 +1898,13 @@ async function assertUndoKeptAndSent(
   assert.deepStrictEqual([job.state, job.error ?? null], ['done', null], JSON.stringify(job.log));
   assert.deepStrictEqual(
     must(residentOn(boardBuffers(board), '101')).cards,
-    ['00504', '00777'],
+    ['00508', '00777'],
     'the board took the send',
   );
-  assert.deepStrictEqual(must(residentOn(await working(store), '101')).cards, ['00504']);
+  assert.deepStrictEqual(must(residentOn(await working(store), '101')).cards, ['00508']);
   assert.deepStrictEqual(
     must(residentOn(await baseBoard(store), '101')).cards,
-    ['00504', '00777'],
+    ['00508', '00777'],
     'the base is what the board holds',
   );
   assert.strictEqual((await dk.cacheStatus(store, phone)).edited, true);
@@ -1924,7 +1924,7 @@ async function assertUndoKeptAndSent(
   assert.strictEqual((await endedJob(call, cookie, G)).state, 'done');
   assert.deepStrictEqual(
     must(residentOn(boardBuffers(board), '101')).cards,
-    ['00504'],
+    ['00508'],
     'the next send removed the card from the board',
   );
   assert.strictEqual((await dk.cacheStatus(store, phone)).edited, false);
@@ -1936,7 +1936,7 @@ test(
   withServer(async ({ store, call, dks }) => {
     const sent = await sendWhileUploading(store, call, dks, async ({ cookie, G }) =>
       assert.strictEqual(
-        (await call('PUT', `${G}/residents/101`, { cookie, body: { cards: ['00504'] } })).status,
+        (await call('PUT', `${G}/residents/101`, { cookie, body: { cards: ['00508'] } })).status,
         200,
       ),
     );
@@ -1996,10 +1996,10 @@ test(
     const w = await working(store);
     assert.deepStrictEqual(
       [must(residentOn(w, '101')).cards, must(residentOn(w, '102')).entryCode],
-      [['00504', '00777'], '4321'],
+      [['00508', '00777'], '4321'],
     );
     assert.deepStrictEqual(must(residentOn(await baseBoard(store), '101')).cards, [
-      '00504',
+      '00508',
       '00777',
     ]);
     // The conversion itself is no row of the list (as for any pending conversion), so only 102 is listed.
@@ -2055,7 +2055,7 @@ test(
     const w = await working(store);
     assert.deepStrictEqual(
       [dk.namesDirDigits(w.names), residentOn(w, '0101')?.cards],
-      [4, ['00504', '00777']],
+      [4, ['00508', '00777']],
     );
     assert.strictEqual(dk.namesDirDigits((await baseBoard(store)).names), 3);
     assert.strictEqual((await dk.cacheStatus(store, phone)).edited, true);
@@ -2066,7 +2066,7 @@ test(
     assert.strictEqual((await endedJob(call, cookie, G)).state, 'done');
     assert.deepStrictEqual(
       [dk.namesDirDigits(board['names.bin']), residentOn(boardBuffers(board), '0101')?.cards],
-      [4, ['00504', '00777']],
+      [4, ['00508', '00777']],
     );
     assert.strictEqual((await dk.cacheStatus(store, phone)).edited, false);
   }),
@@ -2097,7 +2097,7 @@ test(
         });
         Object.assign(onBoard, { 'names.bin': kept.names, 'phone.bin': kept.phone });
         assert.strictEqual(
-          (await call('PUT', `${G}/residents/101`, { cookie, body: { cards: ['00504'] } })).status,
+          (await call('PUT', `${G}/residents/101`, { cookie, body: { cards: ['00508'] } })).status,
           200,
         );
       },
@@ -2114,12 +2114,12 @@ test(
         must(residentOn(boardBuffers(board), '101')).cards,
         must(residentOn(boardBuffers(board), '102')).entryCode,
       ],
-      [['00504', '00777'], '5678'],
+      [['00508', '00777'], '5678'],
     );
     const w = await working(store);
     assert.deepStrictEqual(
       [must(residentOn(w, '101')).cards, must(residentOn(w, '102')).entryCode],
-      [['00504'], '4321'],
+      [['00508'], '4321'],
     );
     assert.deepStrictEqual(
       changeList((await call('GET', `${G}/send`, { cookie })).body).map((row) => row.label),
@@ -2194,7 +2194,7 @@ async function sendConversionPartly(
   await pullInto(store, files);
   await dk.ensureCache(store, phone);
   const G = `/api/gates/${phone}`;
-  for (const { code = '101', ...body } of [{ cards: ['00504', '00777'] }, ...edits]) {
+  for (const { code = '101', ...body } of [{ cards: ['00508', '00777'] }, ...edits]) {
     assert.strictEqual((await call('PUT', `${G}/residents/${code}`, { cookie, body })).status, 200);
   }
   const saved = await call('PUT', `${G}/prefs`, {
@@ -2293,7 +2293,7 @@ test(
     const w = await working(store);
     assert.deepStrictEqual(
       [must(residentOn(w, '101')).cards, must(residentOn(w, '102')).entryCode],
-      [['00504', '00777'], '5678'],
+      [['00508', '00777'], '5678'],
     );
     assert.ok(
       dk.convertAreaCodeMode(await baseBoard(store), 10).phone.equals(w.phone),
@@ -2301,7 +2301,7 @@ test(
     );
     assert.deepStrictEqual(
       must(residentOn(boardBuffers(board), '101')).cards,
-      ['00504', '00777'],
+      ['00508', '00777'],
       'the board took the card',
     );
     const preview = await call('GET', `${G}/send`, { cookie });
@@ -2366,7 +2366,7 @@ test(
       [[10], 10, false],
     );
     assert.deepStrictEqual(must(residentOn(boardBuffers(board, 10), '101')).cards, [
-      '00504',
+      '00508',
       '00777',
     ]);
   }),
@@ -2579,9 +2579,9 @@ test(
   withServer(async ({ store, call, dks }) => {
     const phone = GATE_A.phoneNumber;
     const { cookie } = await gateLoginAs(store, call, phone);
-    // Another program wrote the board with card 00504 assigned to 101 and to 102 (slot 3); the pull keeps both.
+    // Another program wrote the board with card 00508 assigned to 101 and to 102 (slot 3); the pull keeps both.
     const files = syntheticGate();
-    Buffer.from([0x01, 0xf8, 0xf1, 0x02]).copy(files.cards, 12);
+    Buffer.from([0x01, 0xfc, 0xf1, 0x02]).copy(files.cards, 12);
     await pullInto(store, files);
     await dk.ensureCache(store, phone);
     const G = `/api/gates/${phone}`;
@@ -2592,7 +2592,7 @@ test(
     const board = { 'names.bin': files.names, 'phone.bin': files.phone, 'cards.bin': files.cards };
     dks.setResidentFiles(board);
     const text =
-      'Fix these before sending: Card 00504 is assigned to directory code 101 (Smith, J) and directory code 102 (ACME Deliveries)';
+      'Fix these before sending: Card 00508 is assigned to directory code 101 (Smith, J) and directory code 102 (ACME Deliveries)';
     const preview = await call('GET', `${G}/send`, { cookie });
     assert.deepStrictEqual([preview.status, preview.body.error], [409, text]);
     const send = await call('POST', `${G}/send`, { cookie, body: { confirm: true } });
@@ -2616,10 +2616,10 @@ test(
       const job = await endedJob(call, cookie, G);
       assert.deepStrictEqual([job.what, job.state], ['residents', 'done'], JSON.stringify(job));
     };
-    // Another program wrote card 00504 to 101 and to 102 (slot 3), and the board was pulled; it was then corrected to
+    // Another program wrote card 00508 to 101 and to 102 (slot 3), and the board was pulled; it was then corrected to
     // 101 only and pulled again. Restoring the first pull brings the duplicate back into the working copy alone.
     const doubled = syntheticGate();
-    Buffer.from([0x01, 0xf8, 0xf1, 0x02]).copy(doubled.cards, 12);
+    Buffer.from([0x01, 0xfc, 0xf1, 0x02]).copy(doubled.cards, 12);
     dks.setResidentFiles({
       'names.bin': doubled.names,
       'phone.bin': doubled.phone,
@@ -2643,7 +2643,7 @@ test(
     const cardOwners = (bufs: dk.BoardBuffers) =>
       dk
         .residentRows(bufs)
-        .rows.filter((row) => row.cards.includes('00504'))
+        .rows.filter((row) => row.cards.includes('00508'))
         .map((row) => row.directoryCode);
     const base = must(await dk.readBaseFiles(store, phone));
     assert.deepStrictEqual(
@@ -2658,7 +2658,7 @@ test(
     );
 
     const text =
-      'Fix these before sending: Card 00504 is assigned to directory code 101 (Smith, J) and directory code 102 (ACME Deliveries)';
+      'Fix these before sending: Card 00508 is assigned to directory code 101 (Smith, J) and directory code 102 (ACME Deliveries)';
     const preview = await call('GET', `${G}/send`, { cookie });
     assert.deepStrictEqual([preview.status, preview.body.error], [409, text]);
     const send = await call('POST', `${G}/send`, { cookie, body: { confirm: true } });

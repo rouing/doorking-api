@@ -7559,7 +7559,7 @@ test('realistic live-shaped portal projection passes full preflight with zero bl
     phone: '5550101',
     sec: 1,
     elev: 1,
-    cards: [504],
+    cards: [508],
   });
   writeResidentEntry(bufs, 1, {
     code: '900',
@@ -7581,7 +7581,7 @@ test('realistic live-shaped portal projection passes full preflight with zero bl
           securityLevel: '01',
           elevatorRefno: '1',
           floor: '',
-          cards: [{ device: '00504', notes: '' }],
+          cards: [{ device: '00508', notes: '' }],
         }),
       ],
       vendors: [

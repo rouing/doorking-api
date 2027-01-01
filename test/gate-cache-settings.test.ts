@@ -2773,10 +2773,10 @@ test(
 test(
   'buildAccessAudit reports dormantCards and dormantCodes even when owner is active on another credential',
   withStore(async (store) => {
-    // Add second card 00505 to 101 (already has card 00504 + entryCode 1234) and card 00600 to 102 (has entryCode 5678).
+    // Add second card 00505 to 101 (already has card 00508 + entryCode 1234) and card 00600 to 102 (has entryCode 5678).
     let files: dk.BoardBuffers = syntheticGate();
     files = dk.tidyBoard(
-      dk.applyResidentEdit(files, { directoryCode: '101', cards: ['00504', '00505'] }),
+      dk.applyResidentEdit(files, { directoryCode: '101', cards: ['00508', '00505'] }),
     );
     files = dk.tidyBoard(dk.applyResidentEdit(files, { directoryCode: '102', cards: ['00600'] }));
     await pullInto(store, files);
@@ -2820,11 +2820,11 @@ test(
     // Old event (>90d ago) on card 00505 so it has a non-null lastSeen and totalEvents = 1.
     const oldDate = new Date(now.getTime() - 120 * 86_400_000);
     await dk.mergeTransactions(store, PHONE, makeCardRec(oldDate, 505), oldDate);
-    // Recent activity: 101 uses card 00504 (NOT entryCode 1234 or card 00505); 102 uses entryCode 5678 (NOT card 00600).
+    // Recent activity: 101 uses card 00508 (NOT entryCode 1234 or card 00505); 102 uses entryCode 5678 (NOT card 00600).
     await dk.mergeTransactions(
       store,
       PHONE,
-      Buffer.concat([makeCardRec(now, 504), makeEntryRec(now, '5678')]),
+      Buffer.concat([makeCardRec(now, 508), makeEntryRec(now, '5678')]),
       now,
     );
 
@@ -2850,7 +2850,7 @@ test(
     assert.deepStrictEqual(
       audit.dormantCodes.map((c) => [c.entryCode, c.directoryCode, c.totalEvents, c.lastSeen]),
       [['1234', '101', 0, null]],
-      'dormantCodes includes 101 entryCode even though 101 used card 00504, and excludes active 5678',
+      'dormantCodes includes 101 entryCode even though 101 used card 00508, and excludes active 5678',
     );
   }),
 );
@@ -3395,7 +3395,7 @@ test(
     });
     assert.strictEqual(intact101.status, 200, 'resident directory entry stays untouched');
     assert.strictEqual(intact101.body.directoryCode, '101');
-    assert.strictEqual(intact101.body.phone, '766-3846');
+    assert.strictEqual(intact101.body.phone, '555-0146');
 
     // 7. DELETE /users/:username on resident2 (also has gateB access): deactivates portal on GATE_A but keeps user account!
     const delRes2 = await call('DELETE', `/api/gates/${GATE_A.phoneNumber}/users/resident2`, {

@@ -546,7 +546,7 @@ test('sendBlockers: changes that add or alter data for a removed capability; rem
     fields: [{ field: key, from: '', to: '5' }],
   });
   const blocking = [
-    entry('changed', [['Cards', '00504', '00504, 00777']]),
+    entry('changed', [['Cards', '00508', '00508, 00777']]),
     entry('changed', [['Security', '1', '5']]),
     entry('added', [
       ['Name', '', 'New'],
@@ -559,8 +559,8 @@ test('sendBlockers: changes that add or alter data for a removed capability; rem
     setting('sec2tz1Begin', 'Security'),
   ];
   const passing = [
-    entry('changed', [['Cards', '00504, 00777', '00504']]),
-    entry('changed', [['Cards', '00504', '']]),
+    entry('changed', [['Cards', '00508, 00777', '00508']]),
+    entry('changed', [['Cards', '00508', '']]),
     entry('changed', [['Security', '5', '0']]),
     entry('changed', [['Elevator', '3', '1']]),
     entry('changed', [['Elevator', '3', '0']]),
@@ -569,7 +569,7 @@ test('sendBlockers: changes that add or alter data for a removed capability; rem
       ['Name', 'Smith, J', ''],
       ['Security', '5', ''],
       ['Floor', '7', ''],
-      ['Cards', '00504', ''],
+      ['Cards', '00508', ''],
     ]),
     // The phone record the server writes for a new entry, or for an existing entry's first one.
     entry('added', [

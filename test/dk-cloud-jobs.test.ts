@@ -84,7 +84,7 @@ function makeSynthBuffers(talkTime = '1:00') {
     }
   }
   bufs = applyBoardSettings(bufs, baseSettings);
-  writeResidentEntry(bufs, 0, { code: '101', name: 'ALICE', phone: '5550100', cards: [504] });
+  writeResidentEntry(bufs, 0, { code: '101', name: 'ALICE', phone: '5550100', cards: [508] });
   writeResidentEntry(bufs, 1, { code: '900', name: 'PLUMBER', vendor: true });
   return bufs;
 }
