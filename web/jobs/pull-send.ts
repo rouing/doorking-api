@@ -1114,7 +1114,11 @@ export function createPullSend(deps: JobsDeps, connections: LockManager, core: T
                 'verifying',
                 'CLOUD_TRANSMIT_UNKNOWN',
                 { recovery: 'check_pull' },
-                { evidenceComplete: true, applyCompleted: true },
+                {
+                  evidenceComplete: true,
+                  applyCompleted: true,
+                  releaseAccountFence: pushed.transmitTerminalRowEnded === true,
+                },
               );
             } catch (dbErr) {
               recorded = false;
@@ -1122,9 +1126,21 @@ export function createPullSend(deps: JobsDeps, connections: LockManager, core: T
               logger('gate')
                 .warn`Gate ${gate.phoneNumber}: failed to record transmit_unknown for ${pushed.cloudOperation.operationId}: ${reason}`;
             }
-            const pullFailMsg = pushed.transmitWarning
-              ? `${pushed.transmitWarning} Do not send again. Click Pull residents to check what the gate holds.`
-              : 'Send finished, but the verification pull failed. Pull residents to check the gate.';
+            const pullErrMsg = err instanceof Error ? err.message : String(err);
+            const pullErrCode =
+              err && typeof err === 'object' && 'code' in err && typeof err.code === 'string'
+                ? err.code
+                : '';
+            const pullConnectionFailed =
+              /Failure\s*\(\s*Connection\s*\)|could not connect|ECONNREFUSED|EHOSTUNREACH|ENETUNREACH|ETIMEDOUT|ECONNRESET|timed out|is not open/i.test(
+                `${pullErrCode} ${pullErrMsg}`,
+              );
+            const pullFailMsg =
+              pushed.transmitConnectionFailed && pullConnectionFailed
+                ? 'DoorKing could not reach the gate, so the change is probably not on the gate yet. It is saved in DK Cloud. When the gate can be reached again, click Pull residents. If the change is still pending then, send again.'
+                : pushed.transmitWarning
+                  ? `${pushed.transmitWarning} Do not send again. Click Pull residents to check what the gate holds.`
+                  : 'Send finished, but the verification pull failed. Pull residents to check the gate.';
             throw new dk.DkCloudOperationError(
               'CLOUD_TRANSMIT_UNKNOWN',
               recorded ? pullFailMsg : `${pullFailMsg} (The unknown result could not be saved.)`,

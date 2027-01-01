@@ -15,6 +15,7 @@ import { planCloudSteps } from '../src/cloud-codec.ts';
 import {
   beginApplying,
   createPreflightOperation,
+  getActiveGateOperation,
   getCloudOperation,
   getCloudPendingSendState,
   listCloudSnapshots,
@@ -2776,5 +2777,295 @@ test(
     assert.match(trackerUnproven.error ?? '', /Tracker settings/);
     assert.doesNotMatch(trackerUnproven.error ?? '', /send again/i);
     assert.equal((await getCloudOperation(store, trackerUnproven.opId))?.status, 'verify_mismatch');
+  }),
+);
+
+test(
+  'unknown-end transmit keeps account fence when check pull fails',
+  withStore(async (store) => {
+    const files = synthFiles();
+    const gate = await seedCloudGate(store, files);
+    const portal = makeSynthPortal();
+    const tmpCfg = path.join(os.tmpdir(), `dk-cloud-fence-${crypto.randomUUID()}.json`);
+    fs.writeFileSync(tmpCfg, '{}', { mode: 0o600 });
+    let config;
+    try {
+      config = loadConfig({ file: tmpCfg, env: {}, args: [] });
+    } finally {
+      fs.rmSync(tmpCfg, { force: true });
+    }
+    const modules = createModules(
+      { config, store, cameras: createCameraRunner(), mailer: null },
+      () => 0,
+    );
+    await editResidentName(store, GATE_PHONE, '101', 'UNKNOWN FENCE');
+    const prepared = await prepareSend(store, GATE_PHONE);
+    let opId = '';
+    const futureFence = new Date(Date.now() + 15 * 60_000);
+    const customJobs = createJobs({
+      ...modules.context,
+      ...modules.editing,
+      ...modules.mail,
+      ...modules.push,
+      ...modules.snapshots,
+      ...modules.webhooks,
+      transportFor: () => ({
+        ...makeDummyInner(files),
+        push: async () => {
+          opId = await seedOpAtStatus(store, prepared.storedFiles, portal, 'verifying', {
+            fence: futureFence,
+          });
+          return {
+            status: 'Verifying',
+            operationId: opId,
+            cloudOperation: must(await getCloudOperation(store, opId)),
+            transmitWarning:
+              'DoorKing accepted the send, but no final log entry arrived in time; the result is unknown.',
+          };
+        },
+        pull: async () => {
+          throw new Error('StartSessionSeries30: timeout');
+        },
+      }),
+    });
+    try {
+      const claim = await customJobs.acquireAccount(gate, { send: true });
+      await customJobs.startSend(
+        gate,
+        {
+          ...prepared,
+          connType: gate.connType,
+          preparedAt: new Date(),
+          sendBlockers: [],
+          counts: [0, 0],
+          changes: [],
+          sessionConfig: {
+            siteName: '',
+            memorySize: '1000',
+            areaCodes: '255 Area Codes',
+            antiPassBack: 'N',
+            interface1816: 'N',
+            dialDelay: '0',
+            modelNumber: '1835',
+            memPlus: 'Y' as const,
+          },
+          diffHash: '0'.repeat(64),
+        },
+        claim,
+        { jobOrigin: 'web' },
+      );
+      await waitForAppIdle({ ...modules, jobs: customJobs });
+      const unknownOp = must(await getCloudOperation(store, opId));
+      assert.equal(unknownOp.status, 'transmit_unknown');
+      assert.ok(
+        unknownOp.accountFenceUntil.getTime() > Date.now() + 60_000,
+        'non-terminal/unmatched transmit must keep account fence on transmit_unknown',
+      );
+    } finally {
+      await waitForAppIdle({ ...modules, jobs: customJobs });
+    }
+  }),
+);
+
+test(
+  'connection failure shows unreachable-gate message, scrubs private address from non-admin job log, and allows resend after pull',
+  withStore(async (store) => {
+    const files = synthFiles();
+    const gate = await seedCloudGate(store, files);
+    const portal = makeSynthPortal();
+    const tmpCfg = path.join(os.tmpdir(), `dk-cloud-conn-${crypto.randomUUID()}.json`);
+    fs.writeFileSync(tmpCfg, '{}', { mode: 0o600 });
+    let config;
+    try {
+      config = loadConfig({ file: tmpCfg, env: {}, args: [] });
+    } finally {
+      fs.rmSync(tmpCfg, { force: true });
+    }
+    const modules = createModules(
+      { config, store, cameras: createCameraRunner(), mailer: null },
+      () => 0,
+    );
+    const sessionConfig = {
+      siteName: '',
+      memorySize: '1000',
+      areaCodes: '255 Area Codes',
+      antiPassBack: 'N',
+      interface1816: 'N',
+      dialDelay: '0',
+      modelNumber: '1835',
+      memPlus: 'Y' as const,
+    };
+
+    await editResidentName(store, GATE_PHONE, '101', 'UPDATED NAME');
+    const prepared = await prepareSend(store, GATE_PHONE);
+    let opId = '';
+    let pullReturnsOldData = false;
+    const customJobs = createJobs({
+      ...modules.context,
+      ...modules.editing,
+      ...modules.mail,
+      ...modules.push,
+      ...modules.snapshots,
+      ...modules.webhooks,
+      transportFor: () => ({
+        ...makeDummyInner(files),
+        push: async (_req, opts) => {
+          opts.onStatus?.('192.0.2.1:2000 is not open');
+          opts.onStatus?.('Session Complete: Failure (Connection)');
+          opId = await seedOpAtStatus(store, prepared.storedFiles, portal, 'verifying', {
+            fence: new Date(Date.now() + 15 * 60_000),
+          });
+          await run(
+            store,
+            'UPDATE gate_cloud_operations SET before_chain_tracker = $2::jsonb WHERE operation_id = $1',
+            [opId, JSON.stringify({ enabled: false, tracker1: false, tracker2: false })],
+          );
+          const op = must(await getCloudOperation(store, opId));
+          return {
+            status: 'Verifying',
+            operationId: opId,
+            cloudOperation: op,
+            transmitConnectionFailed: true,
+            transmitTerminalRowEnded: true,
+            transmitWarning:
+              'DoorKing accepted the send, but reported it failed: Session Complete: Failure (Connection).',
+          };
+        },
+        pull: async () => {
+          if (!pullReturnsOldData) {
+            throw new Error('StartSessionSeries30: Session Complete: Failure (Connection)');
+          }
+          return { files };
+        },
+      }),
+    });
+
+    try {
+      const claim = await customJobs.acquireAccount(gate, { send: true });
+      await customJobs.startSend(
+        gate,
+        {
+          ...prepared,
+          connType: gate.connType,
+          preparedAt: new Date(),
+          sendBlockers: [],
+          counts: [0, 0],
+          changes: [],
+          sessionConfig,
+          diffHash: '0'.repeat(64),
+        },
+        claim,
+        { jobOrigin: 'web' },
+      );
+      await waitForAppIdle({ ...modules, jobs: customJobs });
+
+      const adminView = customJobs.publicJobFor(gate, { isAdmin: true });
+      const residentView = customJobs.publicJobFor(gate, { isAdmin: false });
+      assert.equal(adminView.state, 'failed');
+      assert.equal(
+        adminView.error,
+        'DoorKing could not reach the gate, so the change is probably not on the gate yet. It is saved in DK Cloud. When the gate can be reached again, click Pull residents. If the change is still pending then, send again.',
+      );
+      assert.equal(adminView.errorCode, 'CLOUD_TRANSMIT_UNKNOWN');
+      assert.equal(adminView.recovery, 'check_pull');
+      assert.equal(
+        adminView.log.some((l) => l.includes('192.0.2.1:2000 is not open')),
+        true,
+      );
+      assert.equal(
+        residentView.log.some((l) => l.includes('192.0.2.1:2000')),
+        false,
+      );
+      assert.equal(
+        residentView.log.some((l) => l.includes('[gate address] is not open')),
+        true,
+      );
+      const unknownOp = must(await getCloudOperation(store, opId));
+      assert.equal(unknownOp.status, 'transmit_unknown');
+      assert.ok(
+        unknownOp.accountFenceUntil.getTime() <= Date.now(),
+        'terminal matched row must release account fence on transmit_unknown',
+      );
+
+      // Once the gate is reachable again, Pull residents returning old data moves op to verify_mismatch.
+      pullReturnsOldData = true;
+      const pullClaim = await customJobs.acquireAccount(gate, { send: false });
+      await customJobs.startPull(gate, 'residents', pullClaim, { jobOrigin: 'web' });
+      await waitForAppIdle({ ...modules, jobs: customJobs });
+      const pullView = customJobs.publicJobFor(gate, { isAdmin: true });
+      assert.equal(pullView.state, 'failed');
+      assert.equal(pullView.errorCode, 'CLOUD_PARTIAL_APPLY');
+      assert.equal((await getCloudOperation(store, opId))?.status, 'verify_mismatch');
+
+      // Next send shows no Tracker row and completes end to end (plan, push, verify).
+      assert.equal(await getActiveGateOperation(store, GATE_PHONE), null);
+      const pending = await getCloudPendingSendState(store, GATE_PHONE, ENTRY_ID, {
+        overlayEnabled: true,
+        supportsTracker: true,
+        savedTracker: { enabled: false, tracker1: false, tracker2: false },
+      });
+      assert.equal(pending.portalReconcilePending, true);
+      assert.equal(pending.nonBinaryPending, false);
+
+      const portalAfter = makeSynthPortal({
+        overrides: {
+          residents: [
+            makePortalResident({
+              id: 'res-101',
+              directoryCode: '101',
+              name: 'UPDATED NAME',
+              areaCode: '',
+              phone: '555-0100',
+              entryCode: '',
+              securityLevel: '01',
+              elevatorRefno: '1',
+              cards: [{ device: '00508', notes: '' }],
+            }),
+          ],
+        },
+      });
+      await withFakeSidecar(portal, async (url, fake) => {
+        fake.appliedProjection = portalAfter;
+        const transport = createDkCloudOverlayTransport(gate, makeDummyInner(files), {
+          config: makeCloudConfig(url),
+          store,
+          client: createCloudSidecarClient({ sidecarUrl: url, sidecarToken: TEST_TOKEN }),
+          decodeWorking: decodeS30,
+          vocab: CAPTURED_VOCAB,
+          pollIntervalMs: 5,
+        });
+        const retryPlan = await transport.planSend({
+          store,
+          phone: GATE_PHONE,
+          caps: CLOUD_CAPS,
+          prefs: {},
+          prepareSend,
+          decodeWorking: decodeS30,
+        });
+        assert.equal(retryPlan.cloud?.nonBinaryPending, false);
+        const retryPush = await transport.push(dummyReq, {
+          files: retryPlan.files,
+          plan: retryPlan,
+          actor: 'admin',
+        });
+        const retryOp = must(retryPush.cloudOperation);
+        assert.equal(retryOp.status, 'verifying');
+        const settled = await settleCloudVerification({
+          store,
+          operation: retryOp,
+          expectedStatus: 'verifying',
+          pulledFiles: retryPlan.files,
+          decodeWorking: decodeS30,
+          modeEvidence: (f) => series30Adapter.directory.modeEvidence?.(f) ?? null,
+          checkRoundTrip: (f, m) => series30Adapter.directory.checkRoundTrip(f, m),
+          onVerified: async () => undefined,
+          onHold: async () => undefined,
+        });
+        assert.equal(settled.ok, true);
+        assert.equal((await getCloudOperation(store, retryOp.operationId))?.status, 'verified');
+      });
+    } finally {
+      await waitForAppIdle({ ...modules, jobs: customJobs });
+    }
   }),
 );

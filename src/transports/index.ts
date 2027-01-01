@@ -189,6 +189,10 @@ export interface PushResult {
   cloudOperation?: CloudOperationRecord;
   /** Set when transmit ended failed/ambiguous/timed out after DoorKing accepted the send, so auto-check runs and reports it on mismatch or pull failure. */
   transmitWarning?: string;
+  /** True when DoorKing's SessionLog explicitly ended with `Failure (Connection)`. */
+  transmitConnectionFailed?: boolean;
+  /** True when DoorKing ended a matched terminal row and the sidecar released the account. */
+  transmitTerminalRowEnded?: boolean;
 }
 
 /** The download stamps a direct send expects the board to report (read from the base `names.bin`); null skips the check. */

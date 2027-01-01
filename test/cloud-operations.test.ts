@@ -39,6 +39,7 @@ import {
   settleVerified,
   settleVerifyMismatch,
 } from '../src/cloud-operations.ts';
+import { trackerIntentFromPrefs } from '../src/cloud-state.ts';
 import type { AppliedStepRecord, CloudStep, PortalContent } from '../src/cloud-wire.ts';
 import { all, encrypt, one, run, type Store } from '../src/db.ts';
 import { applyPull, cacheStatus } from '../src/gate-cache.ts';
@@ -2829,5 +2830,126 @@ test(
     assert.equal(cleanAfter.portalReconcilePending, false);
     assert.equal(cleanAfter.nonBinaryPending, false);
     assert.deepEqual(previewOf(cleanAfter, off), []);
+  }),
+);
+
+test(
+  'no Tracker preview row for verify_mismatch + transmit_unknown/verifying/transmitting chain without Tracker steps',
+  withStore(async (store) => {
+    await seedCloudGate(store, GATE_1_PHONE, ENTRY_1);
+    const off = { enabled: false, tracker1: false, tracker2: false };
+    const savedWithStaleChild = trackerIntentFromPrefs({
+      tracker: {
+        enabled: false,
+        tracker1: false,
+        tracker2: true,
+      },
+    });
+    const addResidentStep: CloudStep = {
+      stepId: 'step-add-1',
+      kind: 'add_resident',
+      data: { name: 'TEST RES', directoryCode: '992', phone: '555-0100' },
+    };
+    const deleteResidentStep: CloudStep = {
+      stepId: 'step-del-1',
+      kind: 'delete_resident',
+      directoryCode: '992',
+    };
+    const previewOf = (st: CloudPendingSendState, savedTracker: typeof off | null) =>
+      appendTrackerPreviewRow([], {
+        nonBinaryPending: st.nonBinaryPending,
+        lastVerifiedTracker: st.lastVerifiedTracker,
+        savedTracker,
+        repairTrackerTarget: st.repairTrackerTarget,
+        latestWriterStatus: st.latestWriter?.status ?? null,
+      });
+
+    const seedOp = async (
+      step: CloudStep,
+      beforeChain: typeof off | null,
+      targetStatus: 'verify_mismatch' | 'transmit_unknown' | 'verifying' | 'transmitting',
+    ) => {
+      const created = await createAndApply(store, {
+        phone: GATE_1_PHONE,
+        entrySystemId: ENTRY_1,
+        tracker: off,
+        stepPlan: [step],
+      });
+      await run(
+        store,
+        'UPDATE gate_cloud_operations SET before_chain_tracker = $2::jsonb WHERE operation_id = $1',
+        [created.opId, JSON.stringify(beforeChain ?? {})],
+      );
+      await markTransmitPending(store, created.opId, { accountFenceUntil: FUTURE_FENCE });
+      if (targetStatus === 'transmitting') {
+        await markTransmitting(store, created.opId);
+        return created.opId;
+      }
+      await markTransmitting(store, created.opId);
+      if (targetStatus === 'verifying') {
+        await markVerifying(store, created.opId, {
+          transmitCompleted: false,
+          evidenceComplete: true,
+        });
+        return created.opId;
+      }
+      if (targetStatus === 'transmit_unknown') {
+        await markTransmitUnknown(store, created.opId, 'transmitting');
+        return created.opId;
+      }
+      await markVerifying(store, created.opId, {
+        transmitCompleted: false,
+        evidenceComplete: true,
+      });
+      await run(
+        store,
+        `UPDATE gate_cloud_operations
+         SET status = 'verify_mismatch',
+             error_code = 'CLOUD_PARTIAL_APPLY',
+             error_detail = '{"recovery":"check_pull","reason":"state_mismatch"}'::jsonb
+         WHERE operation_id = $1`,
+        [created.opId],
+      );
+      return created.opId;
+    };
+
+    // Exact two-op history: verify_mismatch (add_resident) followed by transmit_unknown (delete_resident).
+    await seedOp(addResidentStep, off, 'verify_mismatch');
+    await seedOp(deleteResidentStep, off, 'transmit_unknown');
+    const pendingUnknown = await getCloudPendingSendState(store, GATE_1_PHONE, ENTRY_1, {
+      overlayEnabled: true,
+      supportsTracker: true,
+      savedTracker: savedWithStaleChild,
+    });
+    assert.equal(pendingUnknown.nonBinaryPending, false);
+    assert.deepEqual(previewOf(pendingUnknown, savedWithStaleChild), []);
+
+    // Same rule holds for in-flight verifying and transmitting ops without Tracker steps.
+    for (const status of ['verifying', 'transmitting'] as const) {
+      await run(store, 'DELETE FROM gate_cloud_operations WHERE phone = $1', [GATE_1_PHONE]);
+      await seedOp(deleteResidentStep, off, status);
+      const pendingInFlight = await getCloudPendingSendState(store, GATE_1_PHONE, ENTRY_1, {
+        overlayEnabled: true,
+        supportsTracker: true,
+        savedTracker: savedWithStaleChild,
+      });
+      assert.equal(
+        pendingInFlight.nonBinaryPending,
+        false,
+        `expected no Tracker row for ${status}`,
+      );
+      assert.deepEqual(previewOf(pendingInFlight, savedWithStaleChild), []);
+    }
+
+    // Missing before_chain_tracker on the chain still fails closed.
+    await run(store, 'DELETE FROM gate_cloud_operations WHERE phone = $1', [GATE_1_PHONE]);
+    await seedOp(addResidentStep, null, 'verify_mismatch');
+    await seedOp(deleteResidentStep, off, 'transmit_unknown');
+    const pendingMissingOrigin = await getCloudPendingSendState(store, GATE_1_PHONE, ENTRY_1, {
+      overlayEnabled: true,
+      supportsTracker: true,
+      savedTracker: savedWithStaleChild,
+    });
+    assert.equal(pendingMissingOrigin.nonBinaryPending, true);
   }),
 );

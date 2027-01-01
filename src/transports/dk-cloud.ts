@@ -94,6 +94,7 @@ import type {
 } from '../types.ts';
 import type { GateTransport, PushOptions, PushResult, TransportGate } from './index.ts';
 import { lockKeyOf, wirePhoneOf } from './index.ts';
+import { scrubLinkTargets } from './node-stream.ts';
 
 const DEFAULT_POLL_INTERVAL_MS = 500;
 const TRANSMIT_WAIT_HEARTBEAT_MS = 30_000;
@@ -103,6 +104,7 @@ const TRANSMIT_NO_ROW_UNKNOWN_MSG =
   'DoorKing accepted the send, but the result is unknown (no final log entry arrived in time). Do not send again. Click Pull residents to check what the gate holds.';
 const TRANSMIT_RUNNING_UNKNOWN_MSG =
   'DoorKing accepted the send, but the result is unknown (DoorKing did not finish in time). Do not send again. Click Pull residents to check what the gate holds.';
+const CONNECTION_FAILURE_RE = /Failure\s*\(\s*Connection\s*\)/i;
 
 function hasAcceptanceEvidence(
   state: Pick<SidecarOperationState, 'sendReceiptId' | 'dataCommSessionId'> | null | undefined,
@@ -119,6 +121,17 @@ function boundLogLine(raw: string): string {
   return safe.length > MAX_TRANSMIT_LOG_LINE_CHARS
     ? safe.slice(0, MAX_TRANSMIT_LOG_LINE_CHARS)
     : safe;
+}
+
+function isSessionLogNumber(raw: string): boolean {
+  return (
+    raw.length > 0 &&
+    raw.length <= 18 &&
+    /^[\d-]+$/.test(raw) &&
+    !raw.startsWith('-') &&
+    !raw.endsWith('-') &&
+    !raw.includes('--')
+  );
 }
 
 function lastTextLine(raw: string | null | undefined): string {
@@ -141,6 +154,9 @@ function createTransmitProgressReporter(
   let overflowNoted = false;
   let waitStartedAt: number | null = null;
   let lastHeartbeatAt: number | null = null;
+  let matchedStartedAt: number | null = null;
+  let matchedHeartbeatAt: number | null = null;
+  let hasSessionText = false;
 
   return (state) => {
     const accepted = hasAcceptanceEvidence(state);
@@ -160,6 +176,32 @@ function createTransmitProgressReporter(
         onStatus(`Still waiting for DoorKing (${elapsedSec} s)`);
       }
       return;
+    }
+
+    if (state.dataCommSessionId !== null && !hasSessionText) {
+      if (!state.sessionLog || state.sessionLog.trim() === '') {
+        if (state.terminalStatus !== null) return;
+        const ts = now();
+        if (matchedStartedAt === null) {
+          matchedStartedAt = ts;
+          matchedHeartbeatAt = ts;
+          const safeSessionId = state.dataCommSessionId.trim();
+          onStatus(
+            isSessionLogNumber(safeSessionId)
+              ? `DoorKing is sending the data to the gate (session ${safeSessionId}).`
+              : 'DoorKing is sending the data to the gate.',
+          );
+        } else if (
+          matchedHeartbeatAt !== null &&
+          ts - matchedHeartbeatAt >= TRANSMIT_WAIT_HEARTBEAT_MS
+        ) {
+          matchedHeartbeatAt = ts;
+          const elapsedSec = Math.round((ts - matchedStartedAt) / 1000);
+          onStatus(`DoorKing is still sending (${elapsedSec} s).`);
+        }
+        return;
+      }
+      hasSessionText = true;
     }
 
     if (!state.sessionLog) return;
@@ -2253,6 +2295,17 @@ export class DkCloudOverlayTransport implements GateTransport {
         throw new Error('Unexpected pending outcome during live transmit resolution.');
       }
       const txEvidence = session.mergeEvidence(transmitOutcome.evidence);
+      const matchedSessionLog =
+        txEvidence.dataCommSessionId !== null ||
+        transmitOutcome.state?.error?.details?.sessionLogMatched === true;
+      const terminalRowEnded =
+        txEvidence.kind === 'authoritative' &&
+        transmitOutcome.state?.terminalStatus !== null &&
+        transmitOutcome.state?.grantUntil === null &&
+        matchedSessionLog &&
+        (txEvidence.phase === 'transmit_complete' ||
+          (txEvidence.phase === 'failed' &&
+            txEvidence.errorDetail?.reason === 'session_log_failed'));
       const settledTx = await runDb(() =>
         settleFromEvidence(store, {
           operationId,
@@ -2260,10 +2313,6 @@ export class DkCloudOverlayTransport implements GateTransport {
           evidence: txEvidence,
         }),
       );
-
-      const matchedSessionLog =
-        txEvidence.dataCommSessionId !== null ||
-        transmitOutcome.state?.error?.details?.sessionLogMatched === true;
       const accepted = hasAcceptanceEvidence(transmitOutcome.state) || matchedSessionLog;
       const unknownMessage = accepted
         ? matchedSessionLog
@@ -2287,6 +2336,7 @@ export class DkCloudOverlayTransport implements GateTransport {
         });
       }
       let transmitWarning: string | undefined;
+      let transmitConnectionFailed = false;
       if (txEvidence.kind === 'authoritative' && txEvidence.phase === 'failed') {
         const failReason = txEvidence.errorDetail?.reason;
         const prefix = accepted
@@ -2297,7 +2347,9 @@ export class DkCloudOverlayTransport implements GateTransport {
             typeof txEvidence.errorDetail?.sessionLogLastLine === 'string'
               ? boundLogLine(txEvidence.errorDetail.sessionLogLastLine)
               : '';
-          const lastLine = detailLastLine || lastTextLine(transmitOutcome.state?.sessionLog);
+          const rawLastLine = detailLastLine || lastTextLine(transmitOutcome.state?.sessionLog);
+          transmitConnectionFailed = CONNECTION_FAILURE_RE.test(rawLastLine);
+          const lastLine = scrubLinkTargets(rawLastLine);
           transmitWarning = lastLine
             ? `${prefix} reported it failed: ${lastLine}.`
             : `${prefix} reported it failed.`;
@@ -2322,6 +2374,8 @@ export class DkCloudOverlayTransport implements GateTransport {
         operationId,
         cloudOperation: settledTx,
         ...(transmitWarning !== undefined && { transmitWarning }),
+        ...(transmitConnectionFailed && { transmitConnectionFailed: true }),
+        ...(terminalRowEnded && { transmitTerminalRowEnded: true }),
       };
     } catch (err) {
       primaryError = err;

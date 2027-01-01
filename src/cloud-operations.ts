@@ -1496,6 +1496,8 @@ export async function markTransmitUnknown(
     applyCompleted?: boolean;
     transmitCompleted?: boolean;
     dataCommSessionId?: string | null;
+    /** Ends `account_fence_until` immediately when DoorKing ended a matched row and the sidecar released the account. */
+    releaseAccountFence?: boolean;
   },
 ): Promise<CloudOperationRecord> {
   const row = await one<OperationRow>(
@@ -1506,6 +1508,7 @@ export async function markTransmitUnknown(
          apply_completed = apply_completed OR COALESCE($6::boolean, FALSE),
          transmit_completed = transmit_completed OR COALESCE($7::boolean, FALSE),
          data_comm_session_id = COALESCE(data_comm_session_id, $8),
+         account_fence_until = CASE WHEN $9 THEN LEAST(account_fence_until, now()) ELSE account_fence_until END,
          error_code = $3,
          error_detail = $4::jsonb,
          updated_at = now()
@@ -1520,6 +1523,7 @@ export async function markTransmitUnknown(
       evidence?.applyCompleted ?? null,
       evidence?.transmitCompleted ?? null,
       evidence?.dataCommSessionId ?? null,
+      evidence?.releaseAccountFence === true,
     ],
   );
   if (!row) {
@@ -2063,6 +2067,14 @@ async function unfinishedChainChangesTracker(
   return rows.some((row) => operationChangesTracker(mapOperationRow(row)));
 }
 
+const KNOWN_NO_TRACKER_STATUSES: Readonly<Record<string, true>> = {
+  verify_mismatch: true,
+  transmit_unknown: true,
+  verifying: true,
+  transmitting: true,
+  transmit_pending: true,
+};
+
 /** The proven Tracker intent, and whether any earlier operation may have changed Tracker on the gate. */
 async function queryProvenTrackerState(
   store: Store,
@@ -2119,7 +2131,7 @@ async function queryProvenTrackerState(
       op.stepPlan.length === 0;
     const knownNoTrackerMismatch =
       op.entrySystemId === entrySystemId &&
-      op.status === 'verify_mismatch' &&
+      KNOWN_NO_TRACKER_STATUSES[op.status] === true &&
       op.beforeChainTracker !== null &&
       !operationChangesTracker(op) &&
       !(await unfinishedChainChangesTracker(store, phone, entrySystemId, {

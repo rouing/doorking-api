@@ -148,6 +148,7 @@ export function createTransfersCore(
     const isAdmin = options?.isAdmin === true;
     return {
       ...job,
+      log: isAdmin ? job.log : job.log.map(dk.scrubLinkTargets),
       ...(isAdmin && adminError !== undefined ? { error: adminError } : {}),
       ...(isAdmin && adminConflicts?.length ? { conflicts: adminConflicts } : {}),
       percent: job.state === 'running' ? status.percent : null,

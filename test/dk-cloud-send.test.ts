@@ -10710,6 +10710,7 @@ test(
       false,
     );
     assert.equal(ok.statusLines.includes('Session Complete: Success'), true);
+    assert.equal(ok.result?.transmitTerminalRowEnded, true);
 
     // 2. Failure shows DoorKing's own last line in message
     const failed = await runScenario(
@@ -10738,6 +10739,7 @@ test(
     assert.equal(failed.result?.cloudOperation?.status, 'verifying');
     assert.match(failed.result?.transmitWarning ?? '', /DoorKing accepted the send/);
     assert.match(failed.result?.transmitWarning ?? '', /Busy signal/);
+    assert.equal(failed.result?.transmitTerminalRowEnded, true);
 
     // 3. Timeout without a row returns Verifying with unknown-result warning so auto check-pull runs
     const timedOut = await runScenario(
@@ -10765,6 +10767,7 @@ test(
     assert.equal(timedOut.result?.cloudOperation?.status, 'verifying');
     assert.match(timedOut.result?.transmitWarning ?? '', /DoorKing accepted the send/);
     assert.match(timedOut.result?.transmitWarning ?? '', /result is unknown/);
+    assert.equal(timedOut.result?.transmitTerminalRowEnded, undefined);
 
     // 4. Missing receipt + unrecognized post-trigger failed error uses neutral wording and default warning
     const noReceipt = await runScenario(
@@ -10803,6 +10806,110 @@ test(
       noReceipt.result?.transmitWarning ?? '',
       /Send was started; DoorKing has not confirmed it yet, and the result of the send is unknown\./,
     );
+
+    // 5. Matched row with empty text emits sending line and 30s heartbeats until text arrives, then Failure (Connection).
+    const emptyRunning = await runScenario(
+      [
+        preflightReady,
+        appliedReady,
+        (opId, now) =>
+          baseState(opId, now, {
+            sendReceiptId: '7000005',
+            dataCommSessionId: '12-34-567',
+            sessionLog: '',
+          }),
+        (opId, now) =>
+          baseState(opId, now, {
+            sendReceiptId: '7000005',
+            dataCommSessionId: '12-34-567',
+            sessionLog: '',
+          }),
+        (opId, now) =>
+          baseState(opId, now, {
+            sendReceiptId: '7000005',
+            dataCommSessionId: '12-34-567',
+            sessionLog: '',
+          }),
+        (opId, now) =>
+          baseState(opId, now, {
+            phase: 'failed',
+            terminalStatus: 'failed',
+            grantUntil: null,
+            sendReceiptId: '7000005',
+            dataCommSessionId: '12-34-567',
+            sessionLog:
+              '192.0.2.1:2000 is not open\r\nCOM done: 01/01/27\r\nSession Complete: Failure (Connection)',
+            error: {
+              code: 'CLOUD_TRANSPORT_ERROR',
+              message: 'Failed to communicate with DK Cloud.',
+              details: {
+                reason: 'session_log_failed',
+                sessionLogLastLine: 'Session Complete: Failure (Connection)',
+                sessionLogMatched: true,
+              },
+            },
+          }),
+      ],
+      (idx, cur) => (idx === 3 ? cur + 31_000 : idx === 4 ? cur + 60_000 : cur),
+    );
+    assert.equal(emptyRunning.error, undefined);
+    assert.equal(emptyRunning.result?.status, 'Verifying');
+    assert.equal(emptyRunning.result?.transmitConnectionFailed, true);
+    assert.equal(
+      emptyRunning.statusLines.filter(
+        (l) => l === 'DoorKing is sending the data to the gate (session 12-34-567).',
+      ).length,
+      1,
+    );
+    assert.equal(emptyRunning.statusLines.includes('DoorKing is still sending (31 s).'), true);
+    assert.equal(emptyRunning.statusLines.includes('DoorKing is still sending (91 s).'), true);
+    assert.equal(
+      emptyRunning.statusLines.some((l) => /has not confirmed it yet/.test(l)),
+      false,
+    );
+    assert.equal(
+      emptyRunning.result?.transmitWarning?.includes('192.0.2.1:2000 is not open'),
+      false,
+    );
+    assert.match(emptyRunning.result?.transmitWarning ?? '', /Failure \(Connection\)/);
+    assert.equal(emptyRunning.result?.transmitTerminalRowEnded, true);
+
+    // 6. Malformed session ID is omitted from the progress line; running timeout keeps account fence.
+    const malformedId = await runScenario(
+      [
+        preflightReady,
+        appliedReady,
+        (opId, now) =>
+          baseState(opId, now, {
+            sendReceiptId: '7000006',
+            dataCommSessionId: 'bad\nsecret',
+            sessionLog: '',
+          }),
+        (opId, now) =>
+          baseState(opId, now, {
+            phase: 'failed',
+            terminalStatus: 'failed',
+            grantUntil: null,
+            sendReceiptId: '7000006',
+            dataCommSessionId: 'bad\nsecret',
+            error: {
+              code: 'TIMEOUT',
+              message: 'Timed out while running.',
+              details: { sessionLogMatched: true },
+            },
+          }),
+      ],
+      (_idx, cur) => cur,
+    );
+    assert.equal(
+      malformedId.statusLines.includes('DoorKing is sending the data to the gate.'),
+      true,
+    );
+    assert.equal(
+      malformedId.statusLines.some((l) => l.includes('bad') || l.includes('secret')),
+      false,
+    );
+    assert.equal(malformedId.result?.transmitTerminalRowEnded, undefined);
   }),
 );
 
