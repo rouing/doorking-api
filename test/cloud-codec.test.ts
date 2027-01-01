@@ -7347,3 +7347,160 @@ test('CC-9: every DK Cloud blocker field marker is strictly set or empty', () =>
     }
   }
 });
+
+test('partial-apply replay accepts every intermediate prefix between last applied and trailing indeterminate step', () => {
+  // 1) Same person: update_resident saved + add_device missing (both indeterminate).
+  const b1 = makeEmptyBuffers(255);
+  writeResidentEntry(b1, 0, {
+    code: '001',
+    name: 'ALICE',
+    phone: '5550101',
+    sec: 1,
+    elev: 1,
+    cards: [],
+  });
+  const w1 = cloneBuffers(b1);
+  writeResidentEntry(w1, 0, {
+    code: '001',
+    name: 'ALICE',
+    phone: '5550101',
+    sec: 2,
+    elev: 1,
+    cards: [606],
+  });
+  const portal1 = makeLivePortal({
+    overrides: {
+      residents: [
+        makePortalResident({
+          directoryCode: '001',
+          name: 'ALICE',
+          phone: '555-0101',
+          securityLevel: '01',
+          elevatorRefno: '1',
+        }),
+      ],
+    },
+  });
+  const base1 = projectBoardToCloudState(b1, decodeBoard(b1));
+  const work1 = projectBoardToCloudState(w1, decodeBoard(w1));
+  const plan1 = planCloudSteps(base1, work1, portal1, { blankLevel: '1', vocab: CAPTURED_VOCAB });
+  assert.deepEqual(
+    plan1.steps.map((s) => s.kind),
+    ['update_resident', 'add_device'],
+  );
+  const onlyUpdateApplied = assertAndApplySteps(portal1, plan1.steps.slice(0, 1));
+  const bothIndeterminate: AppliedStepRecord[] = plan1.steps.map((s) => ({
+    stepId: s.stepId,
+    kind: s.kind,
+    status: 'indeterminate',
+    at: '2026-12-31T00:00:00.000Z',
+  }));
+  assert.equal(
+    checkPortalConflicts({
+      base: base1,
+      working: work1,
+      portal: onlyUpdateApplied,
+      pendingReplay: {
+        snapshot: portal1,
+        stepPlan: plan1.steps,
+        evidence: {
+          evidenceComplete: true,
+          appliedSteps: bothIndeterminate,
+          applyCompleted: false,
+        },
+      },
+      blankLevel: '1',
+      vocab: CAPTURED_VOCAB,
+    }),
+    null,
+  );
+
+  // External drift the plan cannot produce still conflicts.
+  const drifted1 = structuredClone(onlyUpdateApplied);
+  if (drifted1.residents[0]) drifted1.residents[0].name = 'STRANGER';
+  const driftConflict = checkPortalConflicts({
+    base: base1,
+    working: work1,
+    portal: drifted1,
+    pendingReplay: {
+      snapshot: portal1,
+      stepPlan: plan1.steps,
+      evidence: {
+        evidenceComplete: true,
+        appliedSteps: bothIndeterminate,
+        applyCompleted: false,
+      },
+    },
+    blankLevel: '1',
+    vocab: CAPTURED_VOCAB,
+  });
+  assert.ok(driftConflict);
+  assert.equal(driftConflict.recovery, 'overwrite');
+
+  // 2) Cross-tab move: delete_resident saved + add_vendor missing (both indeterminate).
+  const b2 = makeEmptyBuffers(255);
+  writeResidentEntry(b2, 0, {
+    code: '010',
+    name: 'MOVER',
+    phone: '5550110',
+    sec: 2,
+    elev: 1,
+    cards: [],
+  });
+  const w2 = makeEmptyBuffers(255);
+  writeResidentEntry(w2, 0, {
+    code: '010',
+    name: 'MOVER',
+    vendor: true,
+    sec: 2,
+    elev: 1,
+    cards: [],
+  });
+  const portal2 = makeLivePortal({
+    overrides: {
+      residents: [
+        makePortalResident({
+          directoryCode: '010',
+          name: 'MOVER',
+          phone: '555-0110',
+          securityLevel: '02',
+          elevatorRefno: '1',
+        }),
+      ],
+      vendors: [],
+    },
+  });
+  const base2 = projectBoardToCloudState(b2, decodeBoard(b2));
+  const work2 = projectBoardToCloudState(w2, decodeBoard(w2));
+  const plan2 = planCloudSteps(base2, work2, portal2, { blankLevel: '1', vocab: CAPTURED_VOCAB });
+  assert.deepEqual(
+    plan2.steps.map((s) => s.kind),
+    ['delete_resident', 'add_vendor'],
+  );
+  const onlyDeleteApplied = assertAndApplySteps(portal2, plan2.steps.slice(0, 1));
+  const moveIndeterminate: AppliedStepRecord[] = plan2.steps.map((s) => ({
+    stepId: s.stepId,
+    kind: s.kind,
+    status: 'indeterminate',
+    at: '2026-12-31T00:00:00.000Z',
+  }));
+  assert.equal(
+    checkPortalConflicts({
+      base: base2,
+      working: work2,
+      portal: onlyDeleteApplied,
+      pendingReplay: {
+        snapshot: portal2,
+        stepPlan: plan2.steps,
+        evidence: {
+          evidenceComplete: true,
+          appliedSteps: moveIndeterminate,
+          applyCompleted: false,
+        },
+      },
+      blankLevel: '1',
+      vocab: CAPTURED_VOCAB,
+    }),
+    null,
+  );
+});

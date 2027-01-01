@@ -10,7 +10,10 @@
  */
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
+import fs from 'node:fs';
 import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
 import { test } from 'node:test';
 import * as dk from '../index.ts';
 import {
@@ -26,8 +29,12 @@ import {
 import { createCloudSidecarClient } from '../src/cloud-sidecar-client.ts';
 import type { AppliedStepRecord, CloudStep, SidecarOperationState } from '../src/cloud-wire.ts';
 import { series30Adapter } from '../src/families/index.ts';
+import { EventEmitter } from 'node:events';
 import { createJobs } from '../web/jobs.ts';
-import { createPhoneQueue, type Gate } from '../web/context.ts';
+import { createModules } from '../web/modules.ts';
+import { connectionsRoutes } from '../web/routes/connections.ts';
+import { gatesRoutes } from '../web/routes/gates.ts';
+import { createPhoneQueue, type Gate, type Session } from '../web/context.ts';
 import { must } from './helpers/assert.ts';
 import {
   SYNTH_BINDING,
@@ -705,5 +712,629 @@ test(
     assert.equal(pullCalls, 1, `lastError=${updated.lastError ?? 'null'}`);
     assert.equal(updated.lastResult, 'done', `lastError=${updated.lastError ?? 'null'}`);
     assert.equal(updated.lastError, null);
+  }),
+);
+
+test(
+  'publicJobFor restricts adminError and adminConflicts to gate admins and keeps logs, alerts, webhooks, and history scrubbed',
+  withStore(async (store) => {
+    await seedUser(store);
+    const rec = await seedGate(store, {
+      phone: GATE_A_PHONE,
+      dksUser: SYNTH_CREDS.username,
+      dkCloudEnabled: true,
+      dkCloudEntrySystemId: ENTRY_A,
+    });
+    const alerts: string[] = [];
+    const webhooks: unknown[] = [];
+    const emittedJobs: Array<{ error?: string; conflicts?: unknown }> = [];
+    const serial = createPhoneQueue();
+    const baseCapsOf = (
+      gate: Pick<Gate, 'connType' | 'systemFamily' | 'boardModel' | 'boardRevision' | 'memPlus'>,
+    ) =>
+      dk.capabilitiesFor(
+        {
+          connType: gate.connType,
+          systemFamily: gate.systemFamily,
+          boardModel: gate.boardModel,
+          boardRevision: gate.boardRevision,
+          memPlus: gate.memPlus,
+          dkCloudEnabled: false,
+        },
+        { enable1812Writes: true },
+      );
+    const jobs = createJobs({
+      store,
+      serial,
+      asGate,
+      baseCapsOf,
+      capsOf: (
+        gate: Pick<
+          Gate,
+          | 'connType'
+          | 'systemFamily'
+          | 'boardModel'
+          | 'boardRevision'
+          | 'memPlus'
+          | 'dkCloudEnabled'
+        >,
+      ) =>
+        dk.capabilitiesFor(
+          {
+            connType: gate.connType,
+            systemFamily: gate.systemFamily,
+            boardModel: gate.boardModel,
+            boardRevision: gate.boardRevision,
+            memPlus: gate.memPlus,
+            dkCloudEnabled: gate.dkCloudEnabled,
+          },
+          { enable1812Writes: true },
+        ),
+      prefsOf: (phone: string) => dk.getPrefs(store, phone),
+      siteNameOf: async () => 'Synthetic Gate',
+      areaCodesFallback: () => '255 Area Codes',
+      applyAreaCodeSetting: async () => {},
+      workingBuffers: async () => makeEmptyBuffers(),
+      connTypeChangeRefusal: async () => null,
+      defaults: {},
+      GATE_CONFIG_KEYS: [],
+      effectiveRelayLabels: async () => ({}),
+      emitGateChanged: async () => {},
+      emitWebhook: (_phone: string, _event: string, payload: unknown) => {
+        webhooks.push(payload);
+      },
+      gateAlert: async (_phone: string, _subj: string, body: string) => {
+        alerts.push(body);
+      },
+      gateEvents: {
+        emit: (
+          _phone: string,
+          ev: { type: string; job?: { error?: string; conflicts?: unknown } },
+        ) => {
+          if (ev.type === 'job' && ev.job) emittedJobs.push(ev.job);
+        },
+        emitForAccount: () => {},
+      },
+      logged: () => () => {},
+      notifyResidentCodeChanged: async () => {},
+      queueSnapshots: async () => {},
+      scheduledSnapshots: async () => ({}),
+      sendGateSyncPush: async () => {},
+      transportFor: () =>
+        makeFakeTransport({
+          push: async () => {
+            throw new dk.DkCloudOperationError(
+              'CLOUD_PARTIAL_APPLY',
+              'Not sent, nothing changed. Generic message.',
+              {
+                recovery: 'repair_in_portal',
+                adminMessage:
+                  'Not sent, nothing changed. Card 77666 on resident directory code 101.',
+                adminConflicts: [{ kind: 'card', directoryCode: '101', fields: ['device'] }],
+              },
+            );
+          },
+        }),
+      cloudSidecar: null,
+      bridgeLinks: undefined,
+      localSyncLeaseMs: 60_000,
+      config: {
+        dks: { enable1812Writes: true, sendOldStamp: true },
+        schedules: { checkSeconds: 60 },
+        transports: { bridge: { enabled: false } },
+      },
+    } as unknown as Parameters<typeof createJobs>[0]);
+
+    const adminGate = asGate(rec, 'admin', ADMIN_USER);
+    const editorGate = asGate(rec, 'editor', 'editor-user');
+    const claim = await jobs.acquireAccount(adminGate);
+    const prepared = {
+      files: buffersToFiles(makeSynthBuffers()),
+      storedFiles: buffersToFiles(makeSynthBuffers()),
+      storedBaseFiles: buffersToFiles(makeSynthBuffers()),
+      baseMode: 255 as const,
+      mode: 255 as const,
+      preparedAt: new Date(),
+      diffHash: '0'.repeat(64),
+      changedBlocks: {},
+      maps: {},
+      counts: [1, 1],
+      sendBlockers: [],
+      changes: [],
+      tracker: { enabled: false, tracker1: false, tracker2: false },
+      nonBinaryPending: false,
+      portalReconcilePending: false,
+      cloud: null,
+    };
+    await jobs.startSend(
+      adminGate,
+      prepared as unknown as Parameters<typeof jobs.startSend>[1],
+      claim,
+      { jobOrigin: 'web' },
+    );
+    await waitForAppIdle({ jobs }, { timeoutMs: 5_000 });
+
+    const adminView = jobs.publicJobFor(adminGate, { isAdmin: true });
+    const editorView = jobs.publicJobFor(editorGate, { isAdmin: false });
+    const broadcastView = jobs.publicJobFor(adminGate);
+
+    assert.match(adminView.error ?? '', /77666/);
+    assert.deepEqual(adminView.conflicts, [
+      { kind: 'card', directoryCode: '101', fields: ['device'] },
+    ]);
+    assert.equal('adminError' in adminView, false);
+    assert.equal('adminConflicts' in adminView, false);
+
+    assert.equal(editorView.error?.includes('77666'), false);
+    assert.equal(editorView.conflicts, undefined);
+    assert.equal(broadcastView.error?.includes('77666'), false);
+    assert.equal(broadcastView.conflicts, undefined);
+    assert.equal(
+      emittedJobs.some((j) => (j.error ?? '').includes('77666')),
+      false,
+    );
+    assert.equal(
+      alerts.some((a) => a.includes('77666')),
+      false,
+    );
+    assert.equal(JSON.stringify(webhooks).includes('77666'), false);
+    const events = await dk.listHistory(store, rec.phoneNumber, 10);
+    assert.equal(JSON.stringify(events).includes('77666'), false);
+  }),
+);
+
+test(
+  'GET /job and SSE /events restrict adminError and adminConflicts to signed-in human admins of the same gate',
+  withStore(async (store) => {
+    await seedUser(store);
+    const recA = await seedGate(store, {
+      phone: GATE_A_PHONE,
+      dksUser: SYNTH_CREDS.username,
+      dkCloudEnabled: true,
+      dkCloudEntrySystemId: ENTRY_A,
+    });
+    const recB = await seedGate(store, {
+      phone: GATE_B_PHONE,
+      dksUser: SYNTH_CREDS.username,
+      dkCloudEnabled: true,
+      dkCloudEntrySystemId: '10002',
+    });
+    const tmpCfg = path.join(os.tmpdir(), `dk-cloud-jobs-${crypto.randomUUID()}.json`);
+    fs.writeFileSync(tmpCfg, '{}', { mode: 0o600 });
+    let loadedConfig;
+    try {
+      loadedConfig = dk.loadConfig({ file: tmpCfg, env: {}, args: [] });
+    } finally {
+      fs.rmSync(tmpCfg, { force: true });
+    }
+    const modules = createModules(
+      {
+        config: loadedConfig,
+        store,
+        cameras: dk.createCameraRunner({}),
+        mailer: null,
+      },
+      () => 0,
+    );
+    const customJobs = createJobs({
+      ...modules.context,
+      ...modules.editing,
+      ...modules.mail,
+      ...modules.push,
+      ...modules.snapshots,
+      ...modules.webhooks,
+      transportFor: () =>
+        makeFakeTransport({
+          push: async () => {
+            throw new dk.DkCloudOperationError(
+              'CLOUD_PARTIAL_APPLY',
+              'Not sent, nothing changed. Generic message.',
+              {
+                recovery: 'repair_in_portal',
+                adminMessage:
+                  'Not sent, nothing changed. Card 77666 on resident directory code 101.',
+                adminConflicts: [{ kind: 'card', directoryCode: '101', fields: ['device'] }],
+              },
+            );
+          },
+        }),
+    });
+    const connRoutes = connectionsRoutes({ ...modules, jobs: customJobs });
+    const gateRoutes = gatesRoutes({ ...modules, jobs: customJobs });
+    const getJob = must(
+      connRoutes.find((r) => r.method === 'GET' && r.pattern === '/api/gates/:phone/job'),
+    );
+    const getEvents = must(
+      gateRoutes.find((r) => r.method === 'GET' && r.pattern === '/api/gates/:phone/events'),
+    );
+
+    const openFakeSse = async (session: Session, gate: Gate) => {
+      const chunks: string[] = [];
+      const reqRaw = new EventEmitter() as EventEmitter & { destroyed: boolean };
+      reqRaw.destroyed = false;
+      const replyRaw = new EventEmitter() as EventEmitter & {
+        destroyed: boolean;
+        writeHead: () => void;
+        write: (chunk: string) => boolean;
+        end: () => void;
+        flushHeaders: () => void;
+      };
+      replyRaw.destroyed = false;
+      replyRaw.writeHead = () => {};
+      replyRaw.flushHeaders = () => {};
+      replyRaw.write = (chunk: string) => {
+        chunks.push(chunk);
+        return true;
+      };
+      replyRaw.end = () => {
+        replyRaw.destroyed = true;
+      };
+      await getEvents.handler({
+        session,
+        gate,
+        body: {},
+        params: { phone: gate.phoneNumber },
+        req: { raw: reqRaw, query: {}, headers: {} } as never,
+        reply: { raw: replyRaw, hijack: () => {} } as never,
+      });
+      return {
+        chunks,
+        close: () => {
+          reqRaw.destroyed = true;
+          reqRaw.emit('close');
+        },
+      };
+    };
+
+    const baseSession: Session = {
+      tokenHash: 'tok',
+      user: ADMIN_USER,
+      gate: GATE_A_PHONE,
+      mustChangePassword: false,
+      strongAt: Date.now(),
+      signedInAt: Date.now(),
+      authClass: 'full',
+      oauthGrantId: null,
+      oauthClientType: null,
+      oauthOrigin: null,
+    };
+    const apiKeySession: Session = {
+      ...baseSession,
+      user: 'api:admin-key',
+      apiKey: { id: 'k1', name: 'admin-key', phone: GATE_A_PHONE, role: 'admin', scopes: null },
+    };
+    const mcpSession: Session = {
+      ...baseSession,
+      oauthGrantId: 'g1',
+      oauthClientType: 'mcp',
+      mcpGrant: {
+        id: 'g1',
+        clientName: 'Test MCP',
+        gates: [GATE_A_PHONE],
+        relays: {},
+        allowActivity: false,
+        allowSend: false,
+      } as unknown as dk.McpGrant,
+    };
+
+    const gateAAdmin = asGate(recA, 'admin', ADMIN_USER);
+    const gateAResident = asGate(recA, 'resident', 'res-user');
+    const gateBAdmin = asGate(recB, 'admin', ADMIN_USER);
+
+    const sseAdmin = await openFakeSse(baseSession, gateAAdmin);
+    const sseApiKey = await openFakeSse(apiKeySession, gateAAdmin);
+    const sseMcp = await openFakeSse(mcpSession, gateAAdmin);
+    const sseGateB = await openFakeSse(baseSession, gateBAdmin);
+    try {
+      const claim = await customJobs.acquireAccount(gateAAdmin);
+      const prepared = {
+        files: buffersToFiles(makeSynthBuffers()),
+        storedFiles: buffersToFiles(makeSynthBuffers()),
+        storedBaseFiles: buffersToFiles(makeSynthBuffers()),
+        baseMode: 255 as const,
+        mode: 255 as const,
+        preparedAt: new Date(),
+        diffHash: '0'.repeat(64),
+        changedBlocks: {},
+        maps: {},
+        counts: [1, 1],
+        sendBlockers: [],
+        changes: [],
+        tracker: { enabled: false, tracker1: false, tracker2: false },
+        nonBinaryPending: false,
+        portalReconcilePending: false,
+        cloud: null,
+      };
+      await customJobs.startSend(
+        gateAAdmin,
+        prepared as unknown as Parameters<typeof customJobs.startSend>[1],
+        claim,
+        { jobOrigin: 'web' },
+      );
+      await waitForAppIdle({ jobs: customJobs }, { timeoutMs: 5_000 });
+
+      const callJob = async (session: Session, gate: Gate) =>
+        (await getJob.handler({
+          session,
+          gate,
+          body: {},
+          params: { phone: gate.phoneNumber },
+          req: { query: {}, headers: {} } as never,
+          reply: {} as never,
+        })) as [number, Record<string, unknown>];
+
+      const errorText = (body: Record<string, unknown>): string =>
+        typeof body.error === 'string' ? body.error : '';
+
+      const [sAdmin, bAdmin] = await callJob(baseSession, gateAAdmin);
+      assert.equal(sAdmin, 200);
+      assert.match(errorText(bAdmin), /77666/);
+      assert.deepEqual(bAdmin.conflicts, [
+        { kind: 'card', directoryCode: '101', fields: ['device'] },
+      ]);
+
+      const [sKey, bKey] = await callJob(apiKeySession, gateAAdmin);
+      assert.equal(sKey, 200);
+      assert.equal(errorText(bKey).includes('77666'), false);
+      assert.equal(bKey.conflicts, undefined);
+
+      const [sMcp, bMcp] = await callJob(mcpSession, gateAAdmin);
+      assert.equal(sMcp, 200);
+      assert.equal(errorText(bMcp).includes('77666'), false);
+      assert.equal(bMcp.conflicts, undefined);
+
+      const [sRes, bRes] = await callJob(baseSession, gateAResident);
+      assert.equal(sRes, 200);
+      assert.equal(errorText(bRes).includes('77666'), false);
+      assert.equal(bRes.conflicts, undefined);
+
+      const [sGateB, bGateB] = await callJob(baseSession, gateBAdmin);
+      assert.equal(sGateB, 200);
+      assert.equal(errorText(bGateB).includes('77666'), false);
+      assert.equal(bGateB.conflicts, undefined);
+
+      // Live SSE events: human admin sees the card immediately; API key, MCP, and second gate do not.
+      assert.equal(sseAdmin.chunks.join('').includes('77666'), true);
+      assert.equal(sseApiKey.chunks.join('').includes('77666'), false);
+      assert.equal(sseMcp.chunks.join('').includes('77666'), false);
+      assert.equal(sseGateB.chunks.join('').includes('77666'), false);
+
+      // Initial SSE seed for newly connected clients follows the exact same audience rule.
+      const seedAdmin = await openFakeSse(baseSession, gateAAdmin);
+      const seedApiKey = await openFakeSse(apiKeySession, gateAAdmin);
+      const seedMcp = await openFakeSse(mcpSession, gateAAdmin);
+      try {
+        assert.equal(seedAdmin.chunks.join('').includes('77666'), true);
+        assert.equal(seedApiKey.chunks.join('').includes('77666'), false);
+        assert.equal(seedMcp.chunks.join('').includes('77666'), false);
+      } finally {
+        seedAdmin.close();
+        seedApiKey.close();
+        seedMcp.close();
+      }
+    } finally {
+      sseAdmin.close();
+      sseApiKey.close();
+      sseMcp.close();
+      sseGateB.close();
+    }
+  }),
+);
+
+test(
+  'demoting a connected admin through POST /share closes their SSE stream and keeps failing job details scrubbed',
+  withStore(async (store) => {
+    await seedUser(store);
+    await dk.createUser(store, {
+      username: 'second-admin',
+      password: 'TestPassword!234',
+      createdBy: ADMIN_USER,
+      mustChangePassword: false,
+    });
+    const rec = await seedGate(store, {
+      phone: GATE_A_PHONE,
+      dksUser: SYNTH_CREDS.username,
+      dkCloudEnabled: true,
+      dkCloudEntrySystemId: ENTRY_A,
+    });
+    await dk.grantAccess(store, rec.phoneNumber, 'second-admin', 'admin', ADMIN_USER);
+    const tmpCfg = path.join(os.tmpdir(), `dk-cloud-share-${crypto.randomUUID()}.json`);
+    fs.writeFileSync(tmpCfg, '{}', { mode: 0o600 });
+    let loadedConfig;
+    try {
+      loadedConfig = dk.loadConfig({ file: tmpCfg, env: {}, args: [] });
+    } finally {
+      fs.rmSync(tmpCfg, { force: true });
+    }
+    const modules = createModules(
+      {
+        config: loadedConfig,
+        store,
+        cameras: dk.createCameraRunner({}),
+        mailer: null,
+      },
+      () => 0,
+    );
+    const customJobs = createJobs({
+      ...modules.context,
+      ...modules.editing,
+      ...modules.mail,
+      ...modules.push,
+      ...modules.snapshots,
+      ...modules.webhooks,
+      transportFor: () =>
+        makeFakeTransport({
+          push: async () => {
+            throw new dk.DkCloudOperationError(
+              'CLOUD_PARTIAL_APPLY',
+              'Not sent, nothing changed. Generic message.',
+              {
+                recovery: 'repair_in_portal',
+                adminMessage:
+                  'Not sent, nothing changed. Card 77666 on resident directory code 101.',
+                adminConflicts: [{ kind: 'card', directoryCode: '101', fields: ['device'] }],
+              },
+            );
+          },
+        }),
+    });
+    const connRoutes = connectionsRoutes({ ...modules, jobs: customJobs });
+    const gateRoutes = gatesRoutes({ ...modules, jobs: customJobs });
+    const getJob = must(
+      connRoutes.find((r) => r.method === 'GET' && r.pattern === '/api/gates/:phone/job'),
+    );
+    const getEvents = must(
+      gateRoutes.find((r) => r.method === 'GET' && r.pattern === '/api/gates/:phone/events'),
+    );
+    const shareRoute = must(
+      gateRoutes.find((r) => r.method === 'POST' && r.pattern === '/api/gates/:phone/share'),
+    );
+
+    const adminSession: Session = {
+      tokenHash: 'tok-admin',
+      user: ADMIN_USER,
+      gate: GATE_A_PHONE,
+      mustChangePassword: false,
+      strongAt: Date.now(),
+      signedInAt: Date.now(),
+      authClass: 'full',
+      oauthGrantId: null,
+      oauthClientType: null,
+      oauthOrigin: null,
+    };
+    const secondAdminSession: Session = {
+      ...adminSession,
+      tokenHash: 'tok-second',
+      user: 'second-admin',
+    };
+    const adminGate = asGate(rec, 'admin', ADMIN_USER);
+    const secondAdminGate = asGate(rec, 'admin', 'second-admin');
+
+    const chunks: string[] = [];
+    let ended = false;
+    const reqRaw = new EventEmitter() as EventEmitter & { destroyed: boolean };
+    reqRaw.destroyed = false;
+    const replyRaw = new EventEmitter() as EventEmitter & {
+      destroyed: boolean;
+      writableEnded: boolean;
+      writeHead: () => void;
+      write: (chunk: string) => boolean;
+      end: () => void;
+      flushHeaders: () => void;
+    };
+    replyRaw.destroyed = false;
+    replyRaw.writableEnded = false;
+    replyRaw.writeHead = () => {};
+    replyRaw.flushHeaders = () => {};
+    replyRaw.write = (chunk: string) => {
+      chunks.push(chunk);
+      return true;
+    };
+    replyRaw.end = () => {
+      ended = true;
+      replyRaw.writableEnded = true;
+      replyRaw.destroyed = true;
+    };
+    await getEvents.handler({
+      session: secondAdminSession,
+      gate: secondAdminGate,
+      body: {},
+      params: { phone: rec.phoneNumber },
+      req: { raw: reqRaw, query: {}, headers: {} } as never,
+      reply: { raw: replyRaw, hijack: () => {} } as never,
+    });
+    assert.equal(ended, false);
+
+    // Demote second-admin through POST /share (existing staff user).
+    const [shareStatus] = (await shareRoute.handler({
+      session: adminSession,
+      gate: adminGate,
+      body: { username: 'second-admin', role: 'readonly' },
+      params: { phone: rec.phoneNumber },
+      req: { query: {}, headers: {} } as never,
+      reply: {} as never,
+    })) as [number, Record<string, unknown>];
+    assert.equal(shareStatus, 200);
+    assert.equal(ended, true, 'Share demotion must close existing SSE stream');
+
+    const claim = await customJobs.acquireAccount(adminGate);
+    const prepared = {
+      files: buffersToFiles(makeSynthBuffers()),
+      storedFiles: buffersToFiles(makeSynthBuffers()),
+      storedBaseFiles: buffersToFiles(makeSynthBuffers()),
+      baseMode: 255 as const,
+      mode: 255 as const,
+      preparedAt: new Date(),
+      diffHash: '0'.repeat(64),
+      changedBlocks: {},
+      maps: {},
+      counts: [1, 1],
+      sendBlockers: [],
+      changes: [],
+      tracker: { enabled: false, tracker1: false, tracker2: false },
+      nonBinaryPending: false,
+      portalReconcilePending: false,
+      cloud: null,
+    };
+    await customJobs.startSend(
+      adminGate,
+      prepared as unknown as Parameters<typeof customJobs.startSend>[1],
+      claim,
+      { jobOrigin: 'web' },
+    );
+    await waitForAppIdle({ jobs: customJobs }, { timeoutMs: 5_000 });
+
+    assert.equal(chunks.join('').includes('77666'), false);
+    assert.equal(chunks.join('').includes('101'), false);
+
+    const demotedRole = await dk.accessOf(store, rec.phoneNumber, 'second-admin');
+    assert.equal(demotedRole, 'readonly');
+    const [, jobBody] = (await getJob.handler({
+      session: secondAdminSession,
+      gate: asGate(rec, demotedRole, 'second-admin'),
+      body: {},
+      params: { phone: rec.phoneNumber },
+      req: { query: {}, headers: {} } as never,
+      reply: {} as never,
+    })) as [number, Record<string, unknown>];
+    const errorStr = typeof jobBody.error === 'string' ? jobBody.error : '';
+    assert.equal(errorStr.includes('77666'), false);
+    assert.equal(jobBody.conflicts, undefined);
+
+    // Invoking GET /events with a previously resolved admin gate after demotion must reject
+    // without seeding privileged details.
+    const staleChunks: string[] = [];
+    const staleReq = new EventEmitter() as EventEmitter & { destroyed: boolean };
+    staleReq.destroyed = false;
+    const staleReply = new EventEmitter() as EventEmitter & {
+      destroyed: boolean;
+      writableEnded: boolean;
+      writeHead: () => void;
+      write: (chunk: string) => boolean;
+      end: () => void;
+      flushHeaders: () => void;
+    };
+    staleReply.destroyed = false;
+    staleReply.writableEnded = false;
+    staleReply.writeHead = () => {};
+    staleReply.flushHeaders = () => {};
+    staleReply.write = (chunk: string) => {
+      staleChunks.push(chunk);
+      return true;
+    };
+    staleReply.end = () => {
+      staleReply.writableEnded = true;
+      staleReply.destroyed = true;
+    };
+    const [staleStatus] = (await getEvents.handler({
+      session: secondAdminSession,
+      gate: secondAdminGate,
+      body: {},
+      params: { phone: rec.phoneNumber },
+      req: { raw: staleReq, query: {}, headers: {} } as never,
+      reply: { raw: staleReply, hijack: () => {} } as never,
+    })) as [number, Record<string, unknown>];
+    assert.equal(staleStatus, 403);
+    assert.equal(staleChunks.length, 0);
   }),
 );

@@ -6,6 +6,7 @@
 import { z } from 'zod';
 import * as dk from '../../index.ts';
 import type { TransactionRow } from '../../src/types.ts';
+import { isHumanGateAdmin } from '../auth.ts';
 import { type Reply, WRITES_1812_DISABLED } from '../context.ts';
 import type { AccountHold } from '../jobs.ts';
 import { SEND_DIFF_HASH_RE, appendTrackerPreviewRow } from '../jobs/helpers.ts';
@@ -39,7 +40,10 @@ export function connectionsRoutes(modules: Modules): Route[] {
   return [
     // The gate's current or last connection (one at a time per DKS account). While another gate on the same DKS login
     // has one running, an idle gate shows busyElsewhere.
-    route('GET', `${G}/job`, 'gate', ({ gate }) => [200, publicJobFor(gate)]),
+    route('GET', `${G}/job`, 'gate', ({ session, gate }) => [
+      200,
+      publicJobFor(gate, { isAdmin: isHumanGateAdmin(session, gate) }),
+    ]),
 
     route('POST', `${G}/pull`, 'gate', async ({ gate, body }) => {
       if (!capsOf(gate).serverInitiated) return [409, { error: dk.LOCAL_SERIAL_ONLY }];

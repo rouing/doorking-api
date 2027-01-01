@@ -294,6 +294,12 @@ interface FakeSidecarState {
   stripProjectionCardNotes?: boolean;
   /** One-shot: stops apply after the first step matching this kind and reports phase='failed' with only those steps applied. */
   stopAfterStepKind?: CloudStep['kind'];
+  customApplyError?: {
+    code: string;
+    message: string;
+    details?: Record<string, unknown>;
+    appliedSteps?: AppliedStepRecord[];
+  };
   /** Optional hook overriding async card-notes job progression (Z-1). */
   onCardNotesPoll?: (
     opId: string,
@@ -624,7 +630,21 @@ async function withFakeSidecar(
         } else {
           entry.applied = fake.appliedProjection;
         }
-        if (fake.stopAfterStepKind) {
+        if (fake.customApplyError) {
+          const custom = fake.customApplyError;
+          fake.customApplyError = undefined;
+          entry.state = withSidecarTerminalState(entry.state, {
+            phase: 'failed',
+            progress: { completed: 0, total: steps.length },
+            appliedSteps: custom.appliedSteps ?? [],
+            terminalStatus: 'failed',
+            error: {
+              code: custom.code,
+              message: custom.message,
+              ...(custom.details ? { details: custom.details } : {}),
+            },
+          });
+        } else if (fake.stopAfterStepKind) {
           const stopKind = fake.stopAfterStepKind;
           fake.stopAfterStepKind = undefined;
           const idx = steps.findIndex((s) => s.kind === stopKind);
@@ -10154,5 +10174,193 @@ test(
       pulledFiles: workFiles,
     });
     assert.equal(verified.status, 'verified');
+  }),
+);
+
+test(
+  'cancelled card delete and statistics mismatch emit scoped admin messages and repair_in_portal recovery',
+  withStore(async (store) => {
+    const baseFiles = synthFiles();
+    const work = makeSynthBuffers();
+    writeResidentEntry(work, 0, {
+      code: '101',
+      name: 'ALICE',
+      phone: '5550100',
+      sec: 1,
+      elev: 1,
+      cards: [],
+    });
+    const workFiles = buffersToFiles(work);
+    const gate = await seedCloudGate(store, baseFiles);
+    await saveCacheFiles(store, GATE_PHONE, workFiles, 255);
+    await setPrefs(store, GATE_PHONE, {
+      tracker: { enabled: false, tracker1: false, tracker2: false },
+    });
+    const portal = makeSynthPortal();
+    await withFakeSidecar(portal, async (url, fake) => {
+      const client = createCloudSidecarClient({ sidecarUrl: url, sidecarToken: TEST_TOKEN });
+      const transport = createDkCloudOverlayTransport(gate, makeDummyInner(), {
+        config: makeCloudConfig(url),
+        store,
+        client,
+        decodeWorking: decodeS30,
+        vocab: CAPTURED_VOCAB,
+        pollIntervalMs: 5,
+      });
+
+      // 1) Single cancelled card delete (stillPresent: true).
+      fake.customApplyError = {
+        code: 'CLOUD_PARTIAL_APPLY',
+        message: 'raw sdk message with 101 and 77666',
+        details: {
+          reason: 'unexpected_device_delete_panel',
+          tab: 'resident',
+          directoryCode: '101',
+          deviceNumber: '77666',
+          stillPresent: true,
+        },
+        appliedSteps: [
+          {
+            stepId: 'del-1',
+            kind: 'delete_device',
+            status: 'indeterminate',
+            at: new Date().toISOString(),
+          },
+        ],
+      };
+      const plan1 = await transport.planSend({
+        store,
+        phone: GATE_PHONE,
+        caps: CLOUD_CAPS,
+        prefs: { tracker: { enabled: false, tracker1: false, tracker2: false } },
+        prepareSend,
+        decodeWorking: decodeS30,
+      });
+      await assert.rejects(
+        () =>
+          transport.push(dummyReq, {
+            files: plan1.files,
+            plan: plan1,
+            actor: 'admin',
+            jobOrigin: 'web',
+          }),
+        (err: unknown) => {
+          assert.ok(err instanceof DkCloudOperationError);
+          assert.equal(err.recovery, 'repair_in_portal');
+          assert.match(err.message, /Not sent, nothing changed/i);
+          assert.equal(err.message.includes('101'), false);
+          assert.equal(err.message.includes('77666'), false);
+          assert.equal(err.conflicts, undefined);
+          assert.match(err.adminMessage ?? '', /101/);
+          assert.match(err.adminMessage ?? '', /77666/);
+          assert.match(err.adminMessage ?? '', /by hand on the DoorKing website/i);
+          assert.deepEqual(err.adminConflicts, [
+            { kind: 'card', directoryCode: '101', fields: ['device'] },
+          ]);
+          return true;
+        },
+      );
+
+      // 2) Earlier write already saved + later cancelled card delete.
+      fake.customApplyError = {
+        code: 'CLOUD_PARTIAL_APPLY',
+        message: 'raw sdk message',
+        details: {
+          reason: 'unexpected_device_delete_panel',
+          tab: 'resident',
+          directoryCode: '101',
+          deviceNumber: '77666',
+          stillPresent: true,
+        },
+        appliedSteps: [
+          {
+            stepId: 'upd-1',
+            kind: 'update_resident',
+            status: 'applied',
+            at: new Date().toISOString(),
+          },
+          {
+            stepId: 'del-1',
+            kind: 'delete_device',
+            status: 'indeterminate',
+            at: new Date().toISOString(),
+          },
+        ],
+      };
+      const plan2 = await transport.planSend({
+        store,
+        phone: GATE_PHONE,
+        caps: CLOUD_CAPS,
+        prefs: { tracker: { enabled: false, tracker1: false, tracker2: false } },
+        prepareSend,
+        decodeWorking: decodeS30,
+      });
+      await assert.rejects(
+        () =>
+          transport.push(dummyReq, {
+            files: plan2.files,
+            plan: plan2,
+            actor: 'admin',
+            jobOrigin: 'web',
+          }),
+        (err: unknown) => {
+          assert.ok(err instanceof DkCloudOperationError);
+          assert.equal(err.recovery, 'repair_in_portal');
+          assert.match(err.message, /Earlier changes were saved in DK Cloud/i);
+          assert.equal(err.message.includes('77666'), false);
+          assert.match(err.adminMessage ?? '', /Earlier changes were saved in DK Cloud/i);
+          assert.match(err.adminMessage ?? '', /77666/);
+          return true;
+        },
+      );
+
+      // 3) Post-apply statistics mismatch keeps clear totals message (not "applied only part").
+      fake.customApplyError = {
+        code: 'CLOUD_PARTIAL_APPLY',
+        message: 'raw stats',
+        details: {
+          reason: 'statistics_count_mismatch',
+          actualResidents: 10,
+          expectedResidents: 11,
+          actualVendors: 2,
+          expectedVendors: 2,
+          actualDevices: 20,
+          expectedDevices: 21,
+        },
+        appliedSteps: [
+          {
+            stepId: 'upd-1',
+            kind: 'update_resident',
+            status: 'applied',
+            at: new Date().toISOString(),
+          },
+        ],
+      };
+      const plan3 = await transport.planSend({
+        store,
+        phone: GATE_PHONE,
+        caps: CLOUD_CAPS,
+        prefs: { tracker: { enabled: false, tracker1: false, tracker2: false } },
+        prepareSend,
+        decodeWorking: decodeS30,
+      });
+      await assert.rejects(
+        () =>
+          transport.push(dummyReq, {
+            files: plan3.files,
+            plan: plan3,
+            actor: 'admin',
+            jobOrigin: 'web',
+          }),
+        (err: unknown) => {
+          assert.ok(err instanceof DkCloudOperationError);
+          assert.equal(err.message.includes('applied only part'), false);
+          assert.match(err.message, /do not match DoorKing's own totals/i);
+          assert.equal(err.message.includes('10/11'), false);
+          assert.match(err.adminMessage ?? '', /residents 10\/11, vendors 2\/2, devices 20\/21/);
+          return true;
+        },
+      );
+    });
   }),
 );

@@ -3361,8 +3361,8 @@ function computeAllowedReplayIndices(
     }
     const startIdx = lastAppliedIdx + 1;
     if (evidence.evidenceComplete) {
-      indices.push(startIdx);
-      if (trailingIndIdx >= startIdx) indices.push(trailingIndIdx + 1);
+      const endIdx = trailingIndIdx >= startIdx ? trailingIndIdx + 1 : startIdx;
+      for (let i = startIdx; i <= endIdx; i++) indices.push(i);
     } else {
       for (let i = startIdx; i <= stepPlan.length; i++) indices.push(i);
     }

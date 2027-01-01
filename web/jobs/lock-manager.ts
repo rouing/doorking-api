@@ -31,6 +31,25 @@ export type AdmissionRequest =
   | { kind: 'usb_inflight'; phone: string; leaseId?: string; isRelayEvent?: boolean };
 
 const DEFAULT_JOB_LEASE_MS = 5 * 60_000;
+export const EXPIRY_RELEASE_TIMEOUT_MS = 5_000;
+
+async function awaitBounded(
+  work: Promise<void>,
+  timeoutMs = EXPIRY_RELEASE_TIMEOUT_MS,
+): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([
+      work,
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, timeoutMs);
+        timer.unref();
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
 
 class JobConflictError extends Error {}
 class CloudFenceConflictError extends Error {
@@ -78,7 +97,10 @@ export function createLockManager(
   );
   const holdMetas = new WeakMap<AccountHold, HoldMeta>();
   const localSyncJobIds = new Map<string, string>(); // leaseId -> gate_jobs.id
+  const expiringLeases = new Map<string, Promise<void>>(); // leaseId -> in-flight expiry release
+  const expiringPhones = new Map<string, Promise<void>>(); // phone -> in-flight expiry release + handler
   const pendingWork = new Set<symbol>();
+  const isLeaseExpiring = (leaseId: string): boolean => expiringLeases.has(leaseId);
   /** The gate values updateGateLogin stores. */
   const CONNECTION_FIELDS = [
     'connType',
@@ -105,9 +127,10 @@ export function createLockManager(
   const leaseTimers = new Map<string, ReturnType<typeof setTimeout>>(); // phone -> armed expiry timer
   const buzzTimers = new Map<string, Set<ReturnType<typeof setTimeout>>>(); // phone -> active buzz auto-release timers
   let leaseExpiryHandler:
-    ((phone: string, failedJob: JobState, lease: LocalSyncLease) => void) | null = null;
+    ((phone: string, failedJob: JobState, lease: LocalSyncLease) => void | Promise<void>) | null =
+    null;
   const setLeaseExpiryHandler = (
-    fn: (phone: string, failedJob: JobState, lease: LocalSyncLease) => void,
+    fn: (phone: string, failedJob: JobState, lease: LocalSyncLease) => void | Promise<void>,
   ): void => {
     leaseExpiryHandler = fn;
   };
@@ -369,6 +392,7 @@ export function createLockManager(
   ): Promise<void> {
     assertAdmissionOpen();
     if (!hasDb) return;
+    await pruneExpiredFor(gate.phoneNumber);
     const leaseMs = Math.max(1000, expiresAt - Date.now());
     // Local RS-232 Web Serial talks to the gate's own serial port; lock only the gate key, never a shared DKS account.
     const lockKey = gateKeyOf(gate);
@@ -433,6 +457,7 @@ export function createLockManager(
   function armLeaseTimer(phone: string, expiresAt: number): void {
     void clearLeaseTimer(phone);
     const leaseId = jobs.get(phone)?.lease?.leaseId;
+    if (leaseId && expiringLeases.has(leaseId)) return;
     if (leaseId) {
       const jobId = localSyncJobIds.get(leaseId);
       if (jobId) {
@@ -444,12 +469,20 @@ export function createLockManager(
     const timer = setTimeout(() => {
       leaseTimers.delete(phone);
       const job = jobs.get(phone);
-      if (!job || job.state !== 'running' || !job.lease || job.lease.completing) return;
+      if (
+        !job ||
+        job.state !== 'running' ||
+        !job.lease ||
+        job.lease.completing ||
+        expiringLeases.has(job.lease.leaseId)
+      ) {
+        return;
+      }
       if (job.lease.expiresAt > Date.now()) {
         armLeaseTimer(phone, job.lease.expiresAt);
         return;
       }
-      pruneExpiredLease(phone, Date.now());
+      void pruneExpiredLease(phone, Date.now());
     }, delay);
     timer.unref();
     leaseTimers.set(phone, timer);
@@ -489,37 +522,79 @@ export function createLockManager(
   const isActivelyRunning = (job: JobState, now = Date.now()): boolean =>
     job.state === 'running' && !isLeaseExpired(job, now);
 
-  /** Expires a timed-out local-sync lease on `phone`, transitioning it to failed and invoking the expiry hook once. */
-  function pruneExpiredLease(phone: string, now = Date.now()): void {
+  /**
+   * Expires a timed-out local-sync lease on `phone`, waiting for the durable `gate_jobs` release
+   * (bounded by `EXPIRY_RELEASE_TIMEOUT_MS`) before publishing the failed job and firing the expiry hook once.
+   */
+  function pruneExpiredLease(phone: string, now = Date.now()): Promise<void> {
+    // Check phone barrier before !job.lease so fresh callers arriving after failed.lease is
+    // removed still wait until the handler emits the old job's failed SSE event.
+    const existingPhone = expiringPhones.get(phone);
+    if (existingPhone) return existingPhone;
     const job = jobs.get(phone);
-    if (!job || !isLeaseExpired(job, now)) return;
-    if (!job.lease) return;
-    void clearLeaseTimer(phone);
+    if (!job || !job.lease) return Promise.resolve();
     const expiredLease = job.lease;
-    void finishLocalSyncJob(expiredLease.leaseId, 'cancelled');
-    const error = 'Local RS-232 browser sync timed out (disconnected before completing).';
-    const failed: JobState = {
-      ...job,
-      state: 'failed',
-      error,
-      finishedAt: new Date(now),
-      log: [...job.log, `${new Date(now).toLocaleTimeString('en-US')}  Error: ${error}`].slice(
-        -500,
-      ),
-    };
-    delete failed.lease;
-    jobs.set(phone, failed);
-    leaseExpiryHandler?.(phone, failed, expiredLease);
+    const existing = expiringLeases.get(expiredLease.leaseId);
+    if (existing) return existing;
+    if (!isLeaseExpired(job, now)) return Promise.resolve();
+    void clearLeaseTimer(phone);
+    const releaseWork = finishLocalSyncJob(expiredLease.leaseId, 'cancelled');
+    const work = (async () => {
+      await awaitBounded(releaseWork);
+      if (
+        jobs.get(phone) !== job ||
+        job.state !== 'running' ||
+        job.lease?.leaseId !== expiredLease.leaseId
+      ) {
+        return;
+      }
+      const error = 'Local RS-232 browser sync timed out (disconnected before completing).';
+      const failed: JobState = {
+        ...job,
+        state: 'failed',
+        error,
+        finishedAt: new Date(now),
+        log: [...job.log, `${new Date(now).toLocaleTimeString('en-US')}  Error: ${error}`].slice(
+          -500,
+        ),
+      };
+      delete failed.lease;
+      jobs.set(phone, failed);
+      if (leaseExpiryHandler) {
+        // Wait for the handler's bounded snapshot emit before releasing waiters
+        // so the expired job's failed SSE event always precedes any successor's running event.
+        const emitted = Promise.resolve(leaseExpiryHandler(phone, failed, expiredLease)).catch(
+          () => {},
+        );
+        // Keep the outer guard slightly above the handler's own inner bound to avoid timer-order coupling.
+        await awaitBounded(emitted, EXPIRY_RELEASE_TIMEOUT_MS + 500);
+      }
+    })().finally(() => {
+      expiringLeases.delete(expiredLease.leaseId);
+      expiringPhones.delete(phone);
+    });
+    expiringLeases.set(expiredLease.leaseId, work);
+    expiringPhones.set(phone, work);
+    trackWork(work);
+    return work;
   }
 
-  // Finalizes any expired lease on `phone` or sharing `account` before mutating lock-acquisition checks.
-  function pruneExpiredFor(phone: string, account?: string): void {
+  // Finalizes and awaits any expired or expiring lease on `phone` or sharing `account` before lock checks.
+  async function pruneExpiredFor(phone: string, account?: string): Promise<void> {
     const now = Date.now();
-    pruneExpiredLease(phone, now);
-    if (!account) return;
-    for (const [otherPhone, job] of jobs.entries()) {
-      if (job.account === account && isLeaseExpired(job, now)) pruneExpiredLease(otherPhone, now);
+    const pending: Promise<void>[] = [pruneExpiredLease(phone, now)];
+    if (account) {
+      for (const [otherPhone, job] of jobs.entries()) {
+        if (
+          otherPhone !== phone &&
+          job.account === account &&
+          (isLeaseExpired(job, now) || expiringPhones.has(otherPhone))
+        ) {
+          pending.push(pruneExpiredLease(otherPhone, now));
+        }
+      }
     }
+    await Promise.all(pending);
   }
 
   // Pure read: expiry is driven by armed timers (and mutating lock/lease entry points).
@@ -738,9 +813,9 @@ export function createLockManager(
     const account = lockKeyOf(gate);
     const alsoAccount = also ? lockKeyOf(also) : '';
     const alsoGateAccount = alsoGate ? lockKeyOf(alsoGate) : '';
-    pruneExpiredFor(gate.phoneNumber, account);
-    if (also) pruneExpiredFor(also.phoneNumber, alsoAccount);
-    if (alsoGate) pruneExpiredFor(alsoGate.phoneNumber, alsoGateAccount);
+    await pruneExpiredFor(gate.phoneNumber, account);
+    if (also) await pruneExpiredFor(also.phoneNumber, alsoAccount);
+    if (alsoGate) await pruneExpiredFor(alsoGate.phoneNumber, alsoGateAccount);
     if (accountBusyLocal(gate)) throw dk.httpError(await busyMessage(gate), 409);
     if (alsoGate && accountBusyLocal(alsoGate)) {
       throw dk.httpError(await busyMessage(alsoGate), 409);
@@ -819,7 +894,7 @@ export function createLockManager(
     assertAdmissionOpen();
     const dkey = deleteKeyOf(gate.phoneNumber);
     if (deletingGates.has(dkey)) throw dk.httpError(DELETING_GATE_TEXT, 409);
-    pruneExpiredFor(gate.phoneNumber, lockKeyOf(gate));
+    await pruneExpiredFor(gate.phoneNumber, lockKeyOf(gate));
     if (accountBusyLocal(gate)) throw dk.httpError(await busyMessage(gate), 409);
     const bridgeKeys = [...new Set(bridgeIds.filter(Boolean).map((id) => `bridge:${id}`))];
     for (const bkey of bridgeKeys) {
@@ -957,7 +1032,7 @@ export function createLockManager(
     }
     if (isDeleting(gate.phoneNumber)) return [409, { error: DELETING_GATE_TEXT }];
     if (relayCalls.get(sendKeyOf(gate))) return [409, { error: text }];
-    pruneExpiredLease(gate.phoneNumber);
+    void pruneExpiredLease(gate.phoneNumber);
     const job = currentJob(gate.phoneNumber);
     if (isActivelyRunning(job) && job.what === 'send') return [409, { error: text }];
     const key = gateKeyOf(gate);
@@ -1121,6 +1196,8 @@ export function createLockManager(
     trackBuzzTimer,
     clearBuzzTimer,
     activeBuzzTimers,
+    isLeaseExpiring,
+    pruneExpiredFor,
     pruneExpiredLease,
     setLeaseExpiryHandler,
   };

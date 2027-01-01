@@ -475,6 +475,7 @@ export interface ApplyOperationInput {
   binding: GateBinding;
   owners: PlannedOwnerBefore[];
   steps: CloudStep[];
+  transferMode: 'delta' | 'full';
   stepTimeoutMs: number;
   grantUntil: number | Date;
 }
@@ -778,6 +779,7 @@ export class CloudSidecarClient {
         binding: input.binding,
         owners: input.owners,
         steps: input.steps,
+        transferMode: input.transferMode,
         stepTimeoutMs: input.stepTimeoutMs,
         grantUntil,
       },

@@ -145,6 +145,8 @@ export class DkCloudOperationError extends Error {
   readonly status: number;
   readonly recovery?: CloudRecoveryAction;
   readonly conflicts?: CloudConflictItem[];
+  readonly adminMessage?: string;
+  readonly adminConflicts?: CloudConflictItem[];
   readonly operationId?: string;
 
   constructor(
@@ -154,6 +156,8 @@ export class DkCloudOperationError extends Error {
       status?: number;
       recovery?: CloudRecoveryAction;
       conflicts?: CloudConflictItem[];
+      adminMessage?: string;
+      adminConflicts?: CloudConflictItem[];
       operationId?: string;
       cause?: unknown;
     } = {},
@@ -164,6 +168,10 @@ export class DkCloudOperationError extends Error {
     this.status = options.status ?? (code === 'CLOUD_WEB_UNAVAILABLE' ? 503 : 409);
     this.recovery = options.recovery;
     this.conflicts = options.conflicts ? sanitizeConflicts(options.conflicts) : undefined;
+    this.adminMessage = options.adminMessage;
+    this.adminConflicts = options.adminConflicts
+      ? sanitizeConflicts(options.adminConflicts)
+      : undefined;
     this.operationId = options.operationId;
   }
 }
@@ -1533,9 +1541,14 @@ export class DkCloudOverlayTransport implements GateTransport {
         );
         handedOff = true;
         const conflicts = sanitizeConflicts(preflightEvidence.errorDetail?.conflicts);
+        const preflightStats =
+          preflightEvidence.errorDetail?.reason === 'statistics_count_mismatch'
+            ? formatStatisticsMismatchMessages(preflightEvidence.errorDetail, 'preflight')
+            : null;
         throw new DkCloudOperationError(
           'CLOUD_STATE_CONFLICT',
-          preflightOutcome.state?.error?.message ??
+          preflightStats?.message ??
+            preflightOutcome.state?.error?.message ??
             (preflightEvidence.kind === 'lost'
               ? preflightEvidence.reason === 'sidecar_lost'
                 ? 'DK Cloud sidecar lost the operation during preflight. Retry the send.'
@@ -1544,6 +1557,7 @@ export class DkCloudOverlayTransport implements GateTransport {
           {
             recovery: 'retry',
             ...(conflicts.length > 0 && { conflicts }),
+            ...(preflightStats ? { adminMessage: preflightStats.adminMessage } : {}),
             operationId,
           },
         );
@@ -1801,6 +1815,7 @@ export class DkCloudOverlayTransport implements GateTransport {
           binding,
           owners: planned.owners,
           steps: planned.steps,
+          transferMode: planned.transferMode,
           stepTimeoutMs: deps.config.applyStepTimeoutMs,
           grantUntil: applyFenceMs,
         });
@@ -1877,24 +1892,71 @@ export class DkCloudOverlayTransport implements GateTransport {
           }),
         );
         handedOff = true;
-        const conflicts = sanitizeConflicts(applyEvidence.errorDetail?.conflicts);
-        const recovery: CloudRecoveryAction =
-          settledOp.status === 'partial_apply' ? 'retry' : plannedRecovery;
+        const applyReason = applyEvidence.errorDetail?.reason;
+        const appliedSteps =
+          applyEvidence.kind === 'authoritative' ? applyEvidence.appliedSteps : [];
+        const panelMessages =
+          applyReason === 'unexpected_device_delete_panel'
+            ? formatUnexpectedDeletePanelMessages(applyEvidence.errorDetail, appliedSteps)
+            : null;
+        const statsMessages =
+          applyReason === 'statistics_count_mismatch'
+            ? formatStatisticsMismatchMessages(
+                applyEvidence.errorDetail,
+                appliedSteps.length > 0 ? 'post_apply' : 'preflight',
+              )
+            : null;
+        const rawConflicts = sanitizeConflicts(applyEvidence.errorDetail?.conflicts);
+        const conflicts = panelMessages ? [] : rawConflicts;
+        const recovery: CloudRecoveryAction = panelMessages
+          ? 'repair_in_portal'
+          : settledOp.status === 'partial_apply'
+            ? 'retry'
+            : plannedRecovery;
         throw nonVerifiedError(settledOp, {
           operationId,
           conflicts,
           recovery,
+          ...(panelMessages
+            ? {
+                adminMessage: panelMessages.adminMessage,
+                adminConflicts: panelMessages.adminConflicts,
+              }
+            : statsMessages
+              ? { adminMessage: statsMessages.adminMessage }
+              : {}),
           partialMessage:
-            applyEvidence.kind === 'lost'
+            panelMessages?.message ??
+            statsMessages?.message ??
+            (applyEvidence.kind === 'lost'
               ? 'DK Cloud sidecar lost contact during apply. Retry to reconcile the portal.'
               : applyEvidence.phase === 'cancelled'
                 ? 'DK Cloud send was cancelled after portal changes were applied. Retry to reconcile.'
-                : 'DK Cloud applied only part of the changes before failing. Retry to reconcile.',
-          zeroWriteMessage:
-            applyOutcome.state?.error?.message ??
-            (applyEvidence.kind === 'authoritative' && applyEvidence.phase === 'cancelled'
-              ? 'DK Cloud send was cancelled before any portal changes were made.'
-              : 'DK Cloud apply failed before any portal write.'),
+                : 'DK Cloud applied only part of the changes before failing. Retry to reconcile.'),
+          zeroWriteMessage: (() => {
+            if (panelMessages) return panelMessages.message;
+            if (statsMessages) return statsMessages.message;
+            if (
+              applyEvidence.kind === 'authoritative' &&
+              applyEvidence.appliedSteps.length === 0 &&
+              errCode === 'CLOUD_INCOMPLETE_READ' &&
+              applyReason === 'portal_contract_unverified'
+            ) {
+              const missing = Array.isArray(applyEvidence.errorDetail?.missing)
+                ? applyEvidence.errorDetail.missing
+                : [];
+              if (missing.includes('sendSessionEvents.delta')) {
+                return 'Changes-only DK Cloud sends are not yet supported. No changes were sent or saved in DK Cloud.';
+              }
+              return 'DK Cloud cannot complete this change yet because a required portal check is not verified. No changes were sent or saved in DK Cloud.';
+            }
+            return (
+              applyOutcome.state?.error?.message ??
+              (applyEvidence.kind === 'authoritative' && applyEvidence.phase === 'cancelled'
+                ? 'DK Cloud send was cancelled before any portal changes were made.'
+                : 'DK Cloud apply failed before any portal write.')
+            );
+          })(),
         });
       }
 
@@ -2335,6 +2397,103 @@ export async function recoverCloudOperation(
   return settled;
 }
 
+function readFiniteCount(
+  details: Record<string, unknown> | null | undefined,
+  key: string,
+): number | null {
+  const value = details?.[key];
+  return typeof value === 'number' && Number.isFinite(value) ? value : null;
+}
+
+function formatStatisticsMismatchMessages(
+  details: Record<string, unknown> | null | undefined,
+  stage: 'preflight' | 'post_apply',
+): { message: string; adminMessage: string } {
+  const pairs: Array<[string, string, string]> = [
+    ['residents', 'actualResidents', 'expectedResidents'],
+    ['vendors', 'actualVendors', 'expectedVendors'],
+    ['devices', 'actualDevices', 'expectedDevices'],
+  ];
+  const counts: string[] = [];
+  for (const [label, actualKey, expectedKey] of pairs) {
+    const actual = readFiniteCount(details, actualKey);
+    const expected = readFiniteCount(details, expectedKey);
+    if (actual !== null && expected !== null) {
+      counts.push(`${label} ${actual}/${expected}`);
+    }
+  }
+  const suffix = 'Try again; if this keeps happening, check DoorKing before sending.';
+  const baseLead =
+    stage === 'post_apply'
+      ? "Changes were applied to DK Cloud, but the lists read back do not match DoorKing's own totals."
+      : "The lists read from DK Cloud do not match DoorKing's own totals.";
+  const adminLead =
+    counts.length > 0
+      ? stage === 'post_apply'
+        ? `Changes were applied to DK Cloud, but the lists read back do not match DoorKing's own totals (${counts.join(', ')}).`
+        : `The lists read from DK Cloud do not match DoorKing's own totals (${counts.join(', ')}).`
+      : baseLead;
+  return {
+    message: `${baseLead} ${suffix}`,
+    adminMessage: `${adminLead} ${suffix}`,
+  };
+}
+
+function formatUnexpectedDeletePanelMessages(
+  details: Record<string, unknown> | null | undefined,
+  appliedSteps: readonly { kind: string; status: string }[],
+): { message: string; adminMessage: string; adminConflicts: CloudConflictItem[] } {
+  const tab =
+    details?.tab === 'vendor' ? 'vendor' : details?.tab === 'resident' ? 'resident' : 'directory';
+  const directoryCode = typeof details?.directoryCode === 'string' ? details.directoryCode : '';
+  const deviceNumber = typeof details?.deviceNumber === 'string' ? details.deviceNumber : '';
+  const stillPresent = details?.stillPresent;
+  const hasEarlierWrites =
+    appliedSteps.length > 1 ||
+    appliedSteps.some((step) => step.status === 'applied' || step.kind !== 'delete_device');
+  const targetLabel =
+    deviceNumber !== '' && directoryCode !== ''
+      ? `card ${deviceNumber} on ${tab} directory code ${directoryCode}`
+      : deviceNumber !== ''
+        ? `card ${deviceNumber}`
+        : `a ${tab} card`;
+  const adminConflicts: CloudConflictItem[] =
+    directoryCode !== ''
+      ? sanitizeConflicts([{ kind: 'card', directoryCode, fields: ['device'] }])
+      : [];
+
+  if (!hasEarlierWrites && stillPresent === true) {
+    return {
+      message:
+        'Not sent, nothing changed. DoorKing showed an unexpected confirmation prompt when removing a card, so the deletion was cancelled. Ask a gate administrator to remove the card by hand on the DoorKing website, then pull and retry.',
+      adminMessage: `Not sent, nothing changed. Could not remove ${targetLabel} because DoorKing showed an unexpected confirmation prompt; deletion was cancelled and the card is still present. Remove this card by hand on the DoorKing website, then pull and retry.`,
+      adminConflicts,
+    };
+  }
+  if (hasEarlierWrites && stillPresent === true) {
+    return {
+      message:
+        'Earlier changes were saved in DK Cloud, but a later card removal was cancelled because DoorKing showed an unexpected confirmation prompt. Ask a gate administrator to remove that card by hand on the DoorKing website, then pull and retry.',
+      adminMessage: `Earlier changes were saved in DK Cloud, but ${targetLabel} was not removed because DoorKing showed an unexpected confirmation prompt; deletion was cancelled and the card is still present. Remove this card by hand on the DoorKing website, then pull and retry.`,
+      adminConflicts,
+    };
+  }
+  if (stillPresent === false) {
+    return {
+      message:
+        'DoorKing showed an unexpected confirmation prompt when removing a card, and the card is no longer present on read-back. Check the DoorKing website and pull to confirm the gate state.',
+      adminMessage: `DoorKing showed an unexpected confirmation prompt when removing ${targetLabel}, and the card is no longer present on read-back. Check the DoorKing website and pull to confirm the gate state.`,
+      adminConflicts,
+    };
+  }
+  return {
+    message:
+      'DoorKing showed an unexpected confirmation prompt when removing a card, and the card state could not be confirmed. Check the DoorKing website, remove the card by hand if needed, then pull and retry.',
+    adminMessage: `DoorKing showed an unexpected confirmation prompt when removing ${targetLabel}, and the card state could not be confirmed. Check the DoorKing website, remove the card by hand if needed, then pull and retry.`,
+    adminConflicts,
+  };
+}
+
 function nonVerifiedError(
   settled: CloudOperationRecord,
   options: {
@@ -2342,6 +2501,8 @@ function nonVerifiedError(
     partialMessage: string;
     zeroWriteMessage: string;
     conflicts?: CloudConflictItem[];
+    adminMessage?: string;
+    adminConflicts?: CloudConflictItem[];
     recovery?: CloudRecoveryAction;
   },
 ): DkCloudOperationError {
@@ -2352,6 +2513,9 @@ function nonVerifiedError(
     {
       recovery: options.recovery ?? 'retry',
       ...(options.conflicts && options.conflicts.length > 0 && { conflicts: options.conflicts }),
+      ...(options.adminMessage !== undefined && { adminMessage: options.adminMessage }),
+      ...(options.adminConflicts &&
+        options.adminConflicts.length > 0 && { adminConflicts: options.adminConflicts }),
       operationId: options.operationId,
     },
   );

@@ -149,6 +149,7 @@ test('LockManager: pure reads do not mutate expired leases; armed timer expires 
   // Armed expiry timer fires once and clears the lease.
   lm.armLeaseTimer(gate.phoneNumber, Date.now() + 500);
   t.mock.timers.tick(500);
+  await lm.pruneExpiredLease(gate.phoneNumber);
   assert.deepEqual(expired, [{ phone: gate.phoneNumber, state: 'failed', leaseId: 'lease-1' }]);
   assert.equal(lm.currentJob(gate.phoneNumber).state, 'failed');
   assert.equal(lm.currentJob(gate.phoneNumber).lease, undefined);

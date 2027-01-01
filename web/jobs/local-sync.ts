@@ -72,7 +72,9 @@ export function createLocalSync(
     promoteHoldToLocalSync,
     registerLocalSyncLease,
     isDeleting,
+    isLeaseExpiring,
     isStopping,
+    pruneExpiredFor,
     pruneExpiredLease,
     releaseAccountAsync,
     requireSameConnection,
@@ -103,9 +105,15 @@ export function createLocalSync(
     leaseId: string,
     session: { user: string; tokenHash: string },
   ): { job: JobState; lease: LocalSyncLease } {
-    pruneExpiredLease(phone);
+    void pruneExpiredLease(phone);
     const job = jobs.get(phone);
-    if (!job || job.state !== 'running' || !job.lease || job.lease.leaseId !== leaseId) {
+    if (
+      !job ||
+      job.state !== 'running' ||
+      !job.lease ||
+      job.lease.leaseId !== leaseId ||
+      isLeaseExpiring(leaseId)
+    ) {
       throw dk.httpError('Local sync lease not found or expired.', 404);
     }
     if (job.lease.actor !== session.user || job.lease.tokenHash !== session.tokenHash) {
@@ -241,7 +249,10 @@ export function createLocalSync(
             : null;
         if (baseNames) expectedStamps = dk.readDownloadStamps(baseNames);
       }
-      if (!claim && (await accountBusy(gate))) throw dk.httpError(await busyMessage(gate), 409);
+      if (!claim) {
+        await pruneExpiredFor(gate.phoneNumber, dk.lockKeyOf(gate));
+        if (await accountBusy(gate)) throw dk.httpError(await busyMessage(gate), 409);
+      }
       const now = Date.now();
       const serialBaud = gate.serialBaud ?? dk.DEFAULT_SERIAL_BAUD;
       const defaultTtlMs =

@@ -5,6 +5,7 @@
  */
 import { z } from 'zod';
 import * as dk from '../../index.ts';
+import { isHumanGateAdmin } from '../auth.ts';
 import type { GateSseEvent } from '../context.ts';
 import type { Modules } from '../modules.ts';
 import { antiPassBackOn } from '../editing.ts';
@@ -137,6 +138,28 @@ export function gatesRoutes(modules: Modules): Route[] {
   } = modules.mail;
   const callerIsServerAdmin = async (username: string, isApiKey: boolean): Promise<boolean> =>
     !isApiKey && Boolean((await dk.getUser(store, username))?.isServerAdmin);
+  const closeStreamsAndEmailRoleChange = async (
+    phoneNumber: string,
+    targetUsername: string,
+    actorUsername: string,
+    newRole: dk.GateRole,
+  ): Promise<void> => {
+    gateEvents.closeForUser(targetUsername, phoneNumber);
+    const [name, site] = await Promise.all([gateName(phoneNumber), siteNameOf(phoneNumber)]);
+    await accessEmail(
+      targetUsername,
+      (user) =>
+        dk.messages.roleChanged(
+          appUrlForGate(phoneNumber),
+          user.username,
+          actorUsername,
+          name,
+          roleText(newRole),
+          { brandName: site || undefined },
+        ),
+      phoneNumber,
+    );
+  };
   type LockedGateUserGuard =
     | { ok: false; reply: Reply }
     | {
@@ -970,13 +993,26 @@ export function gatesRoutes(modules: Modules): Route[] {
         },
       });
       let freshRec: dk.GateRecord | null;
+      let freshRole: dk.GateRole | null;
       try {
-        freshRec = await dk.getGate(store, gate.phoneNumber);
+        [freshRec, freshRole] = await Promise.all([
+          dk.getGate(store, gate.phoneNumber),
+          session.apiKey
+            ? Promise.resolve(gate.role)
+            : dk.accessOf(store, gate.phoneNumber, session.user),
+        ]);
       } catch (err) {
         unsubscribe();
         throw err;
       }
-      if (closedEarly || req.raw.destroyed || reply.raw.destroyed) {
+      if (
+        closedEarly ||
+        req.raw.destroyed ||
+        reply.raw.destroyed ||
+        !freshRole ||
+        freshRole === 'resident' ||
+        freshRole !== gate.role
+      ) {
         unsubscribe();
         return [403, { error: 'Access revoked' }];
       }
@@ -984,7 +1020,7 @@ export function gatesRoutes(modules: Modules): Route[] {
         unsubscribe();
         return [404, { error: 'Gate not found' }];
       }
-      const freshGate = asGate(freshRec, gate.role, gate.actor);
+      const freshGate = asGate(freshRec, freshRole, gate.actor);
       gateEvents.setSubscriberAccount(unsubscribe, lockKeyOf(freshGate));
       return openSseStream({
         req,
@@ -997,16 +1033,54 @@ export function gatesRoutes(modules: Modules): Route[] {
           closeStream = cleanup;
         },
         onStart: (writeEvent) => {
-          const emitLive = (ev: GateSseEvent) => {
+          const initialHumanAdmin = isHumanGateAdmin(session, freshGate);
+          let adminEventChain = Promise.resolve();
+          const writeOneEvent = (ev: GateSseEvent, adminAllowed: boolean) => {
             if (ev.type === 'gate') writeEvent('gate', ev.gate);
-            if (ev.type === 'job') writeEvent('job', { job: ev.job, status: ev.status });
+            if (ev.type === 'job') {
+              const liveJob = currentJob(freshGate.phoneNumber);
+              const jobPayload =
+                adminAllowed && liveJob.id !== undefined && liveJob.id === ev.job.id
+                  ? publicJobFor(freshGate, { isAdmin: true })
+                  : ev.job;
+              writeEvent('job', { job: jobPayload, status: ev.status });
+            }
             if (ev.type === 'snapshot') writeEvent('snapshot', { run: ev.run });
             if (ev.type === 'status') writeEvent('status', ev.status);
             if (ev.type === 'relay') writeEvent('relay', { reason: ev.reason });
           };
+          const emitLive = (ev: GateSseEvent) => {
+            if (!initialHumanAdmin) {
+              writeOneEvent(ev, false);
+              return;
+            }
+            // Re-check current role before emitting privileged job events so a demotion race never leaks details.
+            const task = adminEventChain.then(async () => {
+              if (closedEarly || req.raw.destroyed || reply.raw.destroyed) return;
+              if (ev.type !== 'job') {
+                writeOneEvent(ev, false);
+                return;
+              }
+              const liveRole = await dk.accessOf(store, freshGate.phoneNumber, session.user);
+              if (liveRole !== 'admin') {
+                writeOneEvent(ev, false);
+                closeStream?.();
+                return;
+              }
+              writeOneEvent(ev, true);
+            });
+            adminEventChain = task.catch((err) => {
+              logger('api').warn`SSE role check failed: ${(err as Error).message}`;
+              writeOneEvent(ev, false);
+            });
+            gateEvents.trackAuthCheck(adminEventChain);
+          };
           writeEvent('gate', gateBindingPayload(freshRec));
           const initialStatus = jobStatusFor(freshGate);
-          writeEvent('job', { job: publicJobFor(freshGate), status: initialStatus });
+          writeEvent('job', {
+            job: publicJobFor(freshGate, { isAdmin: initialHumanAdmin }),
+            status: initialStatus,
+          });
           writeEvent('status', initialStatus);
           const currentSnap = snapRunOf(gate.phoneNumber);
           if (currentSnap) writeEvent('snapshot', { run: currentSnap });
@@ -1887,22 +1961,11 @@ export function gatesRoutes(modules: Modules): Route[] {
         );
         if (txResult.kind === 'refused') return txResult.reply;
         if (txResult.kind === 'updated') {
-          const [name, site] = await Promise.all([
-            gateName(gate.phoneNumber),
-            siteNameOf(gate.phoneNumber),
-          ]);
-          await accessEmail(
-            matched.username,
-            (user) =>
-              dk.messages.roleChanged(
-                appUrlForGate(gate.phoneNumber),
-                user.username,
-                session.user,
-                name,
-                roleText(role),
-                { brandName: site || undefined },
-              ),
+          await closeStreamsAndEmailRoleChange(
             gate.phoneNumber,
+            matched.username,
+            session.user,
+            role,
           );
           await dk.addEvent(store, gate.phoneNumber, {
             user: session.user,
@@ -2143,24 +2206,7 @@ export function gatesRoutes(modules: Modules): Route[] {
           }
           const changes: string[] = [];
           if (nextRole) {
-            gateEvents.closeForUser(target, gate.phoneNumber);
-            const [name, site] = await Promise.all([
-              gateName(gate.phoneNumber),
-              siteNameOf(gate.phoneNumber),
-            ]);
-            await accessEmail(
-              target,
-              (user) =>
-                dk.messages.roleChanged(
-                  appUrlForGate(gate.phoneNumber),
-                  user.username,
-                  session.user,
-                  name,
-                  roleText(nextRole),
-                  { brandName: site || undefined },
-                ),
-              gate.phoneNumber,
-            );
+            await closeStreamsAndEmailRoleChange(gate.phoneNumber, target, session.user, nextRole);
             changes.push(`role to ${roleText(nextRole)}`);
           }
           if (hasEmail) changes.push(nextEmail ? 'email' : 'cleared email');

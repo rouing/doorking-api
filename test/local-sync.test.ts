@@ -3815,3 +3815,220 @@ test(
       { localSyncLeaseMs: 200 },
     ),
 );
+
+test(
+  'lease expiry waits for durable gate_jobs release before failing, blocks completing, and lets a waiting begin succeed',
+  { timeout: 60000 },
+  () =>
+    withServer(
+      async ({ app, store, call }) => {
+        const phone = '2145550398';
+        await dk.registerGate(
+          store,
+          {
+            phoneNumber: phone,
+            masterCode: '1234',
+            dksUser: '',
+            dksPassword: '',
+            systemFamily: 'series30',
+            connType: 'local_serial',
+            serialBaud: 19200,
+          },
+          'admin',
+        );
+        const G = `/api/gates/${phone}`;
+        const db = store.db;
+        const origQuery = db.query.bind(db);
+
+        // (a) Hold the durable UPDATE gate_jobs release AND the expiry handler's getGate lookup.
+        const b1 = await call('POST', `${G}/local-sync/begin`, { what: 'relays' });
+        assert.equal(b1.status, 200);
+        const l1 = String(b1.body.leaseId);
+        const job1Id = String((await call('GET', `${G}/job`)).body.id);
+
+        const seenEvents: Array<{ id?: string; state: string; error?: string }> = [];
+        const unsub = modsOf(app).context.gateEvents.subscribe(phone, (ev) => {
+          if (ev.type === 'job') {
+            seenEvents.push({
+              id: ev.job.id,
+              state: ev.job.state,
+              error: ev.job.error,
+            });
+          }
+        });
+        const { promise: releaseHeld, resolve: markHeld } = Promise.withResolvers<void>();
+        const { promise: releaseGate, resolve: releaseDb } = Promise.withResolvers<void>();
+        const { promise: getGateHeld, resolve: markGetGateHeld } = Promise.withResolvers<void>();
+        const { promise: getGateGo, resolve: releaseGetGate } = Promise.withResolvers<void>();
+        let heldReleaseOnce = false;
+        let armedGetGate = false;
+        let heldGetGateOnce = false;
+        db.query = async (sql, params) => {
+          const text = typeof sql === 'string' ? sql : '';
+          if (
+            !heldReleaseOnce &&
+            /^UPDATE gate_jobs\s+SET state = \$2, updated_at = now\(\), locked_until = NULL, locked_by = NULL/.test(
+              text.trim(),
+            )
+          ) {
+            heldReleaseOnce = true;
+            markHeld();
+            await releaseGate;
+          }
+          if (armedGetGate && !heldGetGateOnce && /FROM managed_gates/i.test(text)) {
+            heldGetGateOnce = true;
+            markGetGateHeld();
+            await getGateGo;
+          }
+          return origQuery.call(db, sql, params);
+        };
+        try {
+          await releaseHeld;
+
+          // Before durable release finishes: GET /job stays running and no failed SSE event fires.
+          const midJob = await call('GET', `${G}/job`);
+          assert.equal(midJob.status, 200);
+          assert.equal(midJob.body.state, 'running');
+          assert.equal(seenEvents.filter((e) => e.state === 'failed').length, 0);
+
+          // Concurrent complete/abort on the expiring lease are refused with 404 (no interleaving).
+          const lateEvent = await call('POST', `${G}/local-sync/relay-event`, {
+            leaseId: l1,
+            relay: 1,
+            on: true,
+            command: 'M',
+            codes: Array.from({ length: 19 }, (_, relay) => (relay === 1 ? '1' : '0')).join(''),
+          });
+          assert.equal(lateEvent.status, 404);
+          const lateAbort = await call('DELETE', `${G}/local-sync/${l1}`, {});
+          assert.equal(lateAbort.status, 404);
+
+          // Release DB so leaseExpiryHandler enters getGate before any successor begin starts.
+          armedGetGate = true;
+          releaseDb();
+          await getGateHeld;
+          // Start a brand-new begin while failed.lease is already deleted and getGate is held:
+          // it must block on the phone-keyed expiry barrier instead of publishing running first.
+          const nextBeginPromise = call('POST', `${G}/local-sync/begin`, { what: 'relays' });
+          await new Promise((r) => setTimeout(r, 25));
+          // While getGate is held, neither failed nor the successor's running event has fired.
+          assert.equal(seenEvents.length, 0, JSON.stringify(seenEvents));
+
+          releaseGetGate();
+          const nextBegin = await nextBeginPromise;
+          assert.equal(nextBegin.status, 200, JSON.stringify(nextBegin.body));
+          const job2Id = String((await call('GET', `${G}/job`)).body.id);
+          assert.notEqual(job2Id, job1Id);
+
+          // Strictly old failed (original job id) first, then new running (successor job id).
+          const deadline = Date.now() + 2000;
+          while (seenEvents.length < 2 && Date.now() < deadline) {
+            await new Promise((r) => setTimeout(r, 5));
+          }
+          await new Promise((r) => setTimeout(r, 25));
+          assert.equal(seenEvents.length, 2, JSON.stringify(seenEvents));
+          assert.equal(seenEvents[0]?.state, 'failed');
+          assert.equal(seenEvents[0]?.id, job1Id);
+          assert.match(String(seenEvents[0]?.error), /timed out/i);
+          assert.equal(seenEvents[1]?.state, 'running');
+          assert.equal(seenEvents[1]?.id, job2Id);
+
+          assert.equal(
+            (await call('DELETE', `${G}/local-sync/${String(nextBegin.body.leaseId)}`, {})).status,
+            200,
+          );
+        } finally {
+          releaseDb();
+          releaseGetGate();
+          db.query = origQuery;
+          unsub();
+        }
+
+        // (b) A failing getGate lookup in leaseExpiryHandler still emits failed from the explicit snapshot.
+        const gateFailEvents: Array<{ id?: string; state: string; error?: string }> = [];
+        const b2 = await call('POST', `${G}/local-sync/begin`, { what: 'relays' });
+        assert.equal(b2.status, 200);
+        const job2FailId = String((await call('GET', `${G}/job`)).body.id);
+        const gateFailUnsub = modsOf(app).context.gateEvents.subscribe(phone, (ev) => {
+          if (ev.type === 'job') {
+            gateFailEvents.push({ id: ev.job.id, state: ev.job.state, error: ev.job.error });
+          }
+        });
+        let releaseSeenFor2 = false;
+        let failedGetGateOnce = false;
+        db.query = async (sql, params) => {
+          const text = typeof sql === 'string' ? sql : '';
+          if (
+            /^UPDATE gate_jobs\s+SET state = \$2, updated_at = now\(\), locked_until = NULL, locked_by = NULL/.test(
+              text.trim(),
+            )
+          ) {
+            releaseSeenFor2 = true;
+          } else if (releaseSeenFor2 && !failedGetGateOnce && /FROM managed_gates/i.test(text)) {
+            failedGetGateOnce = true;
+            throw new Error('simulated getGate failure during expiry');
+          }
+          return origQuery.call(db, sql, params);
+        };
+        try {
+          const deadline = Date.now() + 3000;
+          while (!gateFailEvents.some((e) => e.state === 'failed') && Date.now() < deadline) {
+            await new Promise((r) => setTimeout(r, 10));
+          }
+          assert.equal(failedGetGateOnce, true);
+          assert.equal(gateFailEvents[0]?.state, 'failed');
+          assert.equal(gateFailEvents[0]?.id, job2FailId);
+          assert.match(String(gateFailEvents[0]?.error), /timed out/i);
+
+          const bAfter = await call('POST', `${G}/local-sync/begin`, { what: 'relays' });
+          assert.equal(bAfter.status, 200, JSON.stringify(bAfter.body));
+          assert.equal(
+            (await call('DELETE', `${G}/local-sync/${String(bAfter.body.leaseId)}`, {})).status,
+            200,
+          );
+        } finally {
+          db.query = origQuery;
+          gateFailUnsub();
+        }
+
+        // (c) A failing durable UPDATE gate_jobs release still transitions the expired lease to failed.
+        const failedEvents: Array<{ id?: string; state: string; error?: string }> = [];
+        const b3 = await call('POST', `${G}/local-sync/begin`, { what: 'relays' });
+        assert.equal(b3.status, 200);
+        const job3Id = String((await call('GET', `${G}/job`)).body.id);
+        const failUnsub = modsOf(app).context.gateEvents.subscribe(phone, (ev) => {
+          if (ev.type === 'job' && ev.job.state === 'failed') {
+            failedEvents.push({ id: ev.job.id, state: ev.job.state, error: ev.job.error });
+          }
+        });
+        let failedReleaseOnce = false;
+        db.query = async (sql, params) => {
+          const text = typeof sql === 'string' ? sql : '';
+          if (
+            !failedReleaseOnce &&
+            /^UPDATE gate_jobs\s+SET state = \$2, updated_at = now\(\), locked_until = NULL, locked_by = NULL/.test(
+              text.trim(),
+            )
+          ) {
+            failedReleaseOnce = true;
+            throw new Error('simulated gate_jobs release failure');
+          }
+          return origQuery.call(db, sql, params);
+        };
+        try {
+          const deadline = Date.now() + 3000;
+          while (failedEvents.length === 0 && Date.now() < deadline) {
+            await new Promise((r) => setTimeout(r, 10));
+          }
+          assert.equal(failedReleaseOnce, true);
+          assert.equal(failedEvents.length, 1);
+          assert.equal(failedEvents[0]?.id, job3Id);
+          assert.match(String(failedEvents[0]?.error), /timed out/i);
+        } finally {
+          db.query = origQuery;
+          failUnsub();
+        }
+      },
+      { localSyncLeaseMs: 200 },
+    ),
+);

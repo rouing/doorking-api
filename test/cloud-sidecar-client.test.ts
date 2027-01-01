@@ -246,6 +246,7 @@ test('covers health, discover, preflight, apply, transmit, status, projection, a
         binding: BINDING,
         owners: [],
         steps: [],
+        transferMode: 'delta',
         stepTimeoutMs: 60_000,
         grantUntil: deadline,
       });
@@ -260,6 +261,7 @@ test('covers health, discover, preflight, apply, transmit, status, projection, a
         binding: BINDING,
         owners: [],
         steps: [],
+        transferMode: 'delta',
         stepTimeoutMs: 60_000,
         grantUntil: deadline.getTime(),
       });
@@ -345,6 +347,7 @@ test('retries identical staged commands after lost response and returns advanced
         binding: BINDING,
         owners: [],
         steps: [],
+        transferMode: 'delta',
         stepTimeoutMs: 60_000,
         grantUntil: deadline,
       });
@@ -391,6 +394,7 @@ test('404 on operation-scoped endpoints is reported as lost state, not ordinary 
             binding: BINDING,
             owners: [],
             steps: [],
+            transferMode: 'full',
             stepTimeoutMs: 60_000,
             grantUntil: deadline,
           }),
@@ -792,6 +796,7 @@ test('BB-1/AA-1/Z-1: startCardNotes, getCardNotes, and renewLease enforce grantU
             binding: BINDING,
             owners: [],
             steps: [],
+            transferMode: 'delta',
             stepTimeoutMs: 0,
             grantUntil,
           }),
@@ -1109,6 +1114,7 @@ test('http-contract.json: replays every recorded response, matches request shape
               binding: BINDING,
               owners,
               steps,
+              transferMode: 'delta',
               stepTimeoutMs: 60_000,
               grantUntil: now + 430_000,
             });

@@ -245,7 +245,10 @@ test(
     const req = {
       headers: { authorization: `Bearer ${auth.NATIVE_SESSION_PREFIX}${token}` },
     } as Parameters<typeof auth.verifySseAuth>[0];
-    const gate = { phoneNumber: GATE_A.phoneNumber } as Parameters<typeof auth.verifySseAuth>[1];
+    const gate = {
+      phoneNumber: GATE_A.phoneNumber,
+      role: 'admin',
+    } as Parameters<typeof auth.verifySseAuth>[1];
 
     const denied = await auth.verifySseAuth(req, gate, async () => {
       throw dk.httpError('Access revoked', 403);
@@ -260,5 +263,12 @@ test(
         }),
       /connection reset/,
     );
+
+    // Role changed since stream open must fail closed without waiting for verifyAccess.
+    const changedGate = {
+      phoneNumber: GATE_A.phoneNumber,
+      role: 'readonly',
+    } as Parameters<typeof auth.verifySseAuth>[1];
+    assert.equal(await auth.verifySseAuth(req, changedGate), false);
   }),
 );

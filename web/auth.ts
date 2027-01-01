@@ -21,6 +21,16 @@ export function hasStrongStepUp(
   if (session.mcpGrant) return Boolean(session.strongAt);
   return Boolean(session.strongAt && session.strongAt + stepUpMs > now);
 }
+
+/** Returns whether `session` is a signed-in human gate admin (never an API key or MCP grant). */
+export function isHumanGateAdmin(session: Session, gate: Pick<Gate, 'role'>): boolean {
+  return (
+    gate.role === 'admin' &&
+    !session.apiKey &&
+    !session.mcpGrant &&
+    session.oauthClientType !== 'mcp'
+  );
+}
 import type { Gate, GateSseEvent, Reply, Session } from './context.ts';
 import type { ContextModule } from './context.ts';
 import { logger } from '../src/logging.ts';
@@ -750,19 +760,21 @@ export function createAuth(deps: ContextModule, listeningPort = () => deps.PORT)
         if (!token) return false;
         if (!token.startsWith(NATIVE_SESSION_PREFIX)) {
           const apiKey = await dk.findApiKey(store, token);
-          if (!apiKey || apiKey.phone !== gate.phoneNumber) return false;
+          if (!apiKey || apiKey.phone !== gate.phoneNumber || apiKey.role !== gate.role) {
+            return false;
+          }
           return !requireStaff || apiKey.role !== 'resident';
         }
         const nativeSession = await sessionFromToken(token.slice(NATIVE_SESSION_PREFIX.length));
         if (!nativeSession || nativeSession.oauthClientType === 'mcp') return false;
         const role = await dk.accessOf(store, gate.phoneNumber, nativeSession.user);
-        if (!role || (requireStaff && role === 'resident')) return false;
+        if (!role || role !== gate.role || (requireStaff && role === 'resident')) return false;
         return verifyAccess ? await verifyAccess() : true;
       }
       const cookieSession = await currentSession(req);
       if (!cookieSession) return false;
       const role = await dk.accessOf(store, gate.phoneNumber, cookieSession.user);
-      if (!role || (requireStaff && role === 'resident')) return false;
+      if (!role || role !== gate.role || (requireStaff && role === 'resident')) return false;
       return verifyAccess ? await verifyAccess() : true;
     } catch (err) {
       const status = err && typeof err === 'object' && 'status' in err ? Number(err.status) : 0;

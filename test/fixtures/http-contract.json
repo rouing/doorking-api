@@ -990,6 +990,7 @@
             }
           }
         ],
+        "transferMode": "delta",
         "stepTimeoutMs": 60000,
         "grantUntil": 1798589230000
       },
@@ -1072,6 +1073,7 @@
             }
           }
         ],
+        "transferMode": "delta",
         "stepTimeoutMs": 60000,
         "grantUntil": 1798588979999
       },
@@ -1158,6 +1160,7 @@
             }
           }
         ],
+        "transferMode": "delta",
         "stepTimeoutMs": 60000,
         "grantUntil": 1798589230000
       },
@@ -1814,6 +1817,7 @@
             }
           }
         ],
+        "transferMode": "delta",
         "stepTimeoutMs": 60000,
         "grantUntil": 1798589170000
       },

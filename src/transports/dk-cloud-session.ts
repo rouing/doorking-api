@@ -176,6 +176,7 @@ export interface CloudOperationSession {
       binding: GateBinding;
       owners: PlannedOwnerBefore[];
       steps: CloudStep[];
+      transferMode: 'delta' | 'full';
       stepTimeoutMs: number;
       grantUntil: number;
     },

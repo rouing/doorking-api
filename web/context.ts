@@ -182,9 +182,11 @@ export interface JobState {
   finishedAt?: Date;
   log: string[];
   error?: string;
+  adminError?: string;
   errorCode?: JobErrorCode;
   recovery?: CloudRecoveryAction;
   conflicts?: CloudConflictItem[];
+  adminConflicts?: CloudConflictItem[];
   adding?: boolean;
   localSync?: boolean;
   lease?: LocalSyncLease;

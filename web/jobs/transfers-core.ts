@@ -25,7 +25,12 @@ import type { SnapshotsModule } from '../snapshots.ts';
 import type { WebhooksModule } from '../webhooks.ts';
 import { logger, withLogContext } from '../../src/logging.ts';
 import type { AlexaNotifier } from './alexa-notifier.ts';
-import { DELETING_GATE_TEXT, type AccountHold, type LockManager } from './lock-manager.ts';
+import {
+  DELETING_GATE_TEXT,
+  EXPIRY_RELEASE_TIMEOUT_MS,
+  type AccountHold,
+  type LockManager,
+} from './lock-manager.ts';
 
 export interface ClaimOwner {
   signal: AbortSignal;
@@ -134,15 +139,27 @@ export function createTransfersCore(
     return isBridgeOffline(deps, gate);
   }
 
-  function publicJobFor(gate: Gate): JobEventPayload {
-    const { account: _account, lease: _lease, ...job } = currentJob(gate.phoneNumber);
-    const { percent, phase } = getPullSend().jobStatusFor(gate);
-    if (job.state !== 'idle' && !job.adding) {
-      return {
-        ...job,
-        percent: job.state === 'running' ? percent : null,
-        phase: job.state === 'running' ? phase : null,
-      };
+  function publicJobSnapshot(
+    source: JobState,
+    status: PortalStatus,
+    options?: { isAdmin?: boolean },
+  ): JobEventPayload {
+    const { account: _account, lease: _lease, adminError, adminConflicts, ...job } = source;
+    const isAdmin = options?.isAdmin === true;
+    return {
+      ...job,
+      ...(isAdmin && adminError !== undefined ? { error: adminError } : {}),
+      ...(isAdmin && adminConflicts?.length ? { conflicts: adminConflicts } : {}),
+      percent: job.state === 'running' ? status.percent : null,
+      phase: job.state === 'running' ? status.phase : null,
+    };
+  }
+
+  function publicJobFor(gate: Gate, options?: { isAdmin?: boolean }): JobEventPayload {
+    const current = currentJob(gate.phoneNumber);
+    const status = getPullSend().jobStatusFor(gate);
+    if (current.state !== 'idle' && !current.adding) {
+      return publicJobSnapshot(current, status, options);
     }
     const busyNow = accountBusyLocal(gate);
     const showStatus = busyNow || bridgeOffline(gate);
@@ -150,8 +167,8 @@ export function createTransfersCore(
       state: 'idle',
       log: [],
       busyElsewhere: busyNow,
-      percent: showStatus ? percent : null,
-      phase: showStatus ? phase : null,
+      percent: showStatus ? status.percent : null,
+      phase: showStatus ? status.phase : null,
       ...(bridgeOffline(gate) ? { linkOffline: true as const } : {}),
     };
   }
@@ -272,12 +289,38 @@ export function createTransfersCore(
     return finalOutcome.value;
   }
 
-  setLeaseExpiryHandler((phone, failedJob, expiredLease) => {
+  setLeaseExpiryHandler(async (phone, failedJob, expiredLease) => {
+    let rec: dk.GateRecord | null = null;
+    let getGateTimer: ReturnType<typeof setTimeout> | undefined;
+    const gateRead = dk.getGate(store, phone).catch((err: unknown) => {
+      logger('gate')
+        .error`Gate ${phone}: expired lease gate lookup failed: ${(err as Error).message}`;
+      return null;
+    });
+    try {
+      rec = await Promise.race([
+        gateRead,
+        new Promise<null>((resolve) => {
+          getGateTimer = setTimeout(() => resolve(null), EXPIRY_RELEASE_TIMEOUT_MS);
+          getGateTimer.unref();
+        }),
+      ]);
+    } finally {
+      if (getGateTimer) clearTimeout(getGateTimer);
+    }
+    // Always publish from the explicit failedJob snapshot (never re-read currentJob), even if
+    // getGate failed, returned null, or timed out, so old-failed strictly precedes new-running.
+    const status: PortalStatus = rec
+      ? getPullSend().jobStatusFor(asGate(rec, 'admin', expiredLease.actor))
+      : { available: true, percent: null, phase: null };
+    gateEvents.emit(phone, {
+      type: 'job',
+      job: publicJobSnapshot(failedJob, status),
+      status,
+    });
     trackWork(
       (async () => {
         try {
-          const rec = await dk.getGate(store, phone);
-          if (rec) emitJobAndStatus(asGate(rec, 'admin', expiredLease.actor));
           const tag = localSyncTag(rec);
           logger('gate')
             .warn`Gate ${phone}: local RS-232 ${expiredLease.what} timed out (phase=${expiredLease.phase}, actor=${expiredLease.actor})`;
@@ -475,21 +518,30 @@ export function createTransfersCore(
                   code?: string;
                   recovery?: JobState['recovery'];
                   conflicts?: JobState['conflicts'];
+                  adminMessage?: string;
+                  adminConflicts?: JobState['conflicts'];
                 })
               | null,
           (err: Error) => {
-            const { status, code, recovery, conflicts } = err as {
+            const { status, code, recovery, conflicts, adminMessage, adminConflicts } = err as {
               status?: number;
               code?: string;
               recovery?: JobState['recovery'];
               conflicts?: unknown;
+              adminMessage?: string;
+              adminConflicts?: unknown;
             };
             const safeConflicts = dk.sanitizeConflicts(conflicts);
+            const safeAdminConflicts = dk.sanitizeConflicts(adminConflicts);
             const safe = Object.assign(new Error(dk.scrubLinkTargets(err.message)), {
               status,
               code,
               ...(recovery && { recovery }),
               ...(safeConflicts.length > 0 && { conflicts: safeConflicts }),
+              ...(typeof adminMessage === 'string' && {
+                adminMessage: dk.scrubLinkTargets(adminMessage),
+              }),
+              ...(safeAdminConflicts.length > 0 && { adminConflicts: safeAdminConflicts }),
             });
             log(`Error: ${safe.message}`);
             return safe;
@@ -499,19 +551,23 @@ export function createTransfersCore(
           let added = true;
           let nextState: 'done' | 'failed';
           let nextError: string | undefined;
+          let nextAdminError: string | undefined;
           let nextErrorCode: JobState['errorCode'];
           let nextRecovery: JobState['recovery'];
           let nextConflicts: JobState['conflicts'];
+          let nextAdminConflicts: JobState['conflicts'];
           if (info.adding) {
             added = await getPullSend().finishAdding(gate, job, pullErr, log);
             nextState = added ? 'done' : 'failed';
           } else if (pullErr) {
             nextError = pullErr.message;
+            if (pullErr.adminMessage !== undefined) nextAdminError = pullErr.adminMessage;
             if (dk.isAllowedJobErrorCode(pullErr.code)) {
               nextErrorCode = pullErr.code;
             }
             if (pullErr.recovery) nextRecovery = pullErr.recovery;
             if (pullErr.conflicts?.length) nextConflicts = pullErr.conflicts;
+            if (pullErr.adminConflicts?.length) nextAdminConflicts = pullErr.adminConflicts;
             nextState = 'failed';
           } else {
             nextState = 'done';
@@ -522,9 +578,11 @@ export function createTransfersCore(
           try {
             await release(nextState);
             if (nextError !== undefined) job.error = nextError;
+            if (nextAdminError !== undefined) job.adminError = nextAdminError;
             if (nextErrorCode !== undefined) job.errorCode = nextErrorCode;
             if (nextRecovery !== undefined) job.recovery = nextRecovery;
             if (nextConflicts !== undefined) job.conflicts = nextConflicts;
+            if (nextAdminConflicts !== undefined) job.adminConflicts = nextAdminConflicts;
             job.state = nextState;
             const finishedAt = new Date();
             job.finishedAt = finishedAt;
