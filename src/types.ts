@@ -233,6 +233,8 @@ export interface GatePrefs {
   gateConfig?: Partial<GateConfig>;
   features?: Partial<GateFeatures>;
   tracker?: Partial<GateTracker>;
+  /** Set when a save or undo changes canonical Tracker intent; cleared on matching verified send or when tracker is unset. */
+  trackerUnsent?: true;
   /** Building manager / HOA phone number pre-filled on resident instructions PDF and welcome messages. */
   adminPhone?: string;
   /** When true, every admin action on this gate requires a recent passkey or MFA SSO confirmation. */

@@ -382,6 +382,7 @@ async function cloudPendingFlags(
     overlayEnabled: true,
     supportsTracker: caps.supportsTracker,
     savedTracker: trackerIntentFromPrefs(prefs),
+    trackerUnsent: prefs?.trackerUnsent === true,
   });
   return {
     portalReconcilePending: pending.portalReconcilePending,

@@ -175,6 +175,7 @@ export interface SendDiffHashInput {
     | 'savedTracker'
     | 'lastVerifiedTracker'
     | 'latestWriterStatus'
+    | 'nonBinaryPending'
   >;
 }
 
@@ -250,7 +251,9 @@ export function computeLoginRevision(
  * Excludes synthesized read-time defaults (such as 1812 effective relay labels from working files).
  */
 export function computePrefsRevision(secretKey: Buffer, prefs: GatePrefs): string {
-  return computeKeyedHash(secretKey, 'prefs-revision-v1', prefs);
+  const revisionPrefs = { ...prefs };
+  delete revisionPrefs.trackerUnsent;
+  return computeKeyedHash(secretKey, 'prefs-revision-v1', revisionPrefs);
 }
 
 /**
@@ -308,6 +311,7 @@ export function computeSendDiffHash(secretKey: Buffer, input: SendDiffHashInput)
             nonBinaryIntent: input.cloud.savedTracker,
             lastVerifiedTracker: input.cloud.lastVerifiedTracker,
             latestWriterStatus: input.cloud.latestWriterStatus,
+            nonBinaryPending: input.cloud.nonBinaryPending,
           },
         }
       : {}),
@@ -319,15 +323,28 @@ export function computeSendDiffHash(secretKey: Buffer, input: SendDiffHashInput)
 export function appendTrackerPreviewRow(
   changes: SendChange[],
   cloud:
-    Pick<CloudSendMeta, 'nonBinaryPending' | 'lastVerifiedTracker' | 'savedTracker'> | undefined,
+    | Pick<
+        CloudSendMeta,
+        | 'nonBinaryPending'
+        | 'lastVerifiedTracker'
+        | 'savedTracker'
+        | 'repairTrackerTarget'
+        | 'latestWriterStatus'
+      >
+    | undefined,
 ): SendChange[] {
-  if (!cloud?.nonBinaryPending || !cloud.savedTracker) return changes;
+  const toTracker = cloud?.savedTracker ?? cloud?.repairTrackerTarget ?? null;
+  if (!cloud?.nonBinaryPending || !toTracker) return changes;
   const formatTracker = (
     t: { enabled: boolean; tracker1: boolean; tracker2: boolean } | null,
   ): string =>
     t
-      ? `Enabled: ${t.enabled ? 'On' : 'Off'}, Tracker 1: ${t.tracker1 ? 'On' : 'Off'}, Tracker 2: ${t.tracker2 ? 'On' : 'Off'}`
-      : 'Unverified';
+      ? t.enabled
+        ? `Enabled: On, Tracker 1: ${t.tracker1 ? 'On' : 'Off'}, Tracker 2: ${t.tracker2 ? 'On' : 'Off'}`
+        : 'Off'
+      : 'Not checked yet';
+  const fromTracker =
+    cloud.latestWriterStatus === 'partial_apply' ? null : cloud.lastVerifiedTracker;
   return [
     ...changes,
     {
@@ -337,8 +354,8 @@ export function appendTrackerPreviewRow(
       fields: [
         {
           field: 'Tracker',
-          from: formatTracker(cloud.lastVerifiedTracker),
-          to: formatTracker(cloud.savedTracker),
+          from: formatTracker(fromTracker),
+          to: formatTracker(toTracker),
         },
       ],
     },

@@ -3834,20 +3834,111 @@ test(
       prevTime2: '12',
     });
 
-    // Tracker off at the gate level: 12 back, nothing remembered.
+    // Tracker off at the gate level: 12 back, child switches preserved for re-enable.
     assert.strictEqual((await put({ enabled: false, tracker1: true, tracker2: true })).status, 200);
     assert.deepStrictEqual(await relayTimes(), ['7', '12']);
-    assert.deepStrictEqual(await stored(), { enabled: false, tracker1: false, tracker2: false });
+    assert.deepStrictEqual(await stored(), { enabled: false, tracker1: true, tracker2: true });
+
+    // Saving off without touching children keeps hidden switches and prevTime values intact and does not set trackerUnsent.
+    await dk.setPrefs(store, GATE_A.phoneNumber, {
+      tracker: { enabled: false, tracker1: false, tracker2: true, prevTime2: '1' },
+      trackerUnsent: undefined,
+    });
+    const hiddenSave = await put({ enabled: false });
+    assert.strictEqual(hiddenSave.status, 200);
+    assert.strictEqual('trackerUnsent' in hiddenSave.body, false);
+    assert.strictEqual((await dk.getPrefs(store, GATE_A.phoneNumber)).trackerUnsent, undefined);
+    assert.deepStrictEqual(await stored(), {
+      enabled: false,
+      tracker1: false,
+      tracker2: true,
+      prevTime2: '1',
+    });
+
+    // Hidden-only child change while master is off does not set trackerUnsent.
+    const hiddenChildSave = await put({ tracker2: false });
+    assert.strictEqual(hiddenChildSave.status, 200);
+    assert.strictEqual((await dk.getPrefs(store, GATE_A.phoneNumber)).trackerUnsent, undefined);
+    assert.strictEqual((await put({ tracker2: true })).status, 200);
+    assert.strictEqual((await dk.getPrefs(store, GATE_A.phoneNumber)).trackerUnsent, undefined);
+
+    // Switching master back on restores the hidden child switch, remembers live strike time (12), and sets trackerUnsent.
+    const revBeforeFlag = String((await call('GET', `${G}/prefs`, { cookie })).body.revision);
+    const onAgain = await put({ enabled: true });
+    assert.strictEqual(onAgain.status, 200);
+    assert.strictEqual('trackerUnsent' in onAgain.body, false);
+    assert.strictEqual((await dk.getPrefs(store, GATE_A.phoneNumber)).trackerUnsent, true);
+    assert.deepStrictEqual(await stored(), {
+      enabled: true,
+      tracker1: false,
+      tracker2: true,
+      prevTime2: '12',
+    });
+
+    // Going back (On -> Off -> On) keeps trackerUnsent because the portal state is unknown until a verified send.
+    assert.strictEqual((await put({ enabled: false })).status, 200);
+    assert.strictEqual((await dk.getPrefs(store, GATE_A.phoneNumber)).trackerUnsent, true);
+    assert.strictEqual((await put({ enabled: true })).status, 200);
+    assert.strictEqual((await dk.getPrefs(store, GATE_A.phoneNumber)).trackerUnsent, true);
+
+    // Explicit unset -> Off sets trackerUnsent, and undoing the first save (back to unset) clears it.
+    await dk.setPrefs(store, GATE_A.phoneNumber, {
+      tracker: undefined,
+      trackerUnsent: undefined,
+    });
+    const firstOff = await put({ enabled: false });
+    assert.strictEqual(firstOff.status, 200);
+    assert.strictEqual((await dk.getPrefs(store, GATE_A.phoneNumber)).trackerUnsent, true);
+    assert.notEqual(firstOff.body.revision, revBeforeFlag);
+    const hist = await dk.listHistory(store, GATE_A.phoneNumber);
+    const firstOffEvent = hist.find((e) => e.summary === 'Changed Tracker');
+    assert.ok(firstOffEvent);
+    const undone = await call('POST', `${G}/history/${firstOffEvent.id}/revert`, {
+      cookie,
+      body: {},
+    });
+    assert.strictEqual(undone.status, 200);
+    assert.strictEqual((await dk.getPrefs(store, GATE_A.phoneNumber)).tracker, undefined);
+    assert.strictEqual((await dk.getPrefs(store, GATE_A.phoneNumber)).trackerUnsent, undefined);
+
+    // unset -> On -> Off keeps trackerUnsent set.
+    assert.strictEqual((await put({ enabled: true })).status, 200);
+    assert.strictEqual((await dk.getPrefs(store, GATE_A.phoneNumber)).trackerUnsent, true);
+    assert.strictEqual((await put({ enabled: false })).status, 200);
+    assert.strictEqual((await dk.getPrefs(store, GATE_A.phoneNumber)).trackerUnsent, true);
   }),
 );
 
 test(
-  'Tracker: partial one-switch PUT /prefs derives enabled and preserves the other switch in both orders',
+  'Tracker: partial one-switch PUT /prefs preserves enabled and the other switch',
   withServer(async ({ store, call }) => {
     const { relayTimes, put, settings, stored } = await trackerGate(store, call);
     assert.strictEqual((await settings({ relay1Time: '7', relay2Time: '12' })).status, 200);
 
-    // Order A: turn tracker1 on, then tracker2 on (omitting enabled).
+    // Master off with hidden tracker2: { tracker1: false } keeps master off and strike times untouched.
+    await dk.setPrefs(store, GATE_A.phoneNumber, {
+      tracker: { enabled: false, tracker1: false, tracker2: true, prevTime2: '1' },
+    });
+    const hiddenRes = await put({ tracker1: false });
+    assert.strictEqual(hiddenRes.status, 200);
+    assert.deepStrictEqual(hiddenRes.body.tracker, {
+      enabled: false,
+      tracker1: false,
+      tracker2: true,
+    });
+    assert.deepStrictEqual(await relayTimes(), ['7', '12']);
+    assert.deepStrictEqual(await stored(), {
+      enabled: false,
+      tracker1: false,
+      tracker2: true,
+      prevTime2: '1',
+    });
+
+    // Master on: toggle tracker1 and tracker2 without enabled; master stays on even when both children turn off.
+    assert.strictEqual(
+      (await put({ enabled: true, tracker1: false, tracker2: false })).status,
+      200,
+    );
     const a1 = await put({ tracker1: true });
     assert.strictEqual(a1.status, 200);
     assert.deepStrictEqual(a1.body.tracker, { enabled: true, tracker1: true, tracker2: false });
@@ -3857,6 +3948,7 @@ test(
       tracker1: true,
       tracker2: false,
       prevTime1: '7',
+      prevTime2: '1',
     });
 
     const a2 = await put({ tracker2: true });
@@ -3871,7 +3963,6 @@ test(
       prevTime2: '12',
     });
 
-    // Turn tracker1 off alone: enabled stays true (tracker2 is still on), relay 1 restored, relay 2 untouched.
     const a3 = await put({ tracker1: false });
     assert.strictEqual(a3.status, 200);
     assert.deepStrictEqual(a3.body.tracker, { enabled: true, tracker1: false, tracker2: true });
@@ -3883,32 +3974,11 @@ test(
       prevTime2: '12',
     });
 
-    // Turn tracker2 off alone: enabled becomes false because both switches are now off.
     const a4 = await put({ tracker2: false });
     assert.strictEqual(a4.status, 200);
-    assert.deepStrictEqual(a4.body.tracker, { enabled: false, tracker1: false, tracker2: false });
+    assert.deepStrictEqual(a4.body.tracker, { enabled: true, tracker1: false, tracker2: false });
     assert.deepStrictEqual(await relayTimes(), ['7', '12']);
-    assert.deepStrictEqual(await stored(), { enabled: false, tracker1: false, tracker2: false });
-
-    // Order B: turn tracker2 on, then tracker1 on (omitting enabled).
-    const b1 = await put({ tracker2: true });
-    assert.strictEqual(b1.status, 200);
-    assert.deepStrictEqual(b1.body.tracker, { enabled: true, tracker1: false, tracker2: true });
-    assert.deepStrictEqual(await relayTimes(), ['7', '0']);
-    const b2 = await put({ tracker1: true });
-    assert.strictEqual(b2.status, 200);
-    assert.deepStrictEqual(b2.body.tracker, { enabled: true, tracker1: true, tracker2: true });
-    assert.deepStrictEqual(await relayTimes(), ['0', '0']);
-
-    // Turn tracker2 off first, then tracker1 off: enabled stays true until the last switch turns off.
-    const b3 = await put({ tracker2: false });
-    assert.strictEqual(b3.status, 200);
-    assert.deepStrictEqual(b3.body.tracker, { enabled: true, tracker1: true, tracker2: false });
-    assert.deepStrictEqual(await relayTimes(), ['0', '12']);
-    const b4 = await put({ tracker1: false });
-    assert.strictEqual(b4.status, 200);
-    assert.deepStrictEqual(b4.body.tracker, { enabled: false, tracker1: false, tracker2: false });
-    assert.deepStrictEqual(await relayTimes(), ['7', '12']);
+    assert.deepStrictEqual(await stored(), { enabled: true, tracker1: false, tracker2: false });
 
     // Explicit enabled: false still overrides a switch sent in the same body.
     assert.strictEqual((await put({ tracker1: true })).status, 200);
@@ -3916,12 +3986,16 @@ test(
     assert.strictEqual(explicitOff.status, 200);
     assert.deepStrictEqual(explicitOff.body.tracker, {
       enabled: false,
-      tracker1: false,
-      tracker2: false,
+      tracker1: true,
+      tracker2: true,
     });
     assert.deepStrictEqual(await relayTimes(), ['7', '12']);
 
-    // Concurrent single-switch updates both survive.
+    // Concurrent single-switch updates both survive when master is on.
+    assert.strictEqual(
+      (await put({ enabled: true, tracker1: false, tracker2: false })).status,
+      200,
+    );
     const [c1, c2] = await Promise.all([put({ tracker1: true }), put({ tracker2: true })]);
     assert.strictEqual(c1.status, 200);
     assert.strictEqual(c2.status, 200);
@@ -3993,7 +4067,7 @@ test(
     );
     assert.deepStrictEqual(await stored(), { enabled: true, tracker1: true, tracker2: true });
     assert.strictEqual((await put({ enabled: false })).status, 200);
-    assert.deepStrictEqual(await stored(), { enabled: false, tracker1: false, tracker2: false });
+    assert.deepStrictEqual(await stored(), { enabled: false, tracker1: true, tracker2: true });
     await assert.rejects(
       () => dk.readCacheFiles(store, GATE_A.phoneNumber),
       (e: unknown) => errOf(e).status === 404,
@@ -4161,7 +4235,7 @@ test(
     assert.strictEqual((await settings({ relay2Time: '20' })).status, 200);
     assert.strictEqual((await put({ enabled: false })).status, 200);
     assert.deepStrictEqual(await relayTimes(), ['7', '20']);
-    assert.deepStrictEqual(await stored(), { enabled: false, tracker1: false, tracker2: false });
+    assert.deepStrictEqual(await stored(), { enabled: false, tracker1: true, tracker2: true });
   }),
 );
 

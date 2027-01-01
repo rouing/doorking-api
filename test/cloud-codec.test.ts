@@ -4,6 +4,8 @@ import fs from 'node:fs';
 import test from 'node:test';
 import { compactTrace, expandTrace, type CompactTraceFile } from './helpers/step-trace-format.ts';
 import { applyResidentEdit } from '../src/residents-edit.ts';
+import { computeNonBinaryPending } from '../src/cloud-operations.ts';
+import { appendTrackerPreviewRow } from '../web/jobs/helpers.ts';
 import {
   BOARD_MANAGED_CHECK_PULL_KEYS,
   BOARD_MANAGED_ONLY_KEYS,
@@ -1322,6 +1324,431 @@ test('Tracker on and off plan against hidden controls', () => {
     verifyPostApplyIntent(workOff, afterOff, { blankLevel: '1', vocab: CAPTURED_VOCAB }),
     { ok: true, conflicts: [] },
   );
+});
+
+test('Tracker off ignores stale child switches without altering saved prefs', () => {
+  const bBufs = makeEmptyBuffers(255);
+  const wBufs = makeEmptyBuffers(255);
+  writeResidentEntry(wBufs, 0, { code: '001', name: 'ALICE', phone: '5550100' });
+
+  const prefs = {
+    tracker: { enabled: false, tracker1: false, tracker2: true, prevTime2: '1' },
+  };
+  const verifiedOff: TrackerIntent = { enabled: false, tracker1: false, tracker2: false };
+  const base = projectBoardToCloudState(bBufs, decodeBoard(bBufs), { tracker: verifiedOff });
+  const working = projectBoardToCloudState(wBufs, decodeBoard(wBufs), prefs);
+  const portal = makeLivePortal({
+    trackerEnabled: false,
+    tracker1Enabled: false,
+    tracker2Enabled: false,
+  });
+  assert.equal(portal.relaysConfig.tracker1Available, false);
+  assert.equal(portal.relaysConfig.tracker2Available, false);
+
+  assert.deepEqual(trackerIntentFromPrefs(prefs), verifiedOff);
+  assert.deepEqual(prefs.tracker, {
+    enabled: false,
+    tracker1: false,
+    tracker2: true,
+    prevTime2: '1',
+  });
+
+  assert.equal(
+    checkPortalConflicts({
+      base,
+      working,
+      portal,
+      lastVerifiedTracker: verifiedOff,
+      trackerTarget: working.tracker,
+      blankLevel: '1',
+      vocab: CAPTURED_VOCAB,
+    }),
+    null,
+  );
+  const plan = planCloudSteps(base, working, portal, {
+    blankLevel: '1',
+    vocab: CAPTURED_VOCAB,
+    lastVerifiedTracker: verifiedOff,
+    trackerTarget: working.tracker,
+  });
+  assert.deepEqual(plan.blockers, []);
+  assert.deepEqual(
+    plan.steps.map((s) => s.kind),
+    ['add_resident'],
+  );
+  const after = assertAndApplySteps(portal, plan.steps);
+  assert.deepEqual(
+    verifyPostApplyIntent(working, after, {
+      blankLevel: '1',
+      vocab: CAPTURED_VOCAB,
+      trackerTarget: working.tracker,
+      preflightPortal: portal,
+      stepPlan: plan.steps,
+    }),
+    { ok: true, conflicts: [] },
+  );
+  assert.equal(
+    computeNonBinaryPending(working.tracker, null, {
+      overlayEnabled: true,
+      supportsTracker: true,
+    }),
+    false,
+  );
+  assert.equal(
+    computeNonBinaryPending(working.tracker, verifiedOff, {
+      overlayEnabled: true,
+      supportsTracker: true,
+    }),
+    false,
+  );
+  assert.deepEqual(
+    appendTrackerPreviewRow([], {
+      nonBinaryPending: false,
+      lastVerifiedTracker: null,
+      savedTracker: prefs.tracker,
+      latestWriterStatus: null,
+    }),
+    [],
+  );
+  assert.deepEqual(
+    appendTrackerPreviewRow([], {
+      nonBinaryPending: true,
+      lastVerifiedTracker: null,
+      savedTracker: prefs.tracker,
+      latestWriterStatus: null,
+    }),
+    [
+      {
+        key: 'tracker',
+        label: 'Tracker expansion switches',
+        change: 'changed',
+        fields: [{ field: 'Tracker', from: 'Not checked yet', to: 'Off' }],
+      },
+    ],
+  );
+  assert.deepEqual(
+    appendTrackerPreviewRow([], {
+      nonBinaryPending: true,
+      lastVerifiedTracker: { enabled: true, tracker1: true, tracker2: false },
+      savedTracker: prefs.tracker,
+      latestWriterStatus: 'partial_apply',
+    }),
+    [
+      {
+        key: 'tracker',
+        label: 'Tracker expansion switches',
+        change: 'changed',
+        fields: [{ field: 'Tracker', from: 'Not checked yet', to: 'Off' }],
+      },
+    ],
+  );
+  assert.deepEqual(
+    appendTrackerPreviewRow([], {
+      nonBinaryPending: true,
+      lastVerifiedTracker: null,
+      savedTracker: { enabled: true, tracker1: true, tracker2: false },
+      latestWriterStatus: null,
+    }),
+    [
+      {
+        key: 'tracker',
+        label: 'Tracker expansion switches',
+        change: 'changed',
+        fields: [
+          {
+            field: 'Tracker',
+            from: 'Not checked yet',
+            to: 'Enabled: On, Tracker 1: On, Tracker 2: Off',
+          },
+        ],
+      },
+    ],
+  );
+  assert.deepEqual(
+    appendTrackerPreviewRow([], {
+      nonBinaryPending: true,
+      lastVerifiedTracker: { enabled: true, tracker1: true, tracker2: false },
+      savedTracker: prefs.tracker,
+      latestWriterStatus: 'verified',
+    }),
+    [
+      {
+        key: 'tracker',
+        label: 'Tracker expansion switches',
+        change: 'changed',
+        fields: [
+          {
+            field: 'Tracker',
+            from: 'Enabled: On, Tracker 1: On, Tracker 2: Off',
+            to: 'Off',
+          },
+        ],
+      },
+    ],
+  );
+
+  // Exhaustive truth table for computeNonBinaryPending.
+  const off: TrackerIntent = { enabled: false, tracker1: false, tracker2: false };
+  const on: TrackerIntent = { enabled: true, tracker1: true, tracker2: false };
+  const intents: ReadonlyArray<TrackerIntent | null> = [null, off, on];
+  const flagPairs: ReadonlyArray<readonly [boolean, boolean]> = [
+    [false, false],
+    [false, true],
+    [true, false],
+    [true, true],
+  ];
+  for (const saved of intents) {
+    for (const verified of intents) {
+      for (const [trackerUnsent, hasTrackerHistory] of flagPairs) {
+        for (const trackerRepairPending of [false, true]) {
+          const expected =
+            trackerRepairPending ||
+            (saved !== null &&
+              (verified !== null
+                ? !sameTrackerIntent(saved, verified)
+                : trackerUnsent || saved.enabled || hasTrackerHistory));
+          assert.equal(
+            computeNonBinaryPending(saved, verified, {
+              overlayEnabled: true,
+              supportsTracker: true,
+              trackerUnsent,
+              hasTrackerHistory,
+              trackerRepairPending,
+            }),
+            expected,
+            JSON.stringify({
+              saved,
+              verified,
+              trackerUnsent,
+              hasTrackerHistory,
+              trackerRepairPending,
+            }),
+          );
+        }
+      }
+    }
+  }
+  // Explicit hand-written edge assertions (independent of the loop formula).
+  assert.equal(
+    computeNonBinaryPending(null, null, {
+      overlayEnabled: true,
+      supportsTracker: true,
+      trackerRepairPending: true,
+    }),
+    true,
+  );
+  assert.equal(
+    computeNonBinaryPending(null, null, {
+      overlayEnabled: true,
+      supportsTracker: true,
+      trackerRepairPending: false,
+    }),
+    false,
+  );
+  assert.equal(
+    computeNonBinaryPending(off, off, {
+      overlayEnabled: true,
+      supportsTracker: true,
+      trackerUnsent: true,
+    }),
+    false,
+  );
+  assert.equal(
+    computeNonBinaryPending(on, null, { overlayEnabled: false, supportsTracker: true }),
+    false,
+  );
+  assert.equal(
+    computeNonBinaryPending(on, null, { overlayEnabled: true, supportsTracker: false }),
+    false,
+  );
+
+  // Raw portal projection with master Off and stale child bits: ignored when both masters are Off.
+  const rawPortal = makeLivePortal({ trackerEnabled: false });
+  rawPortal.relaysConfig.tracker2Enabled = true;
+  const rawPortalAfter = structuredClone(rawPortal);
+  rawPortalAfter.relaysConfig.tracker2Enabled = false;
+  assert.deepEqual(
+    verifyPostApplyIntent(base, rawPortalAfter, {
+      blankLevel: '1',
+      vocab: CAPTURED_VOCAB,
+      trackerTarget: verifiedOff,
+      preflightPortal: rawPortal,
+      stepPlan: [],
+    }),
+    { ok: true, conflicts: [] },
+  );
+  // When one side has master On, child flag drift is still rejected by post-apply.
+  const rawPortalOn = makeLivePortal({ trackerEnabled: true, tracker2Enabled: false });
+  const rawPortalOnDrift = structuredClone(rawPortalOn);
+  rawPortalOnDrift.relaysConfig.tracker2Enabled = true;
+  assert.equal(
+    verifyPostApplyIntent(
+      projectBoardToCloudState(wBufs, decodeBoard(wBufs), {
+        tracker: { enabled: true, tracker1: false, tracker2: false },
+      }),
+      rawPortalOnDrift,
+      {
+        blankLevel: '1',
+        vocab: CAPTURED_VOCAB,
+        trackerTarget: { enabled: true, tracker1: false, tracker2: false },
+        preflightPortal: rawPortalOn,
+        stepPlan: [],
+      },
+    ).ok,
+    false,
+  );
+
+  // If portal actually has Tracker ON while saved is Off and nothing was verified yet, conflict check still catches it.
+  const portalOn = makeLivePortal({ trackerEnabled: true });
+  const drift = checkPortalConflicts({
+    base: projectBoardToCloudState(bBufs, decodeBoard(bBufs)),
+    working,
+    portal: portalOn,
+    lastVerifiedTracker: null,
+    trackerTarget: working.tracker,
+    blankLevel: '1',
+    vocab: CAPTURED_VOCAB,
+  });
+  assert.equal(drift?.recovery, 'overwrite');
+  assert.ok(drift?.conflicts.some((c) => c.kind === 'setting' && c.fields.includes('tracker')));
+});
+
+test('Tracker combinations: every overwrite resolves cleanly or refuses before writing', () => {
+  const allRaw: TrackerIntent[] = [];
+  for (const enabled of [false, true]) {
+    for (const tracker1 of [false, true]) {
+      for (const tracker2 of [false, true]) {
+        allRaw.push({ enabled, tracker1, tracker2 });
+      }
+    }
+  }
+  const bBufs = makeEmptyBuffers(255);
+  const wBufs = makeEmptyBuffers(255);
+
+  for (const saved of allRaw) {
+    for (const live of allRaw) {
+      const label = `saved=${JSON.stringify(saved)} live=${JSON.stringify(live)}`;
+      const base = projectBoardToCloudState(bBufs, decodeBoard(bBufs));
+      const working = projectBoardToCloudState(wBufs, decodeBoard(wBufs), { tracker: saved });
+      const portal = makeLivePortal({
+        trackerEnabled: live.enabled,
+        tracker1Enabled: live.tracker1,
+        tracker2Enabled: live.tracker2,
+      });
+      const conflict = checkPortalConflicts({
+        base,
+        working,
+        portal,
+        trackerTarget: working.tracker,
+        blankLevel: '1',
+        vocab: CAPTURED_VOCAB,
+      });
+      if (sameTrackerIntent(saved, live)) {
+        assert.equal(conflict, null, `${label}: expected no conflict`);
+      } else {
+        assert.equal(conflict?.recovery, 'overwrite', `${label}: expected overwrite conflict`);
+        assert.ok(
+          conflict?.conflicts.some((c) => c.kind === 'setting' && c.fields.includes('tracker')),
+          `${label}: expected tracker field in conflict`,
+        );
+      }
+
+      const plan = planCloudSteps(base, working, portal, {
+        blankLevel: '1',
+        vocab: CAPTURED_VOCAB,
+        trackerTarget: working.tracker,
+      });
+      assert.deepEqual(plan.blockers, [], `${label}: unexpected blockers`);
+      if (sameTrackerIntent(saved, live)) {
+        assert.deepEqual(plan.steps, [], `${label}: expected no steps when already equal`);
+      }
+      const after = assertAndApplySteps(portal, plan.steps);
+      assert.deepEqual(
+        verifyPostApplyIntent(working, after, {
+          blankLevel: '1',
+          vocab: CAPTURED_VOCAB,
+          trackerTarget: working.tracker,
+          preflightPortal: portal,
+          stepPlan: plan.steps,
+        }),
+        { ok: true, conflicts: [] },
+        `${label}: post-apply failed`,
+      );
+      assert.equal(
+        checkPortalConflicts({
+          base,
+          working,
+          portal: after,
+          trackerTarget: working.tracker,
+          blankLevel: '1',
+          vocab: CAPTURED_VOCAB,
+        }),
+        null,
+        `${label}: residual conflict after apply`,
+      );
+    }
+  }
+
+  // With master Tracker ON, a child difference whose switch is unavailable must be refused before writing.
+  const boolPairs: ReadonlyArray<readonly [boolean, boolean]> = [
+    [false, false],
+    [false, true],
+    [true, false],
+    [true, true],
+  ];
+  for (const [t1Avail, t2Avail] of boolPairs) {
+    for (const [live1, live2] of boolPairs) {
+      for (const [want1, want2] of boolPairs) {
+        const label = `avail=(${t1Avail},${t2Avail}) live=(${live1},${live2}) want=(${want1},${want2})`;
+        const base = projectBoardToCloudState(bBufs, decodeBoard(bBufs));
+        const working = projectBoardToCloudState(wBufs, decodeBoard(wBufs), {
+          tracker: { enabled: true, tracker1: want1, tracker2: want2 },
+        });
+        const portal = makeLivePortal({
+          trackerEnabled: true,
+          tracker1Enabled: live1,
+          tracker2Enabled: live2,
+        });
+        portal.relaysConfig.tracker1Available = t1Avail;
+        portal.relaysConfig.tracker2Available = t2Avail;
+        const blocked = (live1 !== want1 && !t1Avail) || (live2 !== want2 && !t2Avail);
+        const blockers = cloudPortalSendBlockers(
+          base,
+          working,
+          portal,
+          CAPTURED_VOCAB,
+          working.tracker,
+        );
+        const plan = planCloudSteps(base, working, portal, {
+          blankLevel: '1',
+          vocab: CAPTURED_VOCAB,
+          trackerTarget: working.tracker,
+        });
+        if (blocked) {
+          assert.ok(blockers.length > 0, `${label}: expected blocker`);
+          assert.ok(
+            blockers.some((b) => /isn't available in DK Cloud/i.test(b.message)),
+            `${label}: expected plain availability message`,
+          );
+          assert.deepEqual(plan.steps, [], `${label}: must not emit steps when blocked`);
+        } else {
+          assert.deepEqual(blockers, [], `${label}: unexpected blocker`);
+          const after = assertAndApplySteps(portal, plan.steps);
+          assert.deepEqual(
+            verifyPostApplyIntent(working, after, {
+              blankLevel: '1',
+              vocab: CAPTURED_VOCAB,
+              trackerTarget: working.tracker,
+              preflightPortal: portal,
+              stepPlan: plan.steps,
+            }),
+            { ok: true, conflicts: [] },
+            `${label}: post-apply failed`,
+          );
+        }
+      }
+    }
+  }
 });
 
 // --- 4. Item 5 required tests (raw code, blank row, tab switch notes) ---
@@ -3837,6 +4264,12 @@ test('Y-3 / M-5: post-apply refuses any single mutated projected field (excludin
       return;
     }
     if (/^relaysConfig\.relays\[\d+\]\.holdOpen$/.test(path)) return;
+    if (
+      !cleanAfter.systemInfo.trackerEnabled &&
+      (path === 'relaysConfig.tracker1Enabled' || path === 'relaysConfig.tracker2Enabled')
+    ) {
+      return;
+    }
     if (typeof sample === 'string' || typeof sample === 'number' || typeof sample === 'boolean') {
       collectAndTest(path, (root) => {
         const parent = getParent(root);
@@ -5567,6 +6000,12 @@ test('Z-T: recorded step-traces.json (all 18 step kinds) and hand-authored repro
         return;
       }
       if (/^relaysConfig\.relays\[\d+\]\.holdOpen$/.test(label)) return;
+      if (
+        !t.after.systemInfo.trackerEnabled &&
+        (label === 'relaysConfig.tracker1Enabled' || label === 'relaysConfig.tracker2Enabled')
+      ) {
+        return;
+      }
       if (sample === null) return;
       if (typeof sample !== 'object') {
         const bad = cloneSet(t.after, path, flip(sample)) as PortalContent;

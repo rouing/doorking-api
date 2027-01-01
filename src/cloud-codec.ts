@@ -14,6 +14,7 @@ import { GATE_SETTING_FIELDS } from './gate-settings.ts';
 import {
   MAX_PORTAL_SECURITY_LEVEL_LENGTH,
   PORTAL_LABELS,
+  canonicalTrackerIntent,
   classifyPortalZeroRow,
   dayMaskToPortalDays,
   decodePortalAreaCodeLabel,
@@ -1687,10 +1688,41 @@ function collectSettingBlockers(
   // Evaluate expansion relays 3–10 (Tracker 2) and 11–18 (Tracker 1)
   // independently per range, checking base first even when prevTracker is null (no-portal preview).
   const prevTracker = portal ? portalTrackerOf(portal) : base.tracker;
-  const effectiveTracker =
+  const rawEffectiveTracker =
     trackerTarget !== undefined ? trackerTarget : (working.tracker ?? prevTracker);
+  const effectiveTracker = rawEffectiveTracker ? canonicalTrackerIntent(rawEffectiveTracker) : null;
   const noVerifiedTracker = base.tracker === null;
   if (effectiveTracker !== null) {
+    if (portal && portal.systemInfo.trackerEnabled && effectiveTracker.enabled) {
+      const childChecks: ReadonlyArray<{
+        label: string;
+        available: boolean;
+        current: boolean;
+        target: boolean;
+      }> = [
+        {
+          label: 'Tracker 1',
+          available: portal.relaysConfig.tracker1Available,
+          current: portal.relaysConfig.tracker1Enabled,
+          target: effectiveTracker.tracker1,
+        },
+        {
+          label: 'Tracker 2',
+          available: portal.relaysConfig.tracker2Available,
+          current: portal.relaysConfig.tracker2Enabled,
+          target: effectiveTracker.tracker2,
+        },
+      ];
+      for (const child of childChecks) {
+        if (child.current !== child.target && !child.available) {
+          out.push({
+            source: 'dk_cloud',
+            code: 'SEND_UNSUPPORTED_DK_CLOUD',
+            message: `${child.label} can't be changed because its switch isn't available in DK Cloud. Disable DK Cloud and send directly.`,
+          });
+        }
+      }
+    }
     const trackerRanges: ReadonlyArray<{
       min: number;
       max: number;
@@ -4583,11 +4615,13 @@ function diffRelaysConfig(
   actual: PortalContent['relaysConfig'],
   revealedRelayIndices: ReadonlySet<number>,
   out: string[],
+  bothMastersOff = false,
 ): void {
   const expMap = toObjectEntries(expected);
   const actMap = toObjectEntries(actual);
   for (const key of new Set([...expMap.keys(), ...actMap.keys()])) {
     if (key !== 'relays') {
+      if (bothMastersOff && (key === 'tracker1Enabled' || key === 'tracker2Enabled')) continue;
       deepDiffValue(expMap.get(key), actMap.get(key), `relaysConfig.${key}`, out);
       continue;
     }
@@ -4759,7 +4793,15 @@ function diffPortalProjection(
       continue;
     }
     if (key === 'relaysConfig') {
-      diffRelaysConfig(expected.relaysConfig, actual.relaysConfig, revealedRelayIndices, diffs);
+      const bothMastersOff =
+        !expected.systemInfo.trackerEnabled && !actual.systemInfo.trackerEnabled;
+      diffRelaysConfig(
+        expected.relaysConfig,
+        actual.relaysConfig,
+        revealedRelayIndices,
+        diffs,
+        bothMastersOff,
+      );
       continue;
     }
     // Relay 3..18 controls that appear or disappear after a Tracker toggle are judged

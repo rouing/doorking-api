@@ -1050,11 +1050,30 @@ test(
   withStore(async (store) => {
     const files = synthFiles();
     const gate = await seedCloudGate(store, files);
+    await editResidentName(store, GATE_PHONE, '101', 'ALICE EDITED');
     await setPrefs(store, GATE_PHONE, {
       tracker: { enabled: false, tracker1: false, tracker2: false },
     });
     const portal = makeSynthPortal();
+    const portalEdited = makeSynthPortal({
+      overrides: {
+        residents: [
+          makePortalResident({
+            id: 'res-101',
+            directoryCode: '101',
+            name: 'ALICE EDITED',
+            areaCode: '',
+            phone: '555-0100',
+            entryCode: '',
+            securityLevel: '01',
+            elevatorRefno: '1',
+            cards: [{ device: '00508', notes: '' }],
+          }),
+        ],
+      },
+    });
     await withFakeSidecar(portal, async (url, fake) => {
+      fake.appliedProjection = portalEdited;
       fake.dropNextResponseFor.add('preflight');
       fake.dropNextResponseFor.add('apply');
       fake.dropNextResponseFor.add('transmit');
@@ -1224,6 +1243,7 @@ test(
   withStore(async (store) => {
     const files = synthFiles();
     const gate = await seedCloudGate(store, files);
+    await editResidentName(store, GATE_PHONE, '101', 'ALICE EDITED');
     await setPrefs(store, GATE_PHONE, {
       tracker: { enabled: false, tracker1: false, tracker2: false },
     });
@@ -1245,7 +1265,23 @@ test(
         ],
       },
     });
-    const portalClean = makeSynthPortal();
+    const portalClean = makeSynthPortal({
+      overrides: {
+        residents: [
+          makePortalResident({
+            id: 'res-101',
+            directoryCode: '101',
+            name: 'ALICE EDITED',
+            areaCode: '',
+            phone: '555-0100',
+            entryCode: '',
+            securityLevel: '01',
+            elevatorRefno: '1',
+            cards: [{ device: '00508', notes: '' }],
+          }),
+        ],
+      },
+    });
     await withFakeSidecar(portalDrift, async (url, fake) => {
       fake.appliedProjection = portalClean;
       const client = createCloudSidecarClient({ sidecarUrl: url, sidecarToken: TEST_TOKEN });
@@ -1295,6 +1331,7 @@ test(
   withStore(async (store) => {
     const files = synthFiles();
     const gate = await seedCloudGate(store, files);
+    await editResidentName(store, GATE_PHONE, '101', 'ALICE EDITED');
     const portal = makeSynthPortal();
     await withFakeSidecar(portal, async (url, fake) => {
       fake.applyError = {
@@ -1343,6 +1380,7 @@ test(
   withStore(async (store) => {
     const files = synthFiles();
     const gate = await seedCloudGate(store, files);
+    await editResidentName(store, GATE_PHONE, '101', 'ALICE EDITED');
     const portal = makeSynthPortal();
     await withFakeSidecar(portal, async (url, fake) => {
       fake.applyError = {
@@ -1594,6 +1632,7 @@ test(
   withStore(async (store) => {
     const files = synthFiles();
     const gate = await seedCloudGate(store, files);
+    await editResidentName(store, GATE_PHONE, '101', 'ALICE EDITED');
     await setPrefs(store, GATE_PHONE, {
       tracker: { enabled: false, tracker1: false, tracker2: false },
     });
@@ -1667,12 +1706,12 @@ test(
           reply: {} as never,
         })) as [number, Record<string, unknown>];
         assert.equal(previewStatus, 200);
-        assert.equal(previewBody.nonBinaryPending, true);
+        assert.equal(previewBody.nonBinaryPending, false);
         assert.equal(previewBody.portalReconcilePending, false);
         assert.match(String(previewBody.diffHash), /^[0-9a-f]{64}$/);
         assert.ok(
           Array.isArray(previewBody.changes) &&
-            previewBody.changes.some(
+            !previewBody.changes.some(
               (c: unknown) =>
                 typeof c === 'object' && c !== null && 'key' in c && c.key === 'tracker',
             ),
@@ -1774,7 +1813,23 @@ test(
         assert.equal(partialJob.conflicts?.length, 1);
 
         fake.applyError = null;
-        fake.appliedProjection = portal;
+        fake.appliedProjection = makeSynthPortal({
+          overrides: {
+            residents: [
+              makePortalResident({
+                id: 'res-101',
+                directoryCode: '101',
+                name: 'ALICE EDITED',
+                areaCode: '',
+                phone: '555-0100',
+                entryCode: '',
+                securityLevel: '01',
+                elevatorRefno: '1',
+                cards: [{ device: '00508', notes: '' }],
+              }),
+            ],
+          },
+        });
         fake.transmitHttpError = { status: 500, code: 'INTERNAL_ERROR', message: 'Transmit error' };
         fake.return404OnCancel = true;
         const doneUnknown = Promise.withResolvers<void>();
@@ -1809,6 +1864,7 @@ test(
   withStore(async (store) => {
     const files = synthFiles();
     const gate = await seedCloudGate(store, files);
+    await editResidentName(store, GATE_PHONE, '101', 'ALICE EDITED');
     const portal = makeSynthPortal();
     await withFakeSidecar(portal, async (url, fake) => {
       const client = createCloudSidecarClient({ sidecarUrl: url, sidecarToken: TEST_TOKEN });

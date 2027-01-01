@@ -21,6 +21,7 @@ import {
   getCloudPendingSendState,
   listCloudSnapshots,
   loadOperationFiles,
+  markTransmitPending,
   markTransmitUnknown,
   markTransmitting,
   markPartialApply,
@@ -84,7 +85,7 @@ import {
 import { getGate } from '../src/gate-list.ts';
 import { buildSessionRequest, capabilitiesFor } from '../src/gate-pull.ts';
 import { hasPendingReroll, markRerollsSynced, recordCodeReroll } from '../src/portal.ts';
-import { setPrefs } from '../src/prefs.ts';
+import { getPrefs, setPrefs } from '../src/prefs.ts';
 import {
   DkCloudOperationError,
   DkCloudOverlayTransport,
@@ -120,6 +121,7 @@ import {
   type LivePortalOptions,
 } from './helpers/cloud-fixtures.ts';
 import { waitForAppIdle, withStore } from './helpers/gate-cache-harness.ts';
+import { appendTrackerPreviewRow } from '../web/jobs/helpers.ts';
 
 const CAPTURED_VOCAB: PortalVocabulary = {
   areaCodes: PORTAL_LABELS.areaCodes,
@@ -777,6 +779,9 @@ async function withFakeSidecar(
   }
 }
 
+const allowUneditedSend: typeof prepareSend = (s, p, t) =>
+  prepareSend(s, p, t, { allowUnedited: true });
+
 async function seedCloudGate(store: Store, files: Record<string, Buffer>): Promise<Gate> {
   await run(
     store,
@@ -890,7 +895,7 @@ test(
       phone: GATE_PHONE,
       caps: CLOUD_CAPS,
       prefs: { tracker: { enabled: false, tracker1: false, tracker2: false } },
-      prepareSend,
+      prepareSend: allowUneditedSend,
       decodeWorking: decodeS30,
     });
     assert.ok(plan.sendBlockers.some((b) => b.code === 'CLOUD_APB_LABELS_UNVERIFIED'));
@@ -950,11 +955,50 @@ test(
   withStore(async (store) => {
     const files = synthFiles();
     const gate = await seedCloudGate(store, files);
-    await setPrefs(store, GATE_PHONE, {
-      tracker: { enabled: false, tracker1: false, tracker2: false },
+    const state = series30Adapter.directory.decodeWorking(files, 255);
+    const template = must(state.residents[0]);
+    const editedFiles = series30Adapter.directory.buildFiles(files, 255, {
+      ...state,
+      residents: [
+        ...state.residents,
+        {
+          ...template,
+          directoryCode: '102',
+          name: 'BOB',
+          phone: '5550101',
+          entryCode: '',
+        },
+      ],
     });
+    await saveCacheFiles(store, GATE_PHONE, editedFiles, 255);
+    const stalePrefs = {
+      tracker: { enabled: false, tracker1: false, tracker2: true, prevTime2: '1' },
+    };
+    await setPrefs(store, GATE_PHONE, stalePrefs);
     const portal = makeSynthPortal();
+    assert.equal(portal.systemInfo.trackerEnabled, false);
+    assert.equal(portal.relaysConfig.tracker1Available, false);
+    assert.equal(portal.relaysConfig.tracker2Available, false);
     await withFakeSidecar(portal, async (url, fake) => {
+      fake.appliedProjection = makeSynthPortal({
+        overrides: {
+          residents: [
+            ...portal.residents,
+            makePortalResident({
+              id: 'res-102',
+              directoryCode: '102',
+              name: 'BOB',
+              areaCode: '',
+              phone: '555-0101',
+              entryCode: '',
+              securityLevel: '01',
+              elevatorRefno: '1',
+              notes: '',
+              cards: [],
+            }),
+          ],
+        },
+      });
       const client = createCloudSidecarClient({ sidecarUrl: url, sidecarToken: TEST_TOKEN });
       const inner = makeDummyInner();
       const transport = createDkCloudOverlayTransport(gate, inner, {
@@ -969,12 +1013,13 @@ test(
         store,
         phone: GATE_PHONE,
         caps: CLOUD_CAPS,
-        prefs: { tracker: { enabled: false, tracker1: false, tracker2: false } },
+        prefs: stalePrefs,
         prepareSend,
         decodeWorking: decodeS30,
       });
       assert.deepEqual(plan.sendBlockers, []);
-      assert.equal(plan.cloud?.nonBinaryPending, true);
+      assert.equal(plan.cloud?.nonBinaryPending, false);
+      assert.equal((await getPrefs(store, GATE_PHONE)).trackerUnsent, undefined);
       const pushed = await transport.push(dummyReq, {
         files: plan.files,
         plan,
@@ -985,6 +1030,10 @@ test(
       assert.equal(fake.transmitCount, 1);
       const op = must(pushed.cloudOperation);
       assert.equal(op.status, 'verifying');
+      assert.deepEqual(
+        op.stepPlan.map((s) => s.kind),
+        ['add_resident'],
+      );
       const snaps = await listCloudSnapshots(store, GATE_PHONE);
       assert.equal(snaps.length, 1);
       assert.equal(snaps[0]?.reason, 'pre_apply');
@@ -994,7 +1043,7 @@ test(
         store,
         operation: op,
         expectedStatus: 'verifying',
-        pulledFiles: files,
+        pulledFiles: editedFiles,
         modeEvidence: (f) => series30Adapter.directory.modeEvidence?.(f) ?? null,
         checkRoundTrip: (f, mode) => series30Adapter.directory.checkRoundTrip(f, mode),
       });
@@ -1004,6 +1053,7 @@ test(
         Object.keys(await loadOperationFiles(store, op.operationId, 'working')).length,
         0,
       );
+      assert.deepEqual((await getPrefs(store, GATE_PHONE)).tracker, stalePrefs.tracker);
       const pendingAfter = await getCloudPendingSendState(store, GATE_PHONE, ENTRY_ID, {
         overlayEnabled: true,
         supportsTracker: true,
@@ -1012,6 +1062,100 @@ test(
       assert.equal(pendingAfter.nonBinaryPending, false);
       assert.equal(pendingAfter.portalReconcilePending, false);
     });
+  }),
+);
+
+test(
+  'trackerUnsent flag: cleared on matching verified settle, kept after newer edit, and kept after unproven settle',
+  withStore(async (store) => {
+    const files = synthFiles();
+    await seedCloudGate(store, files);
+    const off = { enabled: false, tracker1: false, tracker2: false };
+    const on = { enabled: true, tracker1: true, tracker2: false };
+
+    const makeOp = async (intent: typeof off, transmitCompleted: boolean) => {
+      const opId = crypto.randomUUID();
+      await createPreflightOperation(store, {
+        operationId: opId,
+        phone: GATE_PHONE,
+        accountLockKey: 'dksuser',
+        entrySystemId: ENTRY_ID,
+        accountFenceUntil: new Date(Date.now() + 60_000),
+        actor: 'admin',
+        jobOrigin: 'web',
+        nonBinaryIntent: intent,
+      });
+      await beginApplying(store, {
+        operationId: opId,
+        transferMode: 'delta',
+        accountFenceUntil: new Date(Date.now() + 60_000),
+        preparedAt: new Date(),
+        actor: 'admin',
+        jobOrigin: 'web',
+        baseMode: 255,
+        workingMode: 255,
+        nonBinaryIntent: intent,
+        stepPlan: [],
+        baseFiles: files,
+        workingFiles: files,
+        snapshot: { reason: 'pre_apply', projection: makeSynthPortal() },
+      });
+      await markTransmitPending(store, opId, {
+        accountFenceUntil: new Date(Date.now() + 60_000),
+      });
+      await markTransmitting(store, opId);
+      await markVerifying(store, opId, { transmitCompleted, evidenceComplete: true });
+      return must(await getCloudOperation(store, opId));
+    };
+
+    // 1) Matching verified settle clears trackerUnsent.
+    await setPrefs(store, GATE_PHONE, { tracker: off, trackerUnsent: true });
+    const opMatch = await makeOp(off, true);
+    const rMatch = await settleS30({
+      store,
+      operation: opMatch,
+      expectedStatus: 'verifying',
+      pulledFiles: files,
+      modeEvidence: (f) => series30Adapter.directory.modeEvidence?.(f) ?? null,
+      checkRoundTrip: (f, m) => series30Adapter.directory.checkRoundTrip(f, m),
+    });
+    assert.equal(rMatch.ok, true);
+    assert.equal((await getCloudOperation(store, opMatch.operationId))?.status, 'verified');
+    assert.equal((await getPrefs(store, GATE_PHONE)).trackerUnsent, undefined);
+
+    // 2) Newer edit made before verified settle keeps trackerUnsent.
+    await setPrefs(store, GATE_PHONE, { tracker: on, trackerUnsent: true });
+    const opStale = await makeOp(off, true);
+    const rStale = await settleS30({
+      store,
+      operation: opStale,
+      expectedStatus: 'verifying',
+      pulledFiles: files,
+      modeEvidence: (f) => series30Adapter.directory.modeEvidence?.(f) ?? null,
+      checkRoundTrip: (f, m) => series30Adapter.directory.checkRoundTrip(f, m),
+    });
+    assert.equal(rStale.ok, true);
+    assert.equal((await getCloudOperation(store, opStale.operationId))?.status, 'verified');
+    assert.equal((await getPrefs(store, GATE_PHONE)).trackerUnsent, true);
+
+    // 3) Unproven settle (verify_mismatch) keeps trackerUnsent.
+    await setPrefs(store, GATE_PHONE, { tracker: on, trackerUnsent: true });
+    const opUnproven = await makeOp(on, false);
+    const rUnproven = await settleS30({
+      store,
+      operation: opUnproven,
+      expectedStatus: 'verifying',
+      pulledFiles: files,
+      modeEvidence: (f) => series30Adapter.directory.modeEvidence?.(f) ?? null,
+      checkRoundTrip: (f, m) => series30Adapter.directory.checkRoundTrip(f, m),
+    });
+    assert.equal(rUnproven.ok, true);
+    assert.equal(rUnproven.trackerUnproven, true);
+    assert.equal(
+      (await getCloudOperation(store, opUnproven.operationId))?.status,
+      'verify_mismatch',
+    );
+    assert.equal((await getPrefs(store, GATE_PHONE)).trackerUnsent, true);
   }),
 );
 
@@ -1058,7 +1202,7 @@ test(
         phone: GATE_PHONE,
         caps: CLOUD_CAPS,
         prefs: { tracker: { enabled: false, tracker1: false, tracker2: false } },
-        prepareSend,
+        prepareSend: allowUneditedSend,
         decodeWorking: decodeS30,
       });
       await assert.rejects(
@@ -1127,7 +1271,7 @@ test(
         phone: GATE_PHONE,
         caps: CLOUD_CAPS,
         prefs: { tracker: { enabled: false, tracker1: false, tracker2: false } },
-        prepareSend,
+        prepareSend: allowUneditedSend,
         decodeWorking: decodeS30,
       });
       await assert.rejects(
@@ -1458,7 +1602,7 @@ test(
         phone: GATE_PHONE,
         caps: CLOUD_CAPS,
         prefs: { tracker: { enabled: false, tracker1: false, tracker2: false } },
-        prepareSend,
+        prepareSend: allowUneditedSend,
         decodeWorking: decodeS30,
       });
       const pushPromise = transport.push(dummyReq, { files: plan.files, plan, actor: 'admin' });
@@ -1512,7 +1656,7 @@ test(
         phone: GATE_PHONE,
         caps: CLOUD_CAPS,
         prefs: { tracker: { enabled: false, tracker1: false, tracker2: false } },
-        prepareSend,
+        prepareSend: allowUneditedSend,
         decodeWorking: decodeS30,
       });
       const pushed = await transport.push(dummyReq, { files: plan.files, plan, actor: 'admin' });
@@ -1554,7 +1698,7 @@ test(
         phone: GATE_PHONE,
         caps: CLOUD_CAPS,
         prefs: { tracker: { enabled: false, tracker1: false, tracker2: false } },
-        prepareSend,
+        prepareSend: allowUneditedSend,
         decodeWorking: decodeS30,
       });
       const pushed = await transport.push(dummyReq, { files: plan.files, plan, actor: 'admin' });
@@ -1727,7 +1871,7 @@ test(
         phone: GATE_PHONE,
         caps: CLOUD_CAPS,
         prefs: { tracker: { enabled: false, tracker1: false, tracker2: false } },
-        prepareSend,
+        prepareSend: allowUneditedSend,
         decodeWorking: decodeS30,
       });
       // Flip status to 'verified' out-of-band so recordAppliedSteps fails immediately with CloudOperationStateError.
@@ -1861,7 +2005,7 @@ test(
         caps: CLOUD_CAPS,
         prefs: { tracker: { enabled: false, tracker1: false, tracker2: false } },
         preparedAt,
-        prepareSend,
+        prepareSend: allowUneditedSend,
         decodeWorking: decodeS30,
       });
       assert.equal(plan.preparedAt.getTime(), preparedAt.getTime());
@@ -2649,7 +2793,7 @@ test(
         phone: GATE_PHONE,
         caps: CLOUD_CAPS,
         prefs: { tracker: { enabled: false, tracker1: false, tracker2: false } },
-        prepareSend,
+        prepareSend: allowUneditedSend,
         decodeWorking: decodeS30,
       });
       await assert.rejects(
@@ -4075,6 +4219,20 @@ test(
         prepareSend,
         decodeWorking: decodeS30,
       });
+      assert.equal(plan.cloud?.nonBinaryPending, true);
+      assert.deepEqual(plan.cloud?.repairTrackerTarget, {
+        enabled: false,
+        tracker1: false,
+        tracker2: false,
+      });
+      assert.deepEqual(appendTrackerPreviewRow([], plan.cloud), [
+        {
+          key: 'tracker',
+          label: 'Tracker expansion switches',
+          change: 'changed',
+          fields: [{ field: 'Tracker', from: 'Not checked yet', to: 'Off' }],
+        },
+      ]);
       const pushed = await transport.push(dummyReq, { files: plan.files, plan, actor: 'admin' });
       assert.equal(pushed.status, 'Complete');
       assert.ok(
@@ -10234,7 +10392,7 @@ test(
         phone: GATE_PHONE,
         caps: CLOUD_CAPS,
         prefs: { tracker: { enabled: false, tracker1: false, tracker2: false } },
-        prepareSend,
+        prepareSend: allowUneditedSend,
         decodeWorking: decodeS30,
       });
       await assert.rejects(

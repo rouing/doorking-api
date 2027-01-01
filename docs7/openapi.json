@@ -20352,7 +20352,7 @@
           "diffHash": {
             "type": "string",
             "pattern": "^[0-9a-f]{64}$",
-            "description": "Keyed HMAC-SHA-256 (64 lowercase hex chars, derived from the server store key) covering the complete prepared working and base file digests, layout/area-code modes, connection identity (`systemFamily`, `connType`, target, `dksUser`, `masterCode`), board profile, normalized SOAP session config (`siteName`, `memorySize`, `areaCodes`, `antiPassBack`, `interface1816`, `dialDelay`, `modelNumber`, `memPlus`), and (for DK Cloud gates) the bound entry system ID, pending repair operation, saved Tracker intent, last verified Tracker intent, and latest writer status. Independent of masked or capped display rows, stable across restarts with unchanged state, and resistant to offline guessing of DK Cloud entry system IDs."
+            "description": "Keyed HMAC-SHA-256 (64 lowercase hex chars, derived from the server store key) covering the complete prepared working and base file digests, layout/area-code modes, connection identity (`systemFamily`, `connType`, target, `dksUser`, `masterCode`), board profile, normalized SOAP session config (`siteName`, `memorySize`, `areaCodes`, `antiPassBack`, `interface1816`, `dialDelay`, `modelNumber`, `memPlus`), and (for DK Cloud gates) the bound entry system ID, pending repair operation, saved Tracker intent, last verified Tracker intent, latest writer status, and `nonBinaryPending`. Independent of masked or capped display rows, stable across restarts with unchanged state, and resistant to offline guessing of DK Cloud entry system IDs."
           },
           "portalReconcilePending": {
             "type": "boolean",
@@ -20360,7 +20360,7 @@
           },
           "nonBinaryPending": {
             "type": "boolean",
-            "description": "True when saved Tracker preferences differ from the last verified DK Cloud Tracker intent on this binding."
+            "description": "True when saved Tracker preferences differ from the last verified DK Cloud Tracker intent on this binding, were explicitly edited without a verified send, or an unfinished partial apply or unproven operation needs reconciliation."
           },
           "clockWarning": {
             "type": "boolean",
@@ -20613,7 +20613,7 @@
           },
           "nonBinaryPending": {
             "type": "boolean",
-            "description": "True when saved Tracker preferences differ from the last verified DK Cloud Tracker intent on this binding."
+            "description": "True when saved Tracker preferences differ from the last verified DK Cloud Tracker intent on this binding, were explicitly edited without a verified send, or an unfinished partial apply or unproven operation needs reconciliation."
           },
           "conflicts": {
             "type": "array",
@@ -25663,7 +25663,7 @@
           },
           "tracker": {
             "type": "object",
-            "description": "Partial updates merge onto the saved switches. When `enabled` is omitted and `tracker1` or `tracker2` is provided, `enabled` is derived from the merged switches (true when either is true); an explicit `enabled` keeps its value (false turns both relay switches off). Turning a relay switch on makes the server remember the command relay's strike time from the working copy and set it to 0; turning it off puts the remembered time back if the strike time still reads 00; a time set meanwhile is kept.",
+            "description": "Partial updates merge onto the saved switches. Omitting `enabled` keeps the current master switch; an explicit `enabled` sets it (`false` leaves stored child switches intact while treating them as inactive). Turning an active relay switch on makes the server remember the command relay's strike time from the working copy and set it to 0; turning it off puts the remembered time back if the strike time still reads 00; a time set meanwhile is kept. Hidden child switches and remembered strike times on already-inactive relays are preserved.",
             "properties": {
               "enabled": {
                 "type": "boolean"

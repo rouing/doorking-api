@@ -68,8 +68,10 @@ export function workingCopyRoutes(modules: Modules): Route[] {
           ).map((key) => [key, storedConfig[key]]),
         )
       : undefined;
+    const publicPrefs = { ...prefs };
+    delete publicPrefs.trackerUnsent;
     return {
-      ...prefs,
+      ...publicPrefs,
       ...(gateConfig && { gateConfig }),
       ...(prefs.tracker && { tracker: trackerReply(prefs.tracker) }),
       ...(relayLabels !== undefined && { relayLabels }),

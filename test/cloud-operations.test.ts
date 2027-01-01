@@ -5,10 +5,12 @@
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import { test } from 'node:test';
+import { appendTrackerPreviewRow } from '../web/jobs/helpers.ts';
 import {
   CloudOperationConflictError,
   CloudOperationStateError,
   type CloudOperationRecord,
+  type CloudPendingSendState,
   abandonOperation,
   beginApplying,
   cancelPreflight,
@@ -2404,5 +2406,256 @@ test(
     assert.equal(await getCloudSnapshot(store, GATE_1_PHONE, '0'), null);
     assert.equal(await getCloudSnapshot(store, GATE_1_PHONE, '9223372036854775807'), null);
     assert.equal(await getCloudSnapshot(store, GATE_1_PHONE, '9223372036854775808'), null);
+  }),
+);
+
+test(
+  'persisted Tracker intents canonicalize children to false when master enabled is false',
+  withStore(async (store) => {
+    await seedCloudGate(store, GATE_1_PHONE, ENTRY_1);
+    const staleOff = { enabled: false, tracker1: false, tracker2: true };
+    const canonicalOff = { enabled: false, tracker1: false, tracker2: false };
+    const opId = crypto.randomUUID();
+    await createPreflightOperation(store, {
+      operationId: opId,
+      phone: GATE_1_PHONE,
+      accountLockKey: ACCOUNT_A,
+      entrySystemId: ENTRY_1,
+      accountFenceUntil: FUTURE_FENCE,
+      actor: 'admin',
+      jobOrigin: 'manual',
+      nonBinaryIntent: staleOff,
+    });
+    const applying = await beginApplying(store, {
+      operationId: opId,
+      transferMode: 'delta',
+      accountFenceUntil: FUTURE_FENCE,
+      preparedAt: T0,
+      actor: 'admin',
+      jobOrigin: 'manual',
+      baseMode: 255,
+      workingMode: 255,
+      nonBinaryIntent: staleOff,
+      beforeChainTracker: staleOff,
+      stepPlan: [SAMPLE_STEP],
+      baseFiles: { 'names.bin': Buffer.from('a') },
+      workingFiles: { 'names.bin': Buffer.from('b') },
+      snapshot: { reason: 'pre_apply', projection: syntheticContent() },
+    });
+    assert.deepEqual(applying.operation.nonBinaryIntent, canonicalOff);
+    assert.deepEqual(applying.operation.beforeChainTracker, canonicalOff);
+    await markTransmitPending(store, opId, { accountFenceUntil: FUTURE_FENCE });
+    await markTransmitting(store, opId);
+    await markVerifying(store, opId, { transmitCompleted: true, evidenceComplete: true });
+    await settleVerified(store, {
+      operationId: opId,
+      phone: GATE_1_PHONE,
+      expectedStatus: 'verifying',
+    });
+    assert.deepEqual(await getProvenTrackerIntent(store, GATE_1_PHONE, ENTRY_1), canonicalOff);
+    assert.equal(
+      computeNonBinaryPending(staleOff, canonicalOff, {
+        overlayEnabled: true,
+        supportsTracker: true,
+      }),
+      false,
+    );
+    assert.equal(
+      computeNonBinaryPending({ enabled: false, tracker1: true, tracker2: false }, staleOff, {
+        overlayEnabled: true,
+        supportsTracker: true,
+      }),
+      false,
+    );
+  }),
+);
+
+test(
+  'tracker repair pending covers sequences A (verify_mismatch/abandoned + undo), B (partial before Tracker step), C (verified Off + interrupted retry), and D (resident-only partial)',
+  withStore(async (store) => {
+    const off = { enabled: false, tracker1: false, tracker2: false };
+    const on = { enabled: true, tracker1: true, tracker2: false };
+    const trackerOffStep = {
+      stepId: 's_tracker_off',
+      kind: 'update_system_info' as const,
+      data: { trackerEnabled: false },
+      expectedBefore: syntheticContent().systemInfo,
+    };
+    const trackerOnStep = {
+      stepId: 's_tracker_on',
+      kind: 'update_system_info' as const,
+      data: { trackerEnabled: true },
+      expectedBefore: syntheticContent().systemInfo,
+    };
+    const residentStep = {
+      stepId: 's_res',
+      kind: 'add_resident' as const,
+      data: { directoryCode: '102', name: 'BOB' },
+    };
+    const previewOf = (st: CloudPendingSendState, savedTracker: typeof off | null) =>
+      appendTrackerPreviewRow([], {
+        nonBinaryPending: st.nonBinaryPending,
+        lastVerifiedTracker: st.lastVerifiedTracker,
+        savedTracker,
+        repairTrackerTarget: st.repairTrackerTarget,
+        latestWriterStatus: st.latestWriter?.status ?? null,
+      });
+
+    // (A1) verify_mismatch after Tracker On applied, then undo -> saved null, row Not checked yet -> Off
+    await seedCloudGate(store, GATE_1_PHONE, ENTRY_1);
+    const a1 = await createAndApply(store, {
+      phone: GATE_1_PHONE,
+      entrySystemId: ENTRY_1,
+      tracker: on,
+      stepPlan: [trackerOnStep],
+    });
+    await run(
+      store,
+      'UPDATE gate_cloud_operations SET before_chain_tracker = $2::jsonb WHERE operation_id = $1',
+      [a1.opId, JSON.stringify(off)],
+    );
+    await markTransmitPending(store, a1.opId, { accountFenceUntil: FUTURE_FENCE });
+    await markTransmitting(store, a1.opId);
+    await markVerifying(store, a1.opId, { transmitCompleted: false, evidenceComplete: true });
+    await settleVerified(store, {
+      operationId: a1.opId,
+      phone: GATE_1_PHONE,
+      expectedStatus: 'verifying',
+      pulledFiles: { 'names.bin': syntheticGate().names },
+    });
+    const stA1 = await getCloudPendingSendState(store, GATE_1_PHONE, ENTRY_1, {
+      overlayEnabled: true,
+      supportsTracker: true,
+      savedTracker: null,
+    });
+    assert.equal(stA1.latestWriter?.status, 'verify_mismatch');
+    assert.equal(stA1.nonBinaryPending, true);
+    assert.deepEqual(stA1.repairTrackerTarget, off);
+    assert.deepEqual(previewOf(stA1, null), [
+      {
+        key: 'tracker',
+        label: 'Tracker expansion switches',
+        change: 'changed',
+        fields: [{ field: 'Tracker', from: 'Not checked yet', to: 'Off' }],
+      },
+    ]);
+
+    // (A2) abandoned after Tracker On applied, then undo -> saved null, row Not checked yet -> Off
+    await run(store, 'DELETE FROM gate_cloud_operations WHERE phone = $1', [GATE_1_PHONE]);
+    const a2 = await createAndApply(store, {
+      phone: GATE_1_PHONE,
+      entrySystemId: ENTRY_1,
+      tracker: on,
+      stepPlan: [trackerOnStep],
+    });
+    await run(
+      store,
+      'UPDATE gate_cloud_operations SET before_chain_tracker = $2::jsonb WHERE operation_id = $1',
+      [a2.opId, JSON.stringify(off)],
+    );
+    await markTransmitPending(store, a2.opId, { accountFenceUntil: FUTURE_FENCE });
+    await markTransmitUnknown(store, a2.opId, 'transmit_pending');
+    await abandonOperation(store, a2.opId, { now: new Date(FUTURE_FENCE.getTime() + 1_000) });
+    const stA2 = await getCloudPendingSendState(store, GATE_1_PHONE, ENTRY_1, {
+      overlayEnabled: true,
+      supportsTracker: true,
+      savedTracker: null,
+    });
+    assert.equal(stA2.latestWriter?.status, 'abandoned');
+    assert.equal(stA2.nonBinaryPending, true);
+    assert.deepEqual(previewOf(stA2, null), [
+      {
+        key: 'tracker',
+        label: 'Tracker expansion switches',
+        change: 'changed',
+        fields: [{ field: 'Tracker', from: 'Not checked yet', to: 'Off' }],
+      },
+    ]);
+
+    // (B) untouched Off, portal On, overwrite failed before Tracker-off step -> retry shows row
+    await run(store, 'DELETE FROM gate_cloud_operations WHERE phone = $1', [GATE_1_PHONE]);
+    const b = await createAndApply(store, {
+      phone: GATE_1_PHONE,
+      entrySystemId: ENTRY_1,
+      tracker: off,
+      stepPlan: [residentStep, trackerOffStep],
+    });
+    await markPartialApply(store, b.opId, { errorCode: 'PARTIAL' });
+    const stB = await getCloudPendingSendState(store, GATE_1_PHONE, ENTRY_1, {
+      overlayEnabled: true,
+      supportsTracker: true,
+      savedTracker: off,
+    });
+    assert.equal(stB.latestWriter?.status, 'partial_apply');
+    assert.equal(stB.nonBinaryPending, true);
+    assert.deepEqual(previewOf(stB, off), [
+      {
+        key: 'tracker',
+        label: 'Tracker expansion switches',
+        change: 'changed',
+        fields: [{ field: 'Tracker', from: 'Not checked yet', to: 'Off' }],
+      },
+    ]);
+
+    // (C) verified Off, On partial, back to Off + resident, retry interrupted after resident -> row stays
+    await run(store, 'DELETE FROM gate_cloud_operations WHERE phone = $1', [GATE_1_PHONE]);
+    const c0 = await createAndApply(store, {
+      phone: GATE_1_PHONE,
+      entrySystemId: ENTRY_1,
+      tracker: off,
+      stepPlan: [residentStep],
+    });
+    await markTransmitPending(store, c0.opId, { accountFenceUntil: FUTURE_FENCE });
+    await markTransmitting(store, c0.opId);
+    await markVerifying(store, c0.opId, { transmitCompleted: true, evidenceComplete: true });
+    await settleVerified(store, {
+      operationId: c0.opId,
+      phone: GATE_1_PHONE,
+      expectedStatus: 'verifying',
+    });
+    const c1 = await createAndApply(store, {
+      phone: GATE_1_PHONE,
+      entrySystemId: ENTRY_1,
+      tracker: off,
+      stepPlan: [residentStep, trackerOffStep],
+    });
+    await markPartialApply(store, c1.opId, { errorCode: 'PARTIAL' });
+    const stC = await getCloudPendingSendState(store, GATE_1_PHONE, ENTRY_1, {
+      overlayEnabled: true,
+      supportsTracker: true,
+      savedTracker: off,
+    });
+    assert.equal(stC.nonBinaryPending, true);
+    assert.deepEqual(previewOf(stC, off), [
+      {
+        key: 'tracker',
+        label: 'Tracker expansion switches',
+        change: 'changed',
+        fields: [{ field: 'Tracker', from: 'Not checked yet', to: 'Off' }],
+      },
+    ]);
+
+    // (D) resident-only partial_apply, saved unset -> NOT pending, NO row
+    await run(store, 'DELETE FROM gate_cloud_operations WHERE phone = $1', [GATE_1_PHONE]);
+    const d = await createAndApply(store, {
+      phone: GATE_1_PHONE,
+      entrySystemId: ENTRY_1,
+      tracker: null,
+      stepPlan: [residentStep],
+    });
+    await run(
+      store,
+      'UPDATE gate_cloud_operations SET before_chain_tracker = $2::jsonb WHERE operation_id = $1',
+      [d.opId, JSON.stringify(off)],
+    );
+    await markPartialApply(store, d.opId, { errorCode: 'PARTIAL' });
+    const stD = await getCloudPendingSendState(store, GATE_1_PHONE, ENTRY_1, {
+      overlayEnabled: true,
+      supportsTracker: true,
+      savedTracker: null,
+    });
+    assert.equal(stD.portalReconcilePending, true);
+    assert.equal(stD.nonBinaryPending, false);
+    assert.deepEqual(previewOf(stD, null), []);
   }),
 );

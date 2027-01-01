@@ -60,10 +60,12 @@ import {
   PORTAL_LABELS,
   portalTrackerOf,
   projectBoardToCloudState,
+  sameTrackerIntent,
   trackerIntentFromPrefs,
   type PortalVocabulary,
   type TrackerIntent,
 } from '../cloud-state.ts';
+import { getPrefs, setPrefs } from '../prefs.ts';
 import type {
   AppliedStepRecord,
   CarriedNotes,
@@ -227,6 +229,7 @@ export interface CloudSendMeta {
   latestWriterStatus: string | null;
   lastVerifiedTracker: TrackerIntent | null;
   savedTracker: TrackerIntent | null;
+  repairTrackerTarget?: TrackerIntent | null;
   clockWarning: boolean;
 }
 
@@ -1193,7 +1196,16 @@ export async function settleCloudVerification<TLater = unknown>(
       phone: input.operation.phone,
       expectedStatus: input.expectedStatus,
       pulledFiles: input.pulledFiles,
-      onSettle: async (tx) => {
+      onSettle: async (tx, op) => {
+        if (op.status === 'verified' && op.nonBinaryIntent !== null) {
+          const prefs = await getPrefs(tx, op.phone);
+          if (
+            prefs.trackerUnsent &&
+            sameTrackerIntent(trackerIntentFromPrefs(prefs), op.nonBinaryIntent)
+          ) {
+            await setPrefs(tx, op.phone, { trackerUnsent: undefined });
+          }
+        }
         later = await input.onVerified(
           tx,
           verify.resolvedMode,
@@ -1297,6 +1309,7 @@ export class DkCloudOverlayTransport implements GateTransport {
             overlayEnabled: true,
             supportsTracker: ctx.caps.supportsTracker,
             savedTracker,
+            trackerUnsent: ctx.prefs.trackerUnsent === true,
           })
         : {
             latestWriter: null,
@@ -1304,6 +1317,7 @@ export class DkCloudOverlayTransport implements GateTransport {
             lastVerifiedTracker: null,
             nonBinaryPending: false,
             pendingRepairOperationId: null,
+            repairTrackerTarget: null,
           };
 
     const allowUnedited = pendingState.portalReconcilePending || pendingState.nonBinaryPending;
@@ -1333,6 +1347,7 @@ export class DkCloudOverlayTransport implements GateTransport {
         latestWriterStatus: pendingState.latestWriter?.status ?? null,
         lastVerifiedTracker: pendingState.lastVerifiedTracker,
         savedTracker,
+        repairTrackerTarget: pendingState.repairTrackerTarget,
         clockWarning: pendingState.latestWriter?.status !== 'verified',
       },
     };

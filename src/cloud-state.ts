@@ -494,29 +494,68 @@ export function diffMultiset(
   return { toRemove: toRemove.sort(), toAdd: toAdd.sort() };
 }
 
+/** Canonicalizes a Tracker intent: with master `enabled` false, both child switches are false. */
+export function canonicalTrackerIntent(intent: TrackerIntent): TrackerIntent {
+  return intent.enabled
+    ? { enabled: true, tracker1: Boolean(intent.tracker1), tracker2: Boolean(intent.tracker2) }
+    : { enabled: false, tracker1: false, tracker2: false };
+}
+
 /** Returns saved Tracker intent from `prefs.tracker` (never inferred), or `null` when absent. */
 export function trackerIntentFromPrefs(prefs?: GatePrefs | null): TrackerIntent | null {
   if (!prefs?.tracker) return null;
-  return {
+  return canonicalTrackerIntent({
     enabled: Boolean(prefs.tracker.enabled),
     tracker1: Boolean(prefs.tracker.tracker1),
     tracker2: Boolean(prefs.tracker.tracker2),
-  };
+  });
+}
+
+/**
+ * Computes the `trackerUnsent` flag update for a save or undo:
+ * sets `true` when canonical intent changes (including unset -> Off),
+ * clears it when `tracker` is unset, and leaves any existing flag untouched for hidden-only edits.
+ */
+export function trackerUnsentPatch(
+  wasTracker:
+    Pick<NonNullable<GatePrefs['tracker']>, 'enabled' | 'tracker1' | 'tracker2'> | null | undefined,
+  nextTracker:
+    Pick<NonNullable<GatePrefs['tracker']>, 'enabled' | 'tracker1' | 'tracker2'> | null | undefined,
+): { trackerUnsent?: true | undefined } {
+  if (!nextTracker) return { trackerUnsent: undefined };
+  const wasCanonical = wasTracker
+    ? canonicalTrackerIntent({
+        enabled: wasTracker.enabled === true,
+        tracker1: wasTracker.tracker1 === true,
+        tracker2: wasTracker.tracker2 === true,
+      })
+    : null;
+  const nextCanonical = canonicalTrackerIntent({
+    enabled: nextTracker.enabled === true,
+    tracker1: nextTracker.tracker1 === true,
+    tracker2: nextTracker.tracker2 === true,
+  });
+  if (wasCanonical === null || !sameTrackerIntent(wasCanonical, nextCanonical)) {
+    return { trackerUnsent: true };
+  }
+  return {};
 }
 
 /** Reads Tracker switches from a portal projection (`SysInfo` + `Relays.aspx`). */
 export function portalTrackerOf(portal: PortalContent): TrackerIntent {
-  return {
+  return canonicalTrackerIntent({
     enabled: portal.systemInfo.trackerEnabled,
     tracker1: portal.relaysConfig.tracker1Enabled,
     tracker2: portal.relaysConfig.tracker2Enabled,
-  };
+  });
 }
 
-/** Returns `true` when two Tracker intents agree on all three switches. */
+/** Returns `true` when two Tracker intents agree in canonical form. */
 export function sameTrackerIntent(a: TrackerIntent | null, b: TrackerIntent | null): boolean {
   if (a === null || b === null) return a === b;
-  return a.enabled === b.enabled && a.tracker1 === b.tracker1 && a.tracker2 === b.tracker2;
+  const ca = canonicalTrackerIntent(a);
+  const cb = canonicalTrackerIntent(b);
+  return ca.enabled === cb.enabled && ca.tracker1 === cb.tracker1 && ca.tracker2 === cb.tracker2;
 }
 
 /**

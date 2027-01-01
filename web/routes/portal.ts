@@ -35,6 +35,7 @@ import {
   normalizeCardNumber,
   normalizeDirectoryCode,
   normalizePhoneDigits,
+  sameTrackerIntent,
   trackerIntentFromPrefs,
 } from '../../src/cloud-state.ts';
 import { tidyBoard } from '../../src/residents-edit.ts';
@@ -1608,13 +1609,7 @@ export function portalRoutes(modules: Modules): Route[] {
             }
             const prefs = await dk.getPrefs(ctx.tx, gate.phoneNumber);
             const savedTracker = trackerIntentFromPrefs(prefs);
-            if (
-              portalState.tracker &&
-              (!savedTracker ||
-                savedTracker.enabled !== portalState.tracker.enabled ||
-                savedTracker.tracker1 !== portalState.tracker.tracker1 ||
-                savedTracker.tracker2 !== portalState.tracker.tracker2)
-            ) {
+            if (portalState.tracker && !sameTrackerIntent(savedTracker, portalState.tracker)) {
               notRestored.push('tracker');
             }
             const areaCodesChanged =

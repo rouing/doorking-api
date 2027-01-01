@@ -5,6 +5,12 @@
  */
 import type { FastifyReply } from 'fastify';
 import * as dk from '../index.ts';
+import {
+  canonicalTrackerIntent,
+  sameTrackerIntent,
+  trackerIntentFromPrefs,
+  trackerUnsentPatch,
+} from '../src/cloud-state.ts';
 import type { RcvRecord } from '../src/board-files.ts';
 import type { TxRow } from '../src/camera-settings.ts';
 import type { BoardBuffers, ResidentEdit } from '../src/residents-edit.ts';
@@ -1039,11 +1045,15 @@ function createHistoryLog(deps: ContextModule, working: WorkingCopy) {
         if (Object.keys(restored).length || modeChanged)
           await dk.writeCacheFiles(tx, gate.phoneNumber, restored, restoredMode);
         if (prefs) {
-          await dk.setPrefs(
-            tx,
-            gate.phoneNumber,
-            Object.fromEntries(Object.entries(prefs.after).map(([k, v]) => [k, v ?? undefined])),
+          const patch: Record<string, unknown> = Object.fromEntries(
+            Object.entries(prefs.after).map(([k, v]) => [k, v ?? undefined]),
           );
+          if (Object.hasOwn(prefs.after, 'tracker')) {
+            const cur = await dk.getPrefs(tx, gate.phoneNumber);
+            const restored = prefs.after.tracker as Partial<GateTracker> | null | undefined;
+            Object.assign(patch, trackerUnsentPatch(cur.tracker, restored));
+          }
+          await dk.setPrefs(tx, gate.phoneNumber, patch);
         }
         const ev = await logChange(
           session,
@@ -1184,25 +1194,23 @@ function createPrefsEditor(deps: ContextModule, working: WorkingCopy) {
     store,
   } = deps;
   const { applyToCache, WORK_FILES, workingBuffers } = working;
-  const normalizeTracker = (raw: Partial<GateTracker> | Body | undefined): GateTracker => {
-    const enabled = raw?.enabled === true;
-    return {
-      enabled,
-      tracker1: enabled && raw?.tracker1 === true,
-      tracker2: enabled && raw?.tracker2 === true,
-    };
-  };
+  const storedTrackerFlags = (raw: Partial<GateTracker> | Body | undefined): GateTracker => ({
+    enabled: raw?.enabled === true,
+    tracker1: raw?.tracker1 === true,
+    tracker2: raw?.tracker2 === true,
+  });
   const strikeTime = (names: Buffer, key: string) =>
     dk.decodeGateSettings(names).find((field) => field.key === key)?.value;
   /**
-   * Writes the Tracker command relays' strike times for a change of switches and returns what to store. A relay
+   * Writes the Tracker command relays' strike times for a change of active switches and returns what to store. A relay
    * switched on is set to 0 and its time remembered (the base copy's when the working copy already holds 0); one
    * switched off gets the remembered time back, above the 0-99 of a user's edit too, only while its time still reads 0
-   * (a time set meanwhile is kept; one a user set to 0 is restored too). The remembered time is dropped either way.
+   * (a time set meanwhile is kept; one a user set to 0 is restored too). Hidden switches and remembered times on
+   * already-inactive relays are preserved as stored.
    *
    * @param gate - Resolved managed gate record with role and DKS credentials.
    * @param stored - The saved Tracker prefs.
-   * @param next - The requested switches, normalised.
+   * @param next - The requested switches (preserving hidden child flags when untouched).
    * @returns The Tracker prefs to save, and the working copy before the write (null when nothing was written).
    */
   async function trackerStrikeTimes(
@@ -1211,7 +1219,8 @@ function createPrefsEditor(deps: ContextModule, working: WorkingCopy) {
     next: GateTracker,
     tx: dk.Store = store,
   ): Promise<{ tracker: GateTracker; before: BoardBuffers | null }> {
-    const was = normalizeTracker(stored);
+    const was = canonicalTrackerIntent(storedTrackerFlags(stored));
+    const nextActive = canonicalTrackerIntent(next);
     const triad = dk.getFamilyAdapter(gate.systemFamily).layout === 'series30-triad';
     const before = triad ? await workingBuffers(gate.phoneNumber, tx) : null;
     const kept: Pick<GateTracker, 'prevTime1' | 'prevTime2'> = {};
@@ -1222,12 +1231,12 @@ function createPrefsEditor(deps: ContextModule, working: WorkingCopy) {
       const prev = `prevTime${relay}` as const;
       const key = `relay${relay}Time`;
       const remembered = stored?.[prev];
-      if (was[on] && next[on]) {
+      if (was[on] && nextActive[on]) {
         if (remembered !== undefined) kept[prev] = remembered;
       } else if (was[on]) {
         if (before && remembered !== undefined && strikeTime(before.names, key) === '0')
           writes[key] = String(remembered);
-      } else if (next[on] && before) {
+      } else if (nextActive[on] && before) {
         let time = strikeTime(before.names, key);
         if (time === '0') {
           if (baseNames === undefined)
@@ -1236,6 +1245,8 @@ function createPrefsEditor(deps: ContextModule, working: WorkingCopy) {
         }
         if (time && time !== '0') kept[prev] = time;
         writes[key] = '0';
+      } else if (remembered !== undefined) {
+        kept[prev] = remembered;
       }
     }
     let written: BoardBuffers | null = null;
@@ -1343,18 +1354,13 @@ function createPrefsEditor(deps: ContextModule, working: WorkingCopy) {
     const tracker = objectField(body, 'tracker');
     const mergedTracker = tracker
       ? (() => {
-          const wasTracker = normalizeTracker(was.tracker);
-          const hasSwitch = tracker.tracker1 !== undefined || tracker.tracker2 !== undefined;
+          const wasTracker = storedTrackerFlags(was.tracker);
           const tracker1 =
             tracker.tracker1 !== undefined ? tracker.tracker1 === true : wasTracker.tracker1;
           const tracker2 =
             tracker.tracker2 !== undefined ? tracker.tracker2 === true : wasTracker.tracker2;
           const enabled =
-            tracker.enabled !== undefined
-              ? tracker.enabled === true
-              : hasSwitch
-                ? tracker1 || tracker2
-                : wasTracker.enabled;
+            tracker.enabled !== undefined ? tracker.enabled === true : wasTracker.enabled;
           return { enabled, tracker1, tracker2 };
         })()
       : null;
@@ -1362,13 +1368,12 @@ function createPrefsEditor(deps: ContextModule, working: WorkingCopy) {
     // Tracker, and any other is refused.
     let trackerChange = Boolean(mergedTracker);
     if (!caps.supportsTracker && body.tracker !== undefined) {
-      const incoming = normalizeTracker(mergedTracker ?? undefined);
-      if (JSON.stringify(incoming) === JSON.stringify(normalizeTracker(was.tracker)))
-        trackerChange = false;
+      const incoming = canonicalTrackerIntent(storedTrackerFlags(mergedTracker ?? undefined));
+      if (sameTrackerIntent(incoming, trackerIntentFromPrefs(was))) trackerChange = false;
       else if (incoming.enabled)
         throw dk.httpError(dk.profileUnsupportedMessage(gate, 'supportsTracker'), 409);
     }
-    const trackerSwitches = mergedTracker && trackerChange ? normalizeTracker(mergedTracker) : null;
+    const trackerSwitches = mergedTracker && trackerChange ? mergedTracker : null;
     if (trackerSwitches) prefs.tracker = trackerSwitches;
     if (body.residentPortal !== undefined) {
       const rawPortal = objectField(body, 'residentPortal');
@@ -1475,6 +1480,7 @@ function createPrefsEditor(deps: ContextModule, working: WorkingCopy) {
       if (trackerSwitches) {
         const strike = await trackerStrikeTimes(gate, was.tracker, trackerSwitches, db);
         prefs.tracker = strike.tracker;
+        Object.assign(prefs, trackerUnsentPatch(was.tracker, strike.tracker));
       }
       const saved = await dk.setPrefs(db, gate.phoneNumber, prefs);
       return [200, saved];

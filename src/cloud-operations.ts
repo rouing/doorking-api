@@ -10,7 +10,8 @@
  */
 
 import { addEvent } from './audit.ts';
-import { sameTrackerIntent, type TrackerIntent } from './cloud-state.ts';
+import { computeToggledTrackerRanges } from './cloud-codec.ts';
+import { canonicalTrackerIntent, sameTrackerIntent, type TrackerIntent } from './cloud-state.ts';
 import type {
   AppliedStepRecord,
   CarriedNotes,
@@ -190,6 +191,7 @@ export interface CloudPendingSendState {
   lastVerifiedTracker: TrackerIntent | null;
   nonBinaryPending: boolean;
   pendingRepairOperationId: string | null;
+  repairTrackerTarget: TrackerIntent | null;
 }
 
 /** Thrown when a conditional status transition does not match the row's current status/guard. */
@@ -289,18 +291,18 @@ function parseTrackerIntent(raw: unknown): TrackerIntent | null {
     typeof obj.tracker1 === 'boolean' &&
     typeof obj.tracker2 === 'boolean'
   ) {
-    return { enabled: obj.enabled, tracker1: obj.tracker1, tracker2: obj.tracker2 };
+    return canonicalTrackerIntent({
+      enabled: obj.enabled,
+      tracker1: obj.tracker1,
+      tracker2: obj.tracker2,
+    });
   }
   return null;
 }
 
 function serializeTrackerIntent(intent: TrackerIntent | null | undefined): Record<string, boolean> {
   if (!intent) return {};
-  return {
-    enabled: Boolean(intent.enabled),
-    tracker1: Boolean(intent.tracker1),
-    tracker2: Boolean(intent.tracker2),
-  };
+  return { ...canonicalTrackerIntent(intent) };
 }
 
 function parseStringRecord(raw: unknown): Record<string, string> {
@@ -1977,19 +1979,13 @@ export async function getLatestWriterOperation(
   return row ? mapOperationRow(row) : null;
 }
 
-/**
- * Returns the Tracker intent currently proven on the gate for `phone` when bound to
- * `entrySystemId`, or `null` if unproven. Finds the newest operation that may have
- * reached the gate across all bindings of `phone` (including `transmit_pending`), skipping only
- * `verified` sends on `entrySystemId` that left Tracker as found (`non_binary_intent = {}`),
- * and returns the intent only when that newest deciding row is `verified` on `entrySystemId`.
- */
-export async function getProvenTrackerIntent(
+/** The proven Tracker intent, and whether any earlier operation may have changed Tracker on the gate. */
+async function queryProvenTrackerState(
   store: Store,
   phone: string,
   entrySystemId: string,
   options?: { excludeOperationId?: string },
-): Promise<TrackerIntent | null> {
+): Promise<{ intent: TrackerIntent | null; hasDecidingRow: boolean }> {
   const row = await one<{
     entry_system_id: string;
     non_binary_intent: unknown;
@@ -2030,20 +2026,56 @@ export async function getProvenTrackerIntent(
      FROM deciding`,
     [phoneDigits(phone), options?.excludeOperationId ?? null, entrySystemId],
   );
-  if (!row || row.status !== 'verified' || row.entry_system_id !== entrySystemId) return null;
-  return parseTrackerIntent(row.non_binary_intent);
+  if (!row) return { intent: null, hasDecidingRow: false };
+  if (row.status !== 'verified' || row.entry_system_id !== entrySystemId) {
+    return { intent: null, hasDecidingRow: true };
+  }
+  return { intent: parseTrackerIntent(row.non_binary_intent), hasDecidingRow: true };
 }
 
-/** Computes `nonBinaryPending` per §2.5.2 (missing verified value counts as different). */
+/**
+ * Returns the Tracker intent currently proven on the gate for `phone` when bound to
+ * `entrySystemId`, or `null` if unproven. Finds the newest operation that may have
+ * reached the gate across all bindings of `phone` (including `transmit_pending`), skipping only
+ * `verified` sends on `entrySystemId` that left Tracker as found (`non_binary_intent = {}`),
+ * and returns the intent only when that newest deciding row is `verified` on `entrySystemId`.
+ */
+export async function getProvenTrackerIntent(
+  store: Store,
+  phone: string,
+  entrySystemId: string,
+  options?: { excludeOperationId?: string },
+): Promise<TrackerIntent | null> {
+  return (await queryProvenTrackerState(store, phone, entrySystemId, options)).intent;
+}
+
+/**
+ * Computes `nonBinaryPending`:
+ * true when an unfinished operation needs Tracker repair (`trackerRepairPending`),
+ * or when `savedTracker` is non-null and either differs from a known `lastVerifiedTracker`
+ * or (with no verified intent) `trackerUnsent` is set, `savedTracker.enabled` is true,
+ * or an earlier operation left Tracker unproven (`hasTrackerHistory`).
+ */
 export function computeNonBinaryPending(
   savedTracker: TrackerIntent | null,
   lastVerifiedTracker: TrackerIntent | null,
-  options: { overlayEnabled: boolean; supportsTracker: boolean },
+  options: {
+    overlayEnabled: boolean;
+    supportsTracker: boolean;
+    hasTrackerHistory?: boolean;
+    trackerUnsent?: boolean;
+    trackerRepairPending?: boolean;
+  },
 ): boolean {
-  if (!options.overlayEnabled || !options.supportsTracker || savedTracker === null) {
-    return false;
+  if (!options.overlayEnabled || !options.supportsTracker) return false;
+  if (options.trackerRepairPending) return true;
+  if (savedTracker === null) return false;
+  if (lastVerifiedTracker !== null) {
+    return !sameTrackerIntent(savedTracker, lastVerifiedTracker);
   }
-  return !sameTrackerIntent(savedTracker, lastVerifiedTracker);
+  return (
+    Boolean(options.trackerUnsent) || savedTracker.enabled || Boolean(options.hasTrackerHistory)
+  );
 }
 
 /**
@@ -2058,23 +2090,37 @@ export async function getCloudPendingSendState(
     overlayEnabled: boolean;
     supportsTracker: boolean;
     savedTracker: TrackerIntent | null;
+    trackerUnsent?: boolean;
   },
 ): Promise<CloudPendingSendState> {
   // Sequential queries: callers run this inside a single-connection REPEATABLE READ transaction.
   const latestWriter = await getLatestWriterOperation(store, phone, entrySystemId);
-  const lastVerifiedTracker = await getProvenTrackerIntent(store, phone, entrySystemId);
-  const portalReconcilePending = latestWriter !== null && latestWriter.status !== 'verified';
-  const nonBinaryPending = computeNonBinaryPending(
-    options.savedTracker,
-    lastVerifiedTracker,
-    options,
-  );
+  const proven = await queryProvenTrackerState(store, phone, entrySystemId);
+  const lastVerifiedTracker = proven.intent;
+  const unfinished =
+    latestWriter !== null && latestWriter.status !== 'verified' ? latestWriter : null;
+  const portalReconcilePending = unfinished !== null;
+  const repairTrackerTarget = unfinished
+    ? (lastVerifiedTracker ?? unfinished.beforeChainTracker)
+    : null;
+  const target = options.savedTracker ?? repairTrackerTarget;
+  const trackerRepairPending =
+    unfinished !== null &&
+    (computeToggledTrackerRanges(unfinished.stepPlan).length > 0 ||
+      (unfinished.nonBinaryIntent !== null &&
+        !sameTrackerIntent(unfinished.nonBinaryIntent, target)));
+  const nonBinaryPending = computeNonBinaryPending(options.savedTracker, lastVerifiedTracker, {
+    ...options,
+    hasTrackerHistory: proven.hasDecidingRow,
+    trackerRepairPending,
+  });
   return {
     latestWriter,
     portalReconcilePending,
     lastVerifiedTracker,
     nonBinaryPending,
-    pendingRepairOperationId: portalReconcilePending ? latestWriter.operationId : null,
+    pendingRepairOperationId: unfinished ? unfinished.operationId : null,
+    repairTrackerTarget,
   };
 }
 

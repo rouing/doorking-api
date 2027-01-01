@@ -447,7 +447,7 @@ test('prefs and settings (Series 30 + 1812): revision checks, concurrency, and T
     const setRevBeforeTracker = String(setRelay.body.revision);
     const trackerOn = await srv.call('PUT', `${G30}/prefs`, {
       expectedRevision: prefRev2,
-      tracker: { tracker1: true },
+      tracker: { enabled: true, tracker1: true },
     });
     assert.equal(trackerOn.status, 200, trackerOn.raw);
     const setAfterTracker = await srv.call('GET', `${G30}/settings`);
