@@ -252,7 +252,7 @@ test(
   'editing is locked when the pull fails the round-trip check',
   withStore(async (store) => {
     const gate = syntheticGate();
-    gate.names[0x07] = 0x0c; // not a tone digit: can't be written back
+    gate.names[0xf94 + 15] = 0x21; // vendor entry with shown bit set: fails round-trip
     await pullInto(store, gate);
     await dk.ensureCache(store, PHONE);
     await assert.rejects(
@@ -815,7 +815,7 @@ test('a new area code after an unsent area-code mode change rebuilds against the
     dk.applyResidentEdit(work, { directoryCode: '101', areaCode: '415' }, { areaCodeSlots: 10 }),
   );
   assert.deepStrictEqual(dk.parseNamesBin(work.names, work.areaCodeMode).areaCodes, [
-    null,
+    '805',
     '310',
     '415',
   ]);
@@ -1073,18 +1073,16 @@ test('round-trip check: the files rebuild byte for byte from their decoded value
     { slot: 3, cardNumber: '20001', directoryCode: '' },
   ]);
   assert.ok(dk.buildCards(gate.cards.length, dk.cardSlots(gate.cards)).equals(gate.cards));
-  const tone = Buffer.from(gate.names);
-  tone[0x07] = 0x0c; // relay 1 Momentary tone: not a digit, so it can't be written back
-  assert.deepStrictEqual(
-    dk.checkRoundTrip({ ...gate, names: tone }).problems.map((p) => [p.file, p.settings]),
-    [
-      ['names.bin', ['relay1ToneMomentary']],
-      ['names.bin', ['relay1ToneMomentary']],
-    ],
-  );
+  const names = Buffer.from(gate.names);
+  names[0xf94 + 15] = 0x21; // vendor entry with shown bit set: fails round-trip
+  const rtProblems = dk.checkRoundTrip({ ...gate, names }).problems;
+  assert.strictEqual(rtProblems.length, 1);
+  assert.strictEqual(rtProblems[0]?.file, 'names.bin');
+  assert.ok(rtProblems[0]?.offsets.includes('0xfa3'), JSON.stringify(rtProblems));
+  assert.equal(rtProblems[0]?.settings, undefined);
   const phone = Buffer.from(gate.phone);
-  phone[8] = 0x3f; // security level 31: outside 0-30, so it can't be written back
-  assert.strictEqual(dk.checkRoundTrip({ ...gate, phone }).ok, false);
+  phone[8] = 0x3f; // security level 31: kept verbatim on round-trip
+  assert.strictEqual(dk.checkRoundTrip({ ...gate, phone }).ok, true);
 });
 
 test('day fields keep "not set" (FF) apart from "no days" (00)', () => {
@@ -1277,7 +1275,7 @@ test(
     const state = await getGateState(store, PHONE);
     assert.deepStrictEqual([state.pulledAt, state.roundTripOk, state.problems], [T1, true, []]);
     const bad = syntheticGate();
-    bad.names[0x07] = 0x0c;
+    bad.names[0xf94 + 15] = 0x21;
     assert.strictEqual((await dk.checkPull(store, PHONE, bad, new Date(T2))).ok, false);
     assert.deepStrictEqual(
       [(await getGateState(store, PHONE)).pulledAt, (await getGateState(store, PHONE)).roundTripOk],

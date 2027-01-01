@@ -2002,10 +2002,10 @@ test(
       '00508',
       '00777',
     ]);
-    // The conversion itself is no row of the list (as for any pending conversion), so only 102 is listed.
+    // The pending conversion is shown as a Layout row alongside resident 102.
     assert.deepStrictEqual(
       changeList((await call('GET', `${G}/send`, { cookie })).body).map((row) => row.label),
-      ['Vendor 102 (ACME Deliveries)'],
+      ['Vendor 102 (ACME Deliveries)', 'Layout'],
     );
     assert.strictEqual(
       pullLine(asJob(job)),
@@ -2308,10 +2308,10 @@ test(
       'the board took the card',
     );
     const preview = await call('GET', `${G}/send`, { cookie });
-    // The conversion is what a send would carry: no resident or card, only the area-code layout of names.bin and phone.bin.
+    // The conversion is what a send would carry: no resident or card, only the area-code layout row.
     assert.deepStrictEqual(
       [preview.status, changeList(preview.body).map((row) => row.label)],
-      [200, ['phone.bin']],
+      [200, ['Layout']],
       JSON.stringify(preview.body),
     );
     assert.ok(
@@ -2461,11 +2461,14 @@ test(
     const { phone, job } = await sendConversionPartly(store, call, dks, {
       keep: ['names.bin'],
       files,
-      during: async ({ cookie, G }) =>
+      during: async ({ cookie, G, board }) => {
+        // Flip the vendor-shown flag on the returned 255-mode names.bin so the check pull fails round-trip.
+        board['names.bin'][0xf94 + 15] = 0x21;
         assert.strictEqual(
           (await call('PUT', `${G}/residents/102`, { cookie, body: { entryCode: '4321' } })).status,
           200,
-        ),
+        );
+      },
     });
     assert.strictEqual(job.state, 'failed', JSON.stringify(job.log));
     const outcome =

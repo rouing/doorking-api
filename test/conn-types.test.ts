@@ -1179,21 +1179,13 @@ test(
       ],
     );
 
-    // The one writer after a gate exists: changes, clears, and refuses a revision without a model.
+    // The one writer after a gate exists: changes and clears board profile fields.
     await dk.setGateBoardProfile(store, '5550101', {
       boardModel: '1834',
       boardRevision: 'Z',
       memPlus: null,
     });
     assert.deepEqual(profile(await dk.getGate(store, '5550101')), ['1834', 'Z', null]);
-    await assert.rejects(
-      dk.setGateBoardProfile(store, '5550101', {
-        boardModel: null,
-        boardRevision: 'Z',
-        memPlus: null,
-      }),
-      status400,
-    );
     await dk.setGateBoardProfile(store, GATE.phoneNumber, {
       boardModel: null,
       boardRevision: null,

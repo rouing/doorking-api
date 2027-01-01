@@ -5,7 +5,13 @@ import path from 'node:path';
 import { test } from 'node:test';
 import pg from 'pg';
 import * as dk from '../index.ts';
-import { TEST_DB, dropStore, withDir } from './helpers/gate-cache-harness.ts';
+import {
+  TEST_DB,
+  dropStore,
+  seedGate,
+  syntheticGate,
+  withDir,
+} from './helpers/gate-cache-harness.ts';
 import { must } from './helpers/assert.ts';
 import { seedMcpOAuthSession } from './helpers/mcp-oauth.ts';
 import { hashOAuthToken } from '../src/oauth-mcp.ts';
@@ -18,7 +24,7 @@ function makeKeyFile(dir: string): { keyFile: string; key: Buffer } {
 }
 
 test(
-  'greenfield openStore seeds schema_migrations 1..11 cleanly and second boot is a no-op',
+  'greenfield openStore seeds schema_migrations 1..12 cleanly and second boot is a no-op',
   withDir(async (dir: string) => {
     const { keyFile } = makeKeyFile(dir);
     const schema = `t_${crypto.randomBytes(6).toString('hex')}`;
@@ -42,6 +48,7 @@ test(
           [9, '0009_audit_hardening_foundational'],
           [10, '0010_purge_legacy_mcp_sessions'],
           [11, '0011_dk_cloud_overlay'],
+          [12, '0012_recheck_base_ok'],
         ],
       );
 
@@ -1177,6 +1184,111 @@ test(
     } finally {
       if (migrated) await dropStore(migrated);
       await dropStore(fresh);
+    }
+  }),
+);
+
+test(
+  'migration 0012 re-checks base_ok=false gates, refreshes still-failing values preserving saved_at, skips missing files, and replays idempotently',
+  withDir(async (dir: string) => {
+    const { keyFile } = makeKeyFile(dir);
+    const schema = `t_${crypto.randomBytes(6).toString('hex')}`;
+    let store = await dk.openStore({ connection: TEST_DB, keyFile, schema });
+    try {
+      // Gate 1: base now passes checkRoundTrip -> base_ok flips from false to true.
+      const passBufs = syntheticGate();
+      assert.equal(dk.checkRoundTrip(passBufs).ok, true);
+      await seedGate(store, '5550201');
+      await dk.applyPull(
+        store,
+        '5550201',
+        { 'names.bin': passBufs.names, 'phone.bin': passBufs.phone, 'cards.bin': passBufs.cards },
+        passBufs.areaCodeMode,
+        new Date('2026-11-01T00:00:00.000Z'),
+      );
+      await dk.run(store, 'UPDATE gate_working SET base_ok = false WHERE phone = $1', ['5550201']);
+
+      // Gate 2: base still fails checkRoundTrip (vendor flag 0x21) -> values refreshed, base_ok stays false, saved_at preserved.
+      const failBufs = syntheticGate();
+      const apbField = must(dk.GATE_SETTING_FIELDS.find((f) => f.key === 'apbMode'));
+      failBufs.names[apbField.offset] = 0x00;
+      failBufs.names[0xf94 + 15] = 0x21;
+      assert.equal(dk.checkRoundTrip(failBufs).ok, false);
+      const heldSavedAt = new Date('2026-10-15T12:34:56.000Z');
+      await seedGate(store, '5550202');
+      await dk.applyPull(
+        store,
+        '5550202',
+        { 'names.bin': failBufs.names, 'phone.bin': failBufs.phone, 'cards.bin': failBufs.cards },
+        failBufs.areaCodeMode,
+        heldSavedAt,
+      );
+      await dk.run(
+        store,
+        "UPDATE gate_settings SET value = 'Off' WHERE phone = $1 AND key = 'apbMode'",
+        ['5550202'],
+      );
+      await dk.run(
+        store,
+        'UPDATE gate_working SET base_ok = false, saved_at = $2 WHERE phone = $1',
+        ['5550202', heldSavedAt.toISOString()],
+      );
+
+      // Gate 3: gate_working row with missing base files -> skipped without throwing.
+      await seedGate(store, '5550203');
+      await dk.run(
+        store,
+        `INSERT INTO gate_working (phone, dir_digits, area_code_mode, area_codes, middle_pointer, base_ok, saved_at)
+         VALUES ('5550203', 3, 255, '[]', '000000', false, $1)`,
+        [heldSavedAt.toISOString()],
+      );
+
+      // Force migration 12 to run.
+      await dk.run(store, 'DELETE FROM schema_migrations WHERE version = 12');
+      await dk.closeStore(store);
+      store = await dk.openStore({ connection: TEST_DB, keyFile, schema });
+
+      const g1 = await dk.one<{ base_ok: boolean }>(
+        store,
+        'SELECT base_ok FROM gate_working WHERE phone = $1',
+        ['5550201'],
+      );
+      assert.equal(g1?.base_ok, true);
+
+      const g2 = await dk.one<{ base_ok: boolean; saved_at: string }>(
+        store,
+        'SELECT base_ok, saved_at::text AS saved_at FROM gate_working WHERE phone = $1',
+        ['5550202'],
+      );
+      assert.equal(g2?.base_ok, false);
+      assert.equal(new Date(must(g2?.saved_at)).toISOString(), heldSavedAt.toISOString());
+      const g2Apb = await dk.one<{ value: string }>(
+        store,
+        "SELECT value FROM gate_settings WHERE phone = $1 AND key = 'apbMode'",
+        ['5550202'],
+      );
+      assert.equal(g2Apb?.value, '? (0x0)');
+
+      const g3 = await dk.one<{ base_ok: boolean }>(
+        store,
+        'SELECT base_ok FROM gate_working WHERE phone = $1',
+        ['5550203'],
+      );
+      assert.equal(g3?.base_ok, false);
+
+      // Replaying migration 12 is idempotent.
+      await dk.run(store, 'DELETE FROM schema_migrations WHERE version = 12');
+      await dk.closeStore(store);
+      store = await dk.openStore({ connection: TEST_DB, keyFile, schema });
+      const g2After = await dk.one<{ base_ok: boolean; saved_at: string }>(
+        store,
+        'SELECT base_ok, saved_at::text AS saved_at FROM gate_working WHERE phone = $1',
+        ['5550202'],
+      );
+      assert.equal(g2After?.base_ok, false);
+      assert.equal(new Date(must(g2After?.saved_at)).toISOString(), heldSavedAt.toISOString());
+    } finally {
+      await dropStore(store);
     }
   }),
 );

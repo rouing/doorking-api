@@ -413,21 +413,21 @@ test('applySettings1812 round-trips edits across groups while preserving unmappe
   assert.ok(res.map.some((byte) => byte === 1));
 });
 
-test('decode clamps SystemAttNum, StrikeTimeTries/Min, and TalkTime edges', () => {
+test('decode preserves out-of-range SystemAttNum, StrikeTimeTries/Min, NumberRings, and HangUp as raw tokens and TalkTime edges', () => {
   const buf = makeFixture();
-  buf[SYSTEM_ATT_NUM_OFFSET] = 12; // > 9 -> 7
-  buf[STRIKE_TIME_TRIES_OFFSET] = 15; // > 9 -> 9
-  buf[STRIKE_TIME_MIN_OFFSET] = 20; // > 9 -> 9
-  buf[NUMBER_RINGS_OFFSET] = 100; // >= 100 -> 3
-  buf[HANG_UP_OFFSET] = 10; // >= 10 -> 0
-  buf[TALK_TIME_OFFSET] = 10; // 0:00
+  buf[SYSTEM_ATT_NUM_OFFSET] = 12;
+  buf[STRIKE_TIME_TRIES_OFFSET] = 15;
+  buf[STRIKE_TIME_MIN_OFFSET] = 20;
+  buf[NUMBER_RINGS_OFFSET] = 100;
+  buf[HANG_UP_OFFSET] = 10;
+  buf[TALK_TIME_OFFSET] = 10; // 0:10
 
   let map = byKey(decodeSettings1812({ [DATA1812_FILE]: buf }));
-  assert.equal(map.get('systemAttNum')?.value, '7');
-  assert.equal(map.get('strikeTimeTries')?.value, '9');
-  assert.equal(map.get('strikeTimeMin')?.value, '9');
-  assert.equal(map.get('numberRings')?.value, '3');
-  assert.equal(map.get('hangUp')?.value, '0');
+  assert.equal(map.get('systemAttNum')?.value, '? (0xc)');
+  assert.equal(map.get('strikeTimeTries')?.value, '? (0xf)');
+  assert.equal(map.get('strikeTimeMin')?.value, '? (0x14)');
+  assert.equal(map.get('numberRings')?.value, '? (0x64)');
+  assert.equal(map.get('hangUp')?.value, '? (0xa)');
   assert.equal(map.get('talkTime')?.value, '0:10');
 
   buf[SYSTEM_ATT_NUM_OFFSET] = 0;
@@ -483,13 +483,17 @@ test('emailGmtOffset -1 (0xFF) round-trips, prototype keys and non-scalars rejec
     );
   }
 
-  // G-15: no-op canonicalization restores original bytes
+  // G-15: echoing decoded values leaves original bytes untouched; explicit '25' over 0xFFFF is a real edit.
   const raw = makeFixture();
   raw[EMAIL_SMTP_PORT_OFFSET] = 0xff;
   raw[EMAIL_SMTP_PORT_OFFSET + 1] = 0xff;
+  const rawMap = byKey(decodeSettings1812({ [DATA1812_FILE]: raw }));
+  const smtpDecoded = rawMap.get('emailSmtpPort')?.value;
+  const phoneDarhDecoded = rawMap.get('phoneDarh')?.value;
+  assert.equal(smtpDecoded, '65535');
   const noopRes = applySettings1812(
     { [DATA1812_FILE]: raw },
-    { accountName: 'New', emailSmtpPort: '25', phoneDarh: '' },
+    { accountName: 'New', emailSmtpPort: smtpDecoded, phoneDarh: phoneDarhDecoded },
   );
   const noopData = must(noopRes.files[DATA1812_FILE]);
   assert.equal(noopData[EMAIL_SMTP_PORT_OFFSET], 0xff);
@@ -499,6 +503,12 @@ test('emailGmtOffset -1 (0xFF) round-trips, prototype keys and non-scalars rejec
     noopRes.changed.map((c) => c.key),
     ['accountName'],
   );
+  const editRes = applySettings1812({ [DATA1812_FILE]: raw }, { emailSmtpPort: '25' });
+  assert.deepEqual(
+    editRes.changed.map((c) => c.key),
+    ['emailSmtpPort'],
+  );
+  assert.equal(must(editRes.files[DATA1812_FILE]).readUInt16LE(EMAIL_SMTP_PORT_OFFSET), 25);
 
   // G-4 seam: skipValidation bypasses firmware gates and tone uniqueness
   const fw5: BoardInfo = { boardId: 1971, fwRev: 5, compatSuffix: 'AA' };
@@ -537,8 +547,11 @@ test('applySettings1812 enforces firmware gates (fwRev 5, 11, 12, 21)', () => {
   const fw21: BoardInfo = { boardId: 1971, fwRev: 21, compatSuffix: 'AB' };
 
   assert.throws(
-    () => applySettings1812({ [DATA1812_FILE]: buf }, { emailSmtpPort: '587' }, fw5),
+    () => applySettings1812({ [DATA1812_FILE]: buf }, { emailSmtpPort: '2525' }, fw5),
     (err: { status?: number }) => err.status === 400,
+  );
+  assert.doesNotThrow(() =>
+    applySettings1812({ [DATA1812_FILE]: buf }, { emailSmtpPort: '587' }, fw5),
   );
   assert.doesNotThrow(() =>
     applySettings1812({ [DATA1812_FILE]: buf }, { emailSmtpPort: '25' }, fw5),
@@ -621,4 +634,42 @@ test('flashCode RelayMode and TimeZones own disjoint bits regardless of key orde
   // Editing TimeZones alone preserves bit 7 (0x8A -> 0x84 for T2)
   const tzOnly = applySettings1812(modeOnly.files, { flashCode1TimeZones: '2' });
   assert.equal(must(tzOnly.files[DATA1812_FILE])[offset], 0x84);
+});
+
+test('flashCode echo comparison uses original base for both key orders and modes on 0xFF and 0x03 (A-3)', () => {
+  const offset = FLASH_CODES_OFFSET + 0x17;
+  for (const byte of [0xff, 0x03]) {
+    const img = makeFixture();
+    img[offset] = byte;
+    const decoded = decodeSettings1812({ [DATA1812_FILE]: img });
+    const modeVal = must(decoded.find((s) => s.key === 'flashCode1RelayMode')).value;
+    const tzVal = must(decoded.find((s) => s.key === 'flashCode1TimeZones')).value;
+    const nextMode = modeVal === 'hold' ? 'momentary' : 'hold';
+    const expectedByte = byte === 0xff ? 0x80 : 0x83;
+
+    for (const skipValidation of [false, true]) {
+      const orderA = applySettings1812(
+        { [DATA1812_FILE]: img },
+        { flashCode1RelayMode: nextMode, flashCode1TimeZones: tzVal },
+        undefined,
+        { skipValidation },
+      );
+      const orderB = applySettings1812(
+        { [DATA1812_FILE]: img },
+        { flashCode1TimeZones: tzVal, flashCode1RelayMode: nextMode },
+        undefined,
+        { skipValidation },
+      );
+      assert.equal(must(orderA.files[DATA1812_FILE])[offset], expectedByte);
+      assert.equal(must(orderB.files[DATA1812_FILE])[offset], expectedByte);
+    }
+  }
+});
+
+test('unset 0xFF password and dslPassword decode as empty string (A-8)', () => {
+  const img = blankData1812();
+  const decoded = decodeSettings1812({ [DATA1812_FILE]: img });
+  assert.equal(must(decoded.find((s) => s.key === 'password')).value, '');
+  assert.equal(must(decoded.find((s) => s.key === 'dslPassword')).value, '');
+  assert.equal(must(decoded.find((s) => s.key === 'masterCode')).value, '65535');
 });

@@ -12,13 +12,21 @@ import { logger } from '../../src/logging.ts';
 const LOCAL_SERIAL_SCHEDULE_ERROR =
   'Local RS-232 gates can only schedule camera snapshots; gate transfers require a connected desktop browser.';
 
-function assertAllowedScheduleActions(caps: dk.GateCapabilities, body: unknown): void {
+function assertAllowedScheduleActions(
+  caps: dk.GateCapabilities,
+  body: unknown,
+  existingActions: readonly (typeof dk.SCHEDULE_ACTIONS)[number][] = [],
+): void {
   if (caps.serverInitiated && caps.writesEnabled) return;
   const normalized = dk.normalizeSchedule(body);
-  if (!caps.writesEnabled && normalized.actions.includes('send')) {
+  const existing = new Set(existingActions);
+  if (!caps.writesEnabled && normalized.actions.includes('send') && !existing.has('send')) {
     throw dk.httpError(WRITES_1812_DISABLED, 409);
   }
-  if (!caps.serverInitiated && normalized.actions.some((action) => action !== 'snapshots')) {
+  if (
+    !caps.serverInitiated &&
+    normalized.actions.some((action) => action !== 'snapshots' && !existing.has(action))
+  ) {
     throw dk.httpError(LOCAL_SERIAL_SCHEDULE_ERROR, 400);
   }
 }
@@ -55,7 +63,9 @@ export function schedulesRoutes(modules: Modules): Route[] {
     }),
 
     route('PUT', `${G}/schedules/:id`, 'gate-admin', async ({ session, gate, params, body }) => {
-      assertAllowedScheduleActions(capsOf(gate), body);
+      const existing = await dk.getSchedule(store, gate.phoneNumber, params.id);
+      if (!existing) return [404, { error: 'Schedule not found' }];
+      assertAllowedScheduleActions(capsOf(gate), body, existing.actions);
       const out = await dk.saveSchedule(store, gate.phoneNumber, session.user, body, params.id);
       if (!out) return [404, { error: 'Schedule not found' }];
       logger('schedule')

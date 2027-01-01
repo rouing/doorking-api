@@ -18,6 +18,7 @@ import path from 'node:path';
 import { after, before, beforeEach, describe, test } from 'node:test';
 import pg from 'pg';
 import * as dk from '../index.ts';
+import { must } from './helpers/assert.ts';
 import {
   beginApplying,
   createPreflightOperation,
@@ -1201,6 +1202,229 @@ describe('DK Cloud setup routes (sidecar enabled)', { timeout: 60000 }, () => {
       false,
     );
   });
+
+  test('snapshot restore preserves non-decimal phones for both residents and vendors', async () => {
+    await seedEditableGate(srv.store, OTHER_PHONE);
+    const mode10 = dk.convertAreaCodeMode(syntheticGate(), 10);
+    const off101 = dk.findPhoneRecord(mode10.phone, '101');
+    const off102 = dk.findPhoneRecord(mode10.phone, '102');
+    assert.ok(off101 !== null && off102 !== null);
+    Buffer.from([0xf5, 0x55, 0xa2, 0x35]).copy(mode10.phone, off101 + 2);
+    Buffer.from([0xf5, 0x55, 0xb1, 0x00]).copy(mode10.phone, off102 + 2);
+    await dk.applyPull(
+      srv.store,
+      OTHER_PHONE,
+      buffersToFiles(mode10),
+      mode10.areaCodeMode,
+      new Date('2026-12-30T00:00:00.000Z'),
+    );
+    const { snapshotId } = await seedSnapshot(
+      srv.store,
+      OTHER_PHONE,
+      ENTRY_ID_B,
+      mode10,
+      makePortalContentFixture({
+        residents: [
+          makePortalResident({
+            id: 'r-101',
+            name: 'Smith, J',
+            areaCode: '',
+            phone: '555235',
+            directoryCode: '101',
+            entryCode: '1234',
+            securityLevel: '01',
+            elevatorRefno: '2',
+            cards: [portalCard('00508')],
+          }),
+        ],
+        vendors: [
+          makePortalVendor({
+            id: 'v-102',
+            name: 'ACME Deliveries',
+            directoryCode: '102',
+            entryCode: '5678',
+            securityLevel: '03',
+            elevatorRefno: '1',
+            cards: [],
+          }),
+        ],
+      }),
+      { status: 'partial_apply' },
+    );
+    const res = await srv.call(
+      'POST',
+      `/api/gates/${OTHER_PHONE}/cloud-snapshots/${snapshotId}/restore`,
+      {},
+    );
+    assert.equal(res.status, 200, res.raw);
+    const adapter = dk.getFamilyAdapter('series30');
+    const work = await dk.readCacheFiles(srv.store, OTHER_PHONE);
+    const decoded = adapter.directory.decodeWorking(
+      dk.extractFiles(adapter, work, 'data'),
+      dk.extractMode(adapter, work, 'data'),
+    );
+    assert.equal(decoded.residents.find((r) => r.directoryCode === '101')?.phone, '555-a235');
+    assert.equal(decoded.residents.find((r) => r.directoryCode === '102')?.phone, '555-b100');
+  });
+
+  test('snapshot restore does not overwrite an orphan slot in a full 10-slot area-code table', async () => {
+    await seedEditableGate(srv.store, OTHER_PHONE);
+    const full10 = dk.convertAreaCodeMode(syntheticGate(), 10);
+    for (let i = 1; i <= 9; i++) {
+      Buffer.from(`f${200 + i}`, 'hex').copy(full10.names, 0x44 + i * 2);
+    }
+    const off101 = dk.findPhoneRecord(full10.phone, '101');
+    assert.ok(off101 !== null);
+    Buffer.from([0x0f, 0xff, 0xff, 0xff]).copy(full10.phone, off101 + 2);
+    await dk.applyPull(
+      srv.store,
+      OTHER_PHONE,
+      buffersToFiles(full10),
+      full10.areaCodeMode,
+      new Date('2026-12-30T00:00:00.000Z'),
+    );
+    const residents = [
+      makePortalResident({
+        id: 'r-101',
+        name: 'Smith, J',
+        areaCode: '',
+        phone: '',
+        directoryCode: '101',
+        entryCode: '1234',
+        securityLevel: '01',
+        elevatorRefno: '2',
+        cards: [],
+      }),
+      ...Array.from({ length: 9 }, (_, idx) =>
+        makePortalResident({
+          id: `r-${201 + idx}`,
+          name: `RES ${201 + idx}`,
+          areaCode: String(201 + idx),
+          phone: '5550100',
+          directoryCode: String(201 + idx),
+          entryCode: '',
+          securityLevel: '01',
+          elevatorRefno: '1',
+          cards: [],
+        }),
+      ),
+      makePortalResident({
+        id: 'r-210',
+        name: 'OVERFLOW',
+        areaCode: '305',
+        phone: '5550199',
+        directoryCode: '210',
+        entryCode: '',
+        securityLevel: '01',
+        elevatorRefno: '1',
+        cards: [],
+      }),
+    ];
+    const { snapshotId } = await seedSnapshot(
+      srv.store,
+      OTHER_PHONE,
+      ENTRY_ID_B,
+      full10,
+      makePortalContentFixture({ residents, vendors: [] }),
+      { status: 'partial_apply' },
+    );
+    const res = await srv.call(
+      'POST',
+      `/api/gates/${OTHER_PHONE}/cloud-snapshots/${snapshotId}/restore`,
+      {},
+    );
+    assert.equal(res.status, 200, res.raw);
+    const notRestored = res.body.notRestored as string[];
+    assert.ok(
+      notRestored.some((r) => /210/.test(r) && /305/.test(r)),
+      JSON.stringify(notRestored),
+    );
+    const adapter = dk.getFamilyAdapter('series30');
+    const work = await dk.readCacheFiles(srv.store, OTHER_PHONE);
+    const decoded = adapter.directory.decodeWorking(
+      dk.extractFiles(adapter, work, 'data'),
+      dk.extractMode(adapter, work, 'data'),
+    );
+    assert.equal(decoded.areaCodes[0], null);
+    assert.equal(decoded.areaCodes.includes('305'), false);
+    const orphan = decoded.residents.find((r) => r.directoryCode === '101');
+    assert.equal(orphan?.areaCode, '');
+    assert.equal(orphan?.rawAreaIndex, 0);
+  });
+
+  test('snapshot restore shrinking 255 to 10 clears stale orphan rawAreaIndex so all 10 area codes fit', async () => {
+    await seedEditableGate(srv.store, OTHER_PHONE);
+    const base255 = syntheticGate();
+    const off101 = dk.findPhoneRecord(base255.phone, '101');
+    assert.ok(off101 !== null);
+    base255.phone[off101 + 2] = 0;
+    await dk.applyPull(
+      srv.store,
+      OTHER_PHONE,
+      buffersToFiles(base255),
+      base255.areaCodeMode,
+      new Date('2026-12-30T00:00:00.000Z'),
+    );
+    const residents = [
+      makePortalResident({
+        id: 'r-101',
+        name: 'Smith, J',
+        areaCode: '',
+        phone: '554962',
+        directoryCode: '101',
+        entryCode: '1234',
+        securityLevel: '01',
+        elevatorRefno: '2',
+        cards: [],
+      }),
+      ...Array.from({ length: 10 }, (_, idx) =>
+        makePortalResident({
+          id: `r-${201 + idx}`,
+          name: `RES ${201 + idx}`,
+          areaCode: String(201 + idx),
+          phone: '5550100',
+          directoryCode: String(201 + idx),
+          entryCode: '',
+          securityLevel: '01',
+          elevatorRefno: '1',
+          cards: [],
+        }),
+      ),
+    ];
+    const { snapshotId } = await seedSnapshot(
+      srv.store,
+      OTHER_PHONE,
+      ENTRY_ID_B,
+      base255,
+      makePortalContentFixture({ residents, vendors: [] }),
+      { status: 'partial_apply' },
+    );
+    const res = await srv.call(
+      'POST',
+      `/api/gates/${OTHER_PHONE}/cloud-snapshots/${snapshotId}/restore`,
+      {},
+    );
+    assert.equal(res.status, 200, res.raw);
+    const notRestored = res.body.notRestored as string[];
+    assert.equal(
+      notRestored.some((r) => /area code/i.test(r)),
+      false,
+      JSON.stringify(notRestored),
+    );
+    const adapter = dk.getFamilyAdapter('series30');
+    const work = await dk.readCacheFiles(srv.store, OTHER_PHONE);
+    const decoded = adapter.directory.decodeWorking(
+      dk.extractFiles(adapter, work, 'data'),
+      dk.extractMode(adapter, work, 'data'),
+    );
+    assert.equal(decoded.areaCodeMode, 10);
+    assert.deepEqual(
+      decoded.areaCodes.filter((c): c is string => c !== null).sort(),
+      Array.from({ length: 10 }, (_, idx) => String(201 + idx)),
+    );
+    assert.equal(decoded.residents.find((r) => r.directoryCode === '101')?.rawAreaIndex, undefined);
+  });
+
   test('stale enable is refused after the target changed', async () => {
     sidecar.onDiscover = async () => {
       await dk.updateGateLogin(srv.store, GATE_PHONE, {
@@ -2076,6 +2300,105 @@ describe('DK Cloud setup routes (sidecar enabled)', { timeout: 60000 }, () => {
     );
     assert.equal(shrinkDecoded.residents.find((r) => r.directoryCode === '900')?.areaCode, '212');
     assert.equal(shrinkDecoded.residents.find((r) => r.directoryCode === '900')?.phone, '555-0199');
+  });
+
+  test('restore preserves floor 0x00, floor 0x41, and orphan rawAreaIndex while avoiding the orphan slot', async () => {
+    const syn = syntheticGate();
+    const bufs: BoardBuffers = {
+      names: Buffer.from(syn.names),
+      phone: Buffer.from(syn.phone),
+      cards: Buffer.from(syn.cards),
+      areaCodeMode: syn.areaCodeMode,
+    };
+    const dirStart = namesLayout(bufs.names, bufs.areaCodeMode).directoryOffset;
+    const areaOff = namesLayout(bufs.names, bufs.areaCodeMode).areaCodeOffset;
+    bufs.names.fill(0xff, dirStart);
+    bufs.phone.fill(0xff);
+    bufs.cards.fill(0xff);
+    writeResidentEntry(bufs, 0, {
+      code: '101',
+      name: 'FLOOR ZERO',
+      phone: '5550101',
+      entryCode: '1101',
+      sec: 1,
+      elev: 1,
+    });
+    bufs.phone[2] = 0x00; // orphan areaCodeIndex 0 (table slot 0 is 0xFFFF)
+    bufs.phone[9] = 0x00; // floor 0x00
+    writeResidentEntry(bufs, 1, {
+      code: '102',
+      name: 'FLOOR 65',
+      phone: '5550102',
+      entryCode: '1102',
+      sec: 1,
+      elev: 1,
+    });
+    bufs.phone[10 + 9] = 0x41; // floor 0x41 (65)
+    assert.equal(bufs.names[areaOff], 0xff);
+    await dk.applyPull(
+      srv.store,
+      GATE_PHONE,
+      buffersToFiles(bufs),
+      bufs.areaCodeMode,
+      new Date('2026-12-30T00:00:00.000Z'),
+    );
+
+    const portal = makeLivePortal({
+      areaCodesLabel: '255 Area Codes',
+      overrides: {
+        residents: [
+          makePortalResident({
+            id: 'r-101',
+            directoryCode: '101',
+            name: 'FLOOR ZERO',
+            areaCode: '',
+            phone: '555-0101',
+            entryCode: '1101',
+            floor: '',
+            securityLevel: '01',
+            elevatorRefno: '1',
+            cards: [],
+          }),
+          makePortalResident({
+            id: 'r-102',
+            directoryCode: '102',
+            name: 'FLOOR 65',
+            areaCode: '214',
+            phone: '555-0102',
+            entryCode: '1102',
+            floor: '',
+            securityLevel: '01',
+            elevatorRefno: '1',
+            cards: [],
+          }),
+        ],
+        vendors: [],
+      },
+    });
+    const { snapshotId } = await seedSnapshot(srv.store, GATE_PHONE, ENTRY_ID_A, bufs, portal, {
+      status: 'partial_apply',
+    });
+    const res = await srv.call(
+      'POST',
+      `/api/gates/${GATE_PHONE}/cloud-snapshots/${snapshotId}/restore`,
+      {},
+    );
+    assert.equal(res.status, 200, res.raw);
+    const adapter = dk.getFamilyAdapter('series30');
+    const afterFiles = dk.extractFiles(
+      adapter,
+      await dk.readCacheFiles(srv.store, GATE_PHONE),
+      'data',
+    );
+    const afterBufs = dk.toBoardBuffers(afterFiles, 255);
+    const off101 = must(dk.findPhoneRecord(afterBufs.phone, '101'));
+    const off102 = must(dk.findPhoneRecord(afterBufs.phone, '102'));
+    assert.equal(afterBufs.phone[off101 + 2], 0x00); // orphan index kept
+    assert.equal(afterBufs.phone[off101 + 9], 0x00); // floor 0x00 kept
+    assert.equal(afterBufs.phone[off102 + 9], 0x41); // floor 0x41 kept
+    // New area code 214 avoided orphan slot 0 and took slot 1.
+    assert.equal(dk.parseNamesBin(afterBufs.names, 255).areaCodes[0], null);
+    assert.equal(dk.parseNamesBin(afterBufs.names, 255).areaCodes[1], '214');
   });
 
   test('255 to 10 restore uses only ten slots', async () => {

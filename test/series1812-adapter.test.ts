@@ -267,10 +267,9 @@ test('series1812Adapter: round-trip, rebuild, gap preservation, and DirCode anom
   assert.equal(adapter.directory.checkRoundTrip({ [DATA1812_FILE]: staleSlotImg }, null).ok, true);
   assert.equal(adapter.directory.checkRebuild({ [DATA1812_FILE]: staleSlotImg }, null).ok, true);
 
-  // G-4: Blank 0xFF image returns ok:false from checkRoundTrip instead of throwing.
+  // G-4: Blank 0xFF image now round-trips ok:true without throwing.
   const blankRt = adapter.directory.checkRoundTrip({ [DATA1812_FILE]: blankData1812() }, null);
-  assert.equal(blankRt.ok, false);
-  assert.ok(blankRt.problems.length > 0);
+  assert.equal(blankRt.ok, true, JSON.stringify(blankRt.problems));
 
   // G-4: Pre-existing duplicate relay tones on a pulled image must round-trip without throwing HTTP 409.
   const dupToneImg = Buffer.from(data);
@@ -493,7 +492,7 @@ test('series1812Adapter: G-11 boardInfo firmware gates through FamilySettingsCod
     () =>
       adapter.settings.applySettingEdits(
         files,
-        { emailSmtpPort: '587' },
+        { emailSmtpPort: '2525' },
         { boardId: 1971, fwRev: 5, compatSuffix: 'AP' },
       ),
     hasHttpStatus(400),
@@ -1179,4 +1178,47 @@ test('series1812Adapter: N3-3 pulled duplicate device round-trips cleanly and Di
   const badState = adapter.directory.decodeWorking({ [DATA1812_FILE]: badDir }, null);
   const rebuiltBad = adapter.directory.buildFiles({ [DATA1812_FILE]: badDir }, null, badState);
   assert.equal(must(rebuiltBad[DATA1812_FILE])[slotOffset1812(23) + RESIDENT_DIR_CODE_OFF], 1);
+});
+
+test('series1812Adapter: A-2 rebasing a new resident into a stale empty slot overwrites stale bytes cleanly', () => {
+  const adapter = dk.getFamilyAdapter('series1812');
+  const base = Buffer.from(makeValid1812Image());
+  // Slot 5 is empty (DevType = 0xFF, DirCode = 0x00) with stale non-FF name bytes.
+  const staleOff = slotOffset1812(5);
+  base.fill(0xff, staleOff, staleOff + 0x29);
+  writeAscii1812(base, staleOff, 15, 'STALE', 0x00);
+  base[staleOff + RESIDENT_DIR_CODE_OFF] = 0x00;
+
+  const working = adapter.directory.decodeWorking({ [DATA1812_FILE]: base }, null);
+  working.residents.push({
+    directoryCode: '06',
+    name: 'New',
+    type: 'Resident',
+    hidden: false,
+    areaCode: '',
+    phone: '',
+    entryCode: '',
+    securityLevel: '',
+    floor: '',
+    elevatorRef: '',
+    entryOffset: staleOff,
+    recordOffset: staleOff,
+    slotIndex: 5,
+    dirCodeByte: 6,
+    deviceOnly: false,
+    devType: '',
+    deviceNumber: '',
+    timeZones: [],
+    relayMode: 'momentary',
+  });
+
+  const built = must(
+    adapter.directory.buildFiles({ [DATA1812_FILE]: base }, null, working)[DATA1812_FILE],
+  );
+  const rows = adapter.directory.decodeWorking({ [DATA1812_FILE]: built }, null).residents;
+  const added = must(rows.find((r) => r.slotIndex === 5));
+  assert.equal(added.name, 'New');
+  assert.equal(added.dirCodeByte, 6);
+  const rt = adapter.directory.checkRoundTrip({ [DATA1812_FILE]: built }, null);
+  assert.equal(rt.ok, true, JSON.stringify(rt.problems));
 });

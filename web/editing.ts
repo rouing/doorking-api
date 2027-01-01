@@ -188,9 +188,8 @@ function createWorkingCopy(deps: ContextModule) {
       systemFamily,
     );
     const hwRows = data.transactions?.rows || [];
-    const apbEnabled = Boolean(
-      working?.state.settings?.apbMode && working.state.settings.apbMode !== 'Off',
-    );
+    const apbMode = working?.state.settings?.apbMode;
+    const apbEnabled = apbMode === 'Passive' || apbMode === 'Active' || apbMode === 'Trap';
     const portalWindow = dk.PORTAL_HOLD_MATCH_WINDOW_MS;
 
     // Partition portal events cleanly across pages ([oldestHwTs, upperBound)) with no duplicates or gaps,
@@ -423,9 +422,15 @@ function createWorkingCopy(deps: ContextModule) {
       changed.map((item) => item.key),
       { commandRelays: liveCmd, boardInfo: liveGate.boardInfo ?? null },
     );
-    if (changed.some((item) => item.key === dk.RELAY1_RANGE_TO)) {
+    const mirrorChanged = changed.some((item) => item.key === dk.RELAY1_RANGE_TO);
+    const maskChanged =
+      settingsFile === 'names.bin' && changed.some((item) => dk.UNUSED_MASK_KEYS.has(item.key));
+    if (mirrorChanged || maskChanged) {
       const baseNames = (await dk.readBaseFiles(db, liveGate.phoneNumber))?.files[settingsFile];
-      if (Buffer.isBuffer(baseNames)) dk.syncRelay1RangeToMirror(buffer, baseNames);
+      if (Buffer.isBuffer(baseNames)) {
+        if (mirrorChanged) dk.syncRelay1RangeToMirror(buffer, baseNames);
+        if (maskChanged) dk.keepUnusedMasks(buffer, baseNames);
+      }
     }
     const { changedBlocks } = await dk.writeCacheFile(
       db,

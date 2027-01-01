@@ -24,6 +24,7 @@ interface FieldType {
   kind: GateSettingKind;
   decode: (b: Buffer) => string;
   encode?: (v: string) => Buffer;
+  unusedAs?: string;
   maxLength?: number;
   min?: number;
   max?: number;
@@ -63,7 +64,11 @@ export interface GateSetting {
 }
 
 const toBcd = (value: number): number => (Math.floor(value / 10) << 4) | (value % 10);
-const fieldType = (type: FieldType): FieldType => type;
+
+/** Formats bytes that a field codec cannot round-trip cleanly into a verbatim raw token. */
+export const rawToken = (buffer: Buffer): string =>
+  buffer.length === 1 ? `? (0x${(buffer[0] ?? 0).toString(16)})` : `? (${buffer.toString('hex')})`;
+
 /**
  * The bytes of a "? (0x7)" or "? (005da0013491)" value (shown for bytes a type can't name), or null.
  *
@@ -71,7 +76,7 @@ const fieldType = (type: FieldType): FieldType => type;
  * @param size - Byte length or count.
  * @returns `Buffer | null` result.
  */
-function rawValue(v: string, size: number): Buffer | null {
+export function rawValue(v: string, size: number): Buffer | null {
   const match = /^\? \((0x)?([0-9a-f]+)\)$/i.exec(v);
   const digits = match?.[2];
   if (!match || !digits) return null;
@@ -80,26 +85,51 @@ function rawValue(v: string, size: number): Buffer | null {
   return digits.length === size * 2 ? Buffer.from(digits, 'hex') : null;
 }
 
+// Wraps decode/encode so decode -> encode is always an exact byte identity (off-canon bytes stay as `? (...)`).
+function fieldType(type: FieldType): FieldType {
+  const { size, decode, encode, unusedAs } = type;
+  if (!encode) return type;
+  return {
+    ...type,
+    decode: (buffer) => {
+      if (unusedAs !== undefined && allFF(buffer)) return unusedAs;
+      const value = decode(buffer);
+      try {
+        if (encode(value).equals(buffer)) return value;
+      } catch {
+        /* non-invertible decoded value falls back to raw token */
+      }
+      return rawToken(buffer);
+    },
+    encode: (value) => {
+      const raw = rawValue(value, size);
+      if (raw) return raw;
+      return encode(value);
+    },
+  };
+}
+
 /** Field types: size in bytes, decode(bytes) -> string, encode(string) -> Buffer (throws when invalid). */
 const TYPES = {
   /** Space-padded text of `size` bytes, optionally capped at `max` usable input characters (e.g. marquee slot). */
-  text: (size: number, max = size): FieldType => ({
-    size,
-    kind: 'text',
-    maxLength: max,
-    decode: (buffer) => buffer.toString('latin1').trimEnd(),
-    encode: (value) => {
-      if (value.length > size || !/^[\x20-\x7e]*$/.test(value))
-        throw new Error(`up to ${size} printable characters`);
-      return Buffer.from(value.padEnd(size), 'latin1');
-    },
-    ...(max < size && {
-      checkEdit: (value) => {
-        if (value.length > max || !/^[\x20-\x7e]*$/.test(value))
-          throw new Error(`up to ${max} printable characters`);
+  text: (size: number, max = size): FieldType =>
+    fieldType({
+      size,
+      kind: 'text',
+      maxLength: max,
+      decode: (buffer) => buffer.toString('latin1').trimEnd(),
+      encode: (value) => {
+        if (value.length > size || !/^[\x20-\x7e]*$/.test(value))
+          throw new Error(`up to ${size} printable characters`);
+        return Buffer.from(value.padEnd(size), 'latin1');
       },
+      ...(max < size && {
+        checkEdit: (value) => {
+          if (value.length > max || !/^[\x20-\x7e]*$/.test(value))
+            throw new Error(`up to ${max} printable characters`);
+        },
+      }),
     }),
-  }),
   tone: fieldType({
     size: 1,
     kind: 'number',
@@ -107,7 +137,7 @@ const TYPES = {
     max: 9,
     decode: (buffer) => {
       const b0 = buffer[0] ?? 0xff;
-      return b0 === 0xff ? '' : b0 >= 1 && b0 <= 9 ? String(b0) : `? (0x${b0.toString(16)})`;
+      return b0 >= 1 && b0 <= 9 ? String(b0) : '';
     },
     encode: (value) => {
       if (value === '') return Buffer.from([0xff]);
@@ -122,7 +152,7 @@ const TYPES = {
     max: 9,
     decode: (buffer) => {
       const b0 = buffer[0] ?? 0xff;
-      return b0 === 0xff ? '' : b0 <= 9 ? String(b0) : `? (0x${b0.toString(16)})`;
+      return b0 <= 9 ? String(b0) : '';
     },
     encode: (value) => {
       if (value === '') return Buffer.from([0xff]);
@@ -133,7 +163,7 @@ const TYPES = {
   code4: fieldType({
     size: 2,
     kind: 'text',
-    decode: (buffer) => (allFF(buffer) ? '' : (bcd(buffer) ?? `? (${buffer.toString('hex')})`)),
+    decode: (buffer) => bcd(buffer) ?? '',
     encode: (value) => {
       if (value === '') return Buffer.from([0xff, 0xff]);
       if (!/^\d{4}$/.test(value)) throw new Error('4 digits, or blank');
@@ -144,10 +174,9 @@ const TYPES = {
     size: 2,
     kind: 'monthDay',
     decode: (buffer) => {
-      if (allFF(buffer)) return '';
       const month = bcd(buffer.subarray(0, 1));
       const day = bcd(buffer.subarray(1, 2));
-      return month && day ? `${Number(month)}/${Number(day)}` : `? (${buffer.toString('hex')})`;
+      return month && day ? `${Number(month)}/${Number(day)}` : '';
     },
     encode: (value) => {
       if (value === '') return Buffer.from([0xff, 0xff]);
@@ -325,8 +354,8 @@ const TYPES = {
   relayMask: fieldType({
     size: 3,
     kind: 'bitMask',
+    unusedAs: '0'.repeat(19),
     decode: (buffer) => {
-      if (buffer[0] === 0xff && buffer[1] === 0xff && buffer[2] === 0xff) return '0'.repeat(19);
       const v = ((buffer[0] ?? 0) << 16) | ((buffer[1] ?? 0) << 8) | (buffer[2] ?? 0);
       return Array.from({ length: 19 }, (_, relay) => (v & (1 << (relay + 5)) ? '1' : '0')).join(
         '',
@@ -348,8 +377,8 @@ const TYPES = {
   floorMask: fieldType({
     size: 8,
     kind: 'floorMask',
+    unusedAs: '',
     decode: (buffer) => {
-      if (buffer.every((byte) => byte === 0xff)) return '';
       const floors: number[] = [];
       for (let f = 1; f <= 64; f++)
         if ((buffer[7 - ((f - 1) >> 3)] ?? 0) & (1 << ((f - 1) & 7))) floors.push(f);
@@ -371,85 +400,75 @@ const TYPES = {
     },
   }),
   /** One choice stored as a byte: names[0] = 0xFF, names[i] = i. */
-  choice: (names: string[]): FieldType => ({
-    size: 1,
-    kind: 'enum',
-    options: names.map((v) => ({ value: v, label: v })),
-    decode: (buffer) => {
-      const b0 = buffer[0] ?? 0xff;
-      return b0 === 0xff ? (names[0] ?? '') : (names[b0] ?? `? (0x${b0.toString(16)})`);
-    },
-    encode: (value) => {
-      const i = names.indexOf(value);
-      if (i < 0) throw new Error(`one of ${names.join(', ')}`);
-      return Buffer.from([i === 0 ? 0xff : i]);
-    },
-  }),
+  choice: (names: string[]): FieldType =>
+    fieldType({
+      size: 1,
+      kind: 'enum',
+      options: names.map((v) => ({ value: v, label: v })),
+      decode: (buffer) => {
+        const b0 = buffer[0] ?? 0xff;
+        return b0 === 0xff ? (names[0] ?? '') : (names[b0] ?? '');
+      },
+      encode: (value) => {
+        const i = names.indexOf(value);
+        if (i < 0) throw new Error(`one of ${names.join(', ')}`);
+        return Buffer.from([i === 0 ? 0xff : i]);
+      },
+    }),
   /**
    * Read-only (written back only from the stored value, never edited). The read-only types encode every value
    * they decode, "? (...)" included, so the files rebuild exactly. A flag DoorKing32 writes like a digit:
    * 0x01 = on, 0x0A (digit 0) = off.
    */
-  digitFlag: (on: string, off: string): FieldType => ({
-    size: 1,
-    kind: 'text',
-    decode: (buffer) => {
-      const b0 = buffer[0] ?? 0xff;
-      return b0 === 0x01 ? on : b0 === 0x0a ? off : b0 === 0xff ? '' : `? (0x${b0.toString(16)})`;
-    },
-    encode: (value) => {
-      const b =
-        value === on
-          ? Buffer.from([0x01])
-          : value === off
-            ? Buffer.from([0x0a])
-            : value === ''
-              ? Buffer.from([0xff])
-              : rawValue(value, 1);
-      if (!b) throw new Error(`${on}, ${off} or blank`);
-      return b;
-    },
-  }),
+  digitFlag: (on: string, off: string): FieldType =>
+    fieldType({
+      size: 1,
+      kind: 'text',
+      decode: (buffer) => {
+        const b0 = buffer[0] ?? 0xff;
+        return b0 === 0x01 ? on : b0 === 0x0a ? off : '';
+      },
+      encode: (value) => {
+        if (value === on) return Buffer.from([0x01]);
+        if (value === off) return Buffer.from([0x0a]);
+        if (value === '') return Buffer.from([0xff]);
+        throw new Error(`${on}, ${off} or blank`);
+      },
+    }),
   /** Read-only. One byte naming a value (names[byte]); 0xFF = none. */
-  named: (names: Record<number, string>): FieldType => ({
-    size: 1,
-    kind: 'text',
-    decode: (buffer) => {
-      const b0 = buffer[0] ?? 0xff;
-      return b0 === 0xff ? '' : (names[b0] ?? `? (0x${b0.toString(16)})`);
-    },
-    encode: (value) => {
-      const i = Object.entries(names).find(([, label]) => label === value)?.[0];
-      const b =
-        i !== undefined
-          ? Buffer.from([Number(i)])
-          : value === ''
-            ? Buffer.from([0xff])
-            : rawValue(value, 1);
-      if (!b) throw new Error(`one of ${Object.values(names).join(', ')}, or blank`);
-      return b;
-    },
-  }),
+  named: (names: Record<number, string>): FieldType =>
+    fieldType({
+      size: 1,
+      kind: 'text',
+      decode: (buffer) => {
+        const b0 = buffer[0] ?? 0xff;
+        return b0 === 0xff ? '' : (names[b0] ?? '');
+      },
+      encode: (value) => {
+        const i = Object.entries(names).find(([, label]) => label === value)?.[0];
+        if (i !== undefined) return Buffer.from([Number(i)]);
+        if (value === '') return Buffer.from([0xff]);
+        throw new Error(`one of ${Object.values(names).join(', ')}, or blank`);
+      },
+    }),
   /** Read-only. A Unix time, 4 bytes little-endian, shown as "YYYY-MM-DD HH:MM:SS UTC". All 0xFF = none. */
   unixTime: fieldType({
     size: 4,
     kind: 'text',
     decode: (buffer) => {
-      if (allFF(buffer)) return '';
       const seconds = buffer.readUInt32LE(0);
-      if (seconds < 946684800 || seconds >= 4102444800) return `? (${buffer.toString('hex')})`;
+      if (seconds < 946684800 || seconds >= 4102444800) return '';
       return `${new Date(seconds * 1000).toISOString().slice(0, 19).replace('T', ' ')} UTC`;
     },
     encode: (value) => {
       if (value === '') return Buffer.alloc(4, 0xff);
       const match = /^(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}:\d{2}) UTC$/.exec(value);
       const seconds = match ? Date.parse(`${match[1]}T${match[2]}Z`) / 1000 : NaN;
-      const b =
-        Number.isInteger(seconds) && seconds >= 946684800 && seconds < 4102444800
-          ? Buffer.alloc(4)
-          : rawValue(value, 4);
-      if (!b) throw new Error('a time as YYYY-MM-DD HH:MM:SS UTC, or blank');
-      if (match) b.writeUInt32LE(seconds, 0);
+      if (!match || !Number.isInteger(seconds) || seconds < 946684800 || seconds >= 4102444800) {
+        throw new Error('a time as YYYY-MM-DD HH:MM:SS UTC, or blank');
+      }
+      const b = Buffer.alloc(4);
+      b.writeUInt32LE(seconds, 0);
       return b;
     },
   }),
@@ -467,7 +486,7 @@ const TYPES = {
         index > 0 &&
         buffer.readUIntBE(3, 3) === 0x10d80 + index * 10
         ? String(index)
-        : `? (${buffer.toString('hex')})`;
+        : '';
     },
     encode: (value) => {
       if (value === '') return Buffer.alloc(6, 0xff);
@@ -477,9 +496,7 @@ const TYPES = {
         b.writeUIntBE(0x10d80 + +value * 10, 3, 3);
         return b;
       }
-      const b = rawValue(value, 6);
-      if (!b) throw new Error('a memory size such as 3000, or blank');
-      return b;
+      throw new Error('a memory size such as 3000, or blank');
     },
   }),
   /**
@@ -490,7 +507,7 @@ const TYPES = {
     kind: 'relayMask',
     decode: (buffer) => {
       const list = [...buffer].filter((byte) => byte !== 0xff);
-      if (list.some((byte) => byte > 18)) return `? (${buffer.toString('hex')})`;
+      if (list.some((byte) => byte > 18)) return '';
       return [...new Set(list)].sort((a, b) => a - b).join(',');
     },
     encode: (value) => {
@@ -557,10 +574,8 @@ const TYPES = {
     decode: (buffer) =>
       buffer.every((byte, day) => byte === 0xff || byte === day + 1)
         ? Array.from({ length: 7 }, (_, day) => (buffer[day] === 0xff ? '0' : '1')).join('')
-        : `? (${buffer.toString('hex')})`,
+        : '',
     encode: (value) => {
-      const raw = rawValue(value, 7);
-      if (raw) return raw;
       const buf = Buffer.alloc(7, 0xff);
       for (let d = 0; d < 7; d++) if (value[d] === '1') buf[d] = d + 1;
       return buf;
@@ -1068,6 +1083,29 @@ export function syncRelay1RangeToMirror(names: Buffer, base: Buffer): void {
   }
 }
 
+const UNUSED_MASK_FIELDS = FIELDS.filter((field) => field.type.unusedAs !== undefined);
+export const UNUSED_MASK_KEYS: ReadonlySet<string> = new Set(
+  UNUSED_MASK_FIELDS.map((field) => field.key),
+);
+
+/**
+ * Where `base` holds an all-`0xFF` mask filler and `names` still decodes to `unusedAs`,
+ * restores the base `0xFF` bytes so untouched unused security masks stay verbatim.
+ */
+export function keepUnusedMasks(names: Buffer, base: Buffer): void {
+  for (const field of UNUSED_MASK_FIELDS) {
+    const end = field.offset + field.type.size;
+    if (names.length < end || base.length < end) continue;
+    const orig = base.subarray(field.offset, end);
+    if (
+      allFF(orig) &&
+      field.type.decode(names.subarray(field.offset, end)) === field.type.unusedAs
+    ) {
+      orig.copy(names, field.offset);
+    }
+  }
+}
+
 /**
  * Entry code ranges after an edit. A relay whose range the edit changed must have both ends blank, or from <= to and
  * no overlap (ends included) with another relay's valid range. Ranges the edit left alone are not checked, so a
@@ -1144,6 +1182,8 @@ export function applyGateSettings(
     }
     const value = String(raw ?? '');
     const stored = buf.subarray(field.offset, field.offset + field.type.size);
+    const from = field.type.decode(stored);
+    if (!restore && value === from) continue;
     let bytes: Buffer;
     const encode = field.type.encode;
     if (!encode) throw httpError(`${field.name} is read-only`);
@@ -1155,12 +1195,16 @@ export function applyGateSettings(
         /* reported below, after the edit rule */
       }
       // A value sent back as stored is not an edit, so a byte above an edit limit survives a save of other fields.
-      if (!restore && !encoded?.equals(stored)) field.type.checkEdit?.(value);
+      if (!restore && !encoded?.equals(stored)) {
+        field.type.checkEdit?.(value);
+        if (rawValue(value, field.type.size)) {
+          throw new Error('raw byte value can only be kept as stored');
+        }
+      }
       bytes = encoded ?? encode(value);
     } catch (err) {
       throw httpError(`${field.name}: ${(err as Error).message}`);
     }
-    const from = field.type.decode(stored);
     bytes.copy(out, field.offset);
     if (bytes.equals(stored)) continue;
     changed.push({ key, name: field.name, from, to: value });

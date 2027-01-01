@@ -4,6 +4,7 @@
  * Board memory images exchanged with DKS Cloud (names.bin, phone.bin, cards.bin, rcv_out.bin)
  * and their .MAP change flags (one byte per 128-byte block, 1 = block changed).
  */
+import { httpError } from './errors.ts';
 import type { AreaCodeMode, ResidentRow } from './types.ts';
 
 interface NamesLayout {
@@ -252,33 +253,42 @@ export function writePhoneFields(
     if (
       areaCodeIndex !== null &&
       areaCodeIndex !== undefined &&
-      !(areaCodeIndex >= 0 && areaCodeIndex <= 9)
+      !(areaCodeIndex >= 0 && areaCodeIndex <= 14)
     )
       throw new Error(`Area-code index ${areaCodeIndex} does not fit 10-area-code mode`);
     let digits = 'fffffff';
     if (phone !== null && phone !== undefined && String(phone) !== '') {
       const raw = String(phone).trim();
-      if (!/^\d+$/.test(raw)) throw new Error(`Phone number ${raw} must contain digits only`);
-      if (raw.length > 7) throw new Error(`Phone number ${raw} is longer than 7 digits`);
-      digits = raw.padStart(7, '0');
+      if (/^[0-9a-f]{7}$/i.test(raw)) {
+        digits = raw.toLowerCase();
+      } else if (/^\d+$/.test(raw)) {
+        if (raw.length > 7) throw new Error(`Phone number ${raw} is longer than 7 digits`);
+        digits = raw.padStart(7, '0');
+      } else {
+        throw new Error(`Phone number ${raw} must contain digits only`);
+      }
     }
     const hex =
-      (areaCodeIndex === null || areaCodeIndex === undefined ? 'f' : String(areaCodeIndex)) +
+      (areaCodeIndex === null || areaCodeIndex === undefined ? 'f' : areaCodeIndex.toString(16)) +
       digits;
     Buffer.from(hex, 'hex').copy(buf, offset + 2);
     return;
   }
   buf[offset + 2] = areaCodeIndex === null || areaCodeIndex === undefined ? 0xff : areaCodeIndex;
-  const typed = phone === null || phone === undefined ? '' : String(phone).replace(/\D/g, '');
+  const typed = phone === null || phone === undefined ? '' : String(phone).trim();
   if (!typed) {
     buf.fill(0xff, offset + 3, offset + 6);
     return;
   }
-  if (typed.length > 7) throw new Error(`Phone number ${typed} is longer than 7 digits`);
+  if (!/^\d+$/.test(typed))
+    throw httpError(`Phone number ${typed} must contain digits only`, 409, 'PHONE_INVALID');
   let leadingZeros = 0;
   while (leadingZeros < typed.length - 1 && leadingZeros < 6 && typed[leadingZeros] === '0')
     leadingZeros++;
   const value = Number(typed);
+  // Byte 3 high nibble 0xA-0xF encodes 1-6 leading zeros, capping zero-free values at 0x9FFFFF.
+  const max = leadingZeros === 6 ? 0x0ffffe : leadingZeros > 0 ? 0x0fffff : 0x9fffff;
+  if (value > max) throw new Error(`Phone number ${typed} does not fit 255-area-code mode`);
   buf[offset + 3] = ((value >> 16) & 0xff) | (leadingZeros > 0 ? (leadingZeros + 9) << 4 : 0);
   buf[offset + 4] = (value >> 8) & 0xff;
   buf[offset + 5] = value & 0xff;
@@ -961,6 +971,13 @@ export function unpackFullHttpBin(buf: Buffer): {
 } {
   if (buf.length !== FULLHTTP_SIZE) {
     throw new Error(`FULLHTTP.BIN must be ${FULLHTTP_SIZE} bytes (got ${buf.length})`);
+  }
+  const gap = buf.subarray(FULLHTTP_NAMES_LEN, FULLHTTP_PHONE_START);
+  if (!allFF(gap)) {
+    const at = FULLHTTP_NAMES_LEN + gap.findIndex((byte) => byte !== 0xff);
+    throw new Error(
+      `FULLHTTP.BIN gap contains non-0xFF data at 0x${at.toString(16)}; refusing to drop it`,
+    );
   }
   return {
     'names.bin': Buffer.from(buf.subarray(0, FULLHTTP_NAMES_LEN)),

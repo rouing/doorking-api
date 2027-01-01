@@ -412,13 +412,31 @@ test(
         assert.equal(badPut.status, 400, badAction);
       }
       // Even if a legacy send schedule row exists in DB, nextScheduledSend returns null for local_serial.
-      await dk.saveSchedule(store, phone, 'admin', {
+      const legacySendSched = await dk.saveSchedule(store, phone, 'admin', {
         days: [0, 1, 2, 3, 4, 5, 6],
         time: '23:59',
         actions: ['send'],
         enabled: true,
       });
+      assert.ok(legacySendSched);
       assert.equal(await dk.nextScheduledSend(store, phone, { enable1812Writes: false }), null);
+      // PUT preserves already-stored paused gate-transfer actions on local_serial, while still rejecting newly added ones.
+      const preservedLocalPut = await call('PUT', `${G}/schedules/${legacySendSched.id}`, {
+        days: [1, 2],
+        time: '22:00',
+        actions: ['send', 'snapshots'],
+        enabled: false,
+      });
+      assert.equal(preservedLocalPut.status, 200);
+      assert.deepEqual(preservedLocalPut.body.actions, ['send', 'snapshots']);
+      assert.equal(preservedLocalPut.body.enabled, false);
+      const addedBadLocalPut = await call('PUT', `${G}/schedules/${legacySendSched.id}`, {
+        days: [1, 2],
+        time: '22:00',
+        actions: ['send', 'transactions'],
+        enabled: false,
+      });
+      assert.equal(addedBadLocalPut.status, 400);
 
       // PUT /login: baud-only change succeeds synchronously (200) and cancels relay timers; the hold stays recorded.
       await dk.recordRelayHold(store, phone, 0, new Date(Date.now() + 60_000), 'admin');
@@ -2891,10 +2909,10 @@ test(
     }),
 );
 
-// A Web Serial gate whose residents 101 and 105 share area code 214, kept in area-code slot 230 (names.bin 0xC0D). A
-// board on firmware other than 0x32 fills [0xC00, 0xF80) with 0xFF and the check ignores those bytes, so the check
-// pull of a send matches what was sent but has lost the area code, and fails its round-trip check. 101's entry code
-// is changed to 9999 and a send lease begun.
+// A Web Serial gate whose residents 101 and 105 share area code 214, kept in area-code slot 230 (names.bin 0xC0D). On
+// firmware other than 0x32 the check ignores [0xC00, 0xF80), so rewriting slot 230 to invalid 4-digit BCD 0214 makes
+// the check pull match what was sent while failing its round-trip check. 101's entry code is changed to 9999 and a
+// send lease begun.
 async function beginSendLosingAreaCode(call: Caller) {
   const files = syntheticFiles([{ directoryCode: '105', name: 'Lee, M', entryCode: '7788' }]);
   const names = must(files['names.bin']);
@@ -2919,7 +2937,8 @@ async function beginSendLosingAreaCode(call: Caller) {
   });
   assert.equal(begin.status, 200, JSON.stringify(begin.body));
   const image = Buffer.from(String(begin.body.sendImageB64), 'base64');
-  image.fill(0xff, 0xc00, 0xf80);
+  image[0xc0d] = 0x02;
+  image[0xc0e] = 0x14;
   const complete = () =>
     call('POST', `${G}/local-sync/${String(begin.body.leaseId)}/complete`, {
       sendOutcome: 'sent',

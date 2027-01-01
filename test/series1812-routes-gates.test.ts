@@ -523,6 +523,28 @@ test(
         ).status,
         409,
       );
+      // PUT preserves an already-stored paused 'send' action while editing other schedule fields.
+      const storedSendSched = await dk.saveSchedule(store, cellPhone, 'admin', {
+        days: [1],
+        time: '09:00',
+        actions: ['send', 'transactions'],
+        enabled: true,
+      });
+      assert.ok(storedSendSched);
+      const preservedSendPut = await call(
+        'PUT',
+        `/api/gates/${cellPhone}/schedules/${storedSendSched.id}`,
+        {
+          days: [1, 3],
+          time: '10:30',
+          actions: ['send', 'transactions'],
+          enabled: false,
+        },
+      );
+      assert.equal(preservedSendPut.status, 200);
+      assert.deepEqual(preservedSendPut.body.actions, ['send', 'transactions']);
+      assert.equal(preservedSendPut.body.time, '10:30');
+      assert.equal(preservedSendPut.body.enabled, false);
 
       assert.equal(
         (

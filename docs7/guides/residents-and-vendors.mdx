@@ -12,10 +12,11 @@ All resident and vendor endpoints operate on the gate's **working copy**. Shorte
   - `PUT /api/gates/{phone}/residents/{code}` updates only supplied fields.
   - `DELETE /api/gates/{phone}/residents/{code}` blanks the slot while keeping the directory code vacant.
   - `DELETE /api/gates/{phone}/directory-codes/{code}` removes the code entirely.
+  - Adding a phone number does not automatically list a hidden resident; set `hidden: false` (or uncheck **Hide**) to show them.
 - **Duplicate detection:** Entry codes or card numbers held by another directory code are rejected with `409`. Any pre-existing duplicates pulled from the board are surfaced in `GET /api/gates/{phone}/residents` (`duplicates`) and block **Send to gate**.
 - **Suggested codes:** `GET /api/gates/{phone}/residents/suggest-code?count=1..100` proposes non-weak, non-colliding codes (4 digits on Series 30/4E, 5 digits on 1812).
 - **Local notes & PDF handouts:** Notes (`PUT /residents/{code}/note`, max 500 chars) stay in PostgreSQL and never write to the gate. `POST /residents/instructions.pdf` generates a pre-filled `ResidentInstructions.pdf`.
-- **Automatic tidy:** Every edit keeps memory layouts tidy (`tidyBoard`: directory sorted by name with empty slots first and vendors last; cards sorted numerically with no gaps; unused area codes pruned).
+- **Automatic tidy:** Every edit keeps memory layouts tidy (`tidyBoard`: directory sorted by name with empty slots first and vendors last; cards sorted numerically with no gaps; unused area-code slots are preserved).
 
 ## Area Codes & Reserved Card Ranges
 

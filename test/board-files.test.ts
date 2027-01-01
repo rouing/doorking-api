@@ -94,7 +94,7 @@ test('gate settings decode security, facility, elevator and hold-open bytes', ()
     [v.sec5tz1Begin, v.sec5tz1End, v.sec5tz1Days, v.sec5tz1Relays, v.sec5tz1Floors],
     ['10:00', '16:00', '0101010', '0100000000000000001', '1,8'],
   );
-  assert.deepStrictEqual([v.sec7tz1Days, v.sec7tz1Floors], ['', '']); // an untouched (0xFF) record reads as empty
+  assert.deepStrictEqual([v.sec7tz1Days, v.sec7tz1Floors], ['', '']); // an untouched (0xFF) floor mask reads as none and preserves 0xFF via keepUnusedMasks
   assert.deepStrictEqual([v.facilityEnabled, v.facilityCode1, v.facilityCode2], ['Yes', '123', '']);
   assert.deepStrictEqual([v.elevator1Elevators, v.elevator1Time], ['10101000', '120']);
   assert.deepStrictEqual(
@@ -872,7 +872,7 @@ test('Security levels: 116 records of 16 bytes from 0x243; relays in 3 bytes (re
     ],
     ['08:00', '17:30', '0111110', `1${'0'.repeat(17)}1`, '1,9,64', '0010000000000000000'],
   );
-  // An unused record (all 0xFF) reads as no relays and no floors.
+  // An unused record (all 0xFF) reads as none and preserves 0xFF via keepUnusedMasks.
   assert.deepStrictEqual([v.sec3tz1Relays, v.sec3tz1Floors], ['0'.repeat(19), '']);
   assert.throws(() => dk.applyGateSettings(r, { sec2tz1Floors: '65' }), /floors 1-64/);
 });
@@ -1684,14 +1684,12 @@ test('cards.bin: Mass-Enable records are kept through edits, refused as duplicat
   );
 });
 
-test('tidyBoard: clearUnusedAreaCodes false preserves untouched unused area-code slots', () => {
+test('tidyBoard: preserves untouched unused area-code slots', () => {
   const base = phase0Gate();
   const areaOff = dk.namesLayout(base.names, base.areaCodeMode).areaCodeOffset;
   Buffer.from('f207', 'hex').copy(base.names, areaOff);
-  const kept = dk.tidyBoard(base, { clearUnusedAreaCodes: false });
+  const kept = dk.tidyBoard(base);
   assert.strictEqual(kept.names.subarray(areaOff, areaOff + 2).toString('hex'), 'f207');
-  const cleared = dk.tidyBoard(base);
-  assert.strictEqual(cleared.names.subarray(areaOff, areaOff + 2).toString('hex'), 'ffff');
 });
 
 test('cards.bin: user card numbers are 00000-65405 (higher numbers are board status events)', () => {

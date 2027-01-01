@@ -3371,7 +3371,7 @@
         "summary": "Add a scheduled transfer",
         "operationId": "postGatesByPhoneSchedules",
         "x-role": "admin",
-        "description": "Runs on the server at the given days and time (server local time), with the gate's DKS login. Schedules containing the `send` action are refused with `409 Conflict` when `capabilities.writesEnabled` is `false`.\n\n**Admin key only** (403 for a read-only key).",
+        "description": "Runs on the server at the given days and time (server local time), with the gate's DKS login. Schedules containing the `send` action are refused with `409 Conflict` when `capabilities.writesEnabled` is `false`, and schedules with non-`snapshots` actions are refused with `400 Bad Request` when `capabilities.serverInitiated` is `false` (`local_serial`).\n\n**Admin key only** (403 for a read-only key).",
         "parameters": [
           {
             "$ref": "#/components/parameters/phone"
@@ -3429,7 +3429,7 @@
         "summary": "Replace a scheduled transfer",
         "operationId": "putGatesByPhoneSchedulesById",
         "x-role": "admin",
-        "description": "Schedules containing the `send` action are refused with `409 Conflict` when `capabilities.writesEnabled` is `false`.\n\n**Admin key only** (403 for a read-only key).",
+        "description": "Replaces an existing schedule. Actions already saved on that schedule remain permitted when paused by the gate's current capabilities (for example `send` while `capabilities.writesEnabled` is `false`, or gate transfers on `local_serial`), while adding a newly disallowed action is refused (`409 Conflict` for `send` when `capabilities.writesEnabled` is `false`; `400 Bad Request` for non-`snapshots` actions when `capabilities.serverInitiated` is `false`).\n\n**Admin key only** (403 for a read-only key).",
         "parameters": [
           {
             "$ref": "#/components/parameters/phone"
@@ -20407,7 +20407,7 @@
           },
           "hidden": {
             "type": "boolean",
-            "description": "Not in the entry-panel directory. Set on every add and edit: residents with a name and a phone number are shown; others, and vendors, are hidden. A hidden value sent in an add or edit is ignored."
+            "description": "Not in the entry-panel directory (Series 30/4E). On create, omitting `hidden` lists a resident when both `name` and `phone` are present. On update, omitting `hidden` keeps the existing state (adding a phone does not auto-list a hidden resident). Vendors and entries missing a name or phone are always hidden."
           },
           "areaCode": {
             "type": "string"
@@ -20538,6 +20538,10 @@
           },
           "vendor": {
             "type": "boolean"
+          },
+          "hidden": {
+            "type": "boolean",
+            "description": "Hide this resident from the entry-panel directory (Series 30/4E). On create, omitted lists the entry when both name and phone are present. On update, omitted leaves the existing state unchanged. Vendors and entries missing a name or phone are always hidden."
           },
           "areaCode": {
             "type": "string",

@@ -39,6 +39,7 @@ import {
   RELAYS_OFFSET,
   RESIDENT_DIR_CODE_OFF,
   RESIDENT_DIR_SLOTS,
+  RESIDENT_PHONE_OFF,
   RESIDENT_SLOT_COUNT,
   SERIES1812_BUILT_IN_RELAYS,
   SERIES1812_ENTRY_CODE_DIGITS,
@@ -248,7 +249,6 @@ function decodeWorking1812(files: BoardFiles): WorkingState {
 function buildData1812(base: Buffer, state: WorkingState, opts?: FamilyBuildOptions): Buffer {
   assertData1812(base);
   let out: Buffer = Buffer.from(base);
-  applyExtraBytes1812(out, state.extra);
 
   const nonSecretChanges: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(state.settings ?? {})) {
@@ -285,9 +285,11 @@ function buildData1812(base: Buffer, state: WorkingState, opts?: FamilyBuildOpti
     wanted.set(slot, resident);
   }
 
+  // Clear all populated slots before extra so stale-slot bytes never overwrite newly added residents.
   for (let slot = 0; slot < RESIDENT_SLOT_COUNT; slot++) {
     if (!isSlotEmpty1812(out, slot)) out = deleteResident1812(out, slot);
   }
+  applyExtraBytes1812(out, state.extra);
   const orderedSlots = [...wanted.keys()].sort((a, b) => a - b);
   for (const slot of orderedSlots) {
     const r = wanted.get(slot);
@@ -308,6 +310,13 @@ function buildData1812(base: Buffer, state: WorkingState, opts?: FamilyBuildOpti
     );
     if (slot < RESIDENT_DIR_SLOTS && r.dirCodeByte !== undefined) {
       out[slotOffset1812(slot) + RESIDENT_DIR_CODE_OFF] = r.dirCodeByte;
+    }
+    if (
+      slot >= RESIDENT_DIR_SLOTS &&
+      r.rawDevicePhone &&
+      /^[0-9a-f]{40}$/i.test(r.rawDevicePhone)
+    ) {
+      Buffer.from(r.rawDevicePhone, 'hex').copy(out, slotOffset1812(slot) + RESIDENT_PHONE_OFF);
     }
   }
   return out;

@@ -769,14 +769,12 @@ export async function setGateBoardInfo(
  * @param store - Database store handle.
  * @param phone - Gate system phone number (digits or formatted).
  * @param profile - The checked inputs (checkBoardModel, checkBoardRevision, checkMemPlus).
- * @throws HTTP 400 when a revision is given without a model.
  */
 export async function setGateBoardProfile(
   store: Store,
   phone: string,
   profile: ProfileInputs,
 ): Promise<void> {
-  checkProfileCombination(profile);
   await run(
     store,
     'UPDATE managed_gates SET board_model = $2, board_revision = $3, mem_plus = $4 WHERE phone = $1',

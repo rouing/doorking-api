@@ -12,6 +12,7 @@ import {
   ACCOUNT_NAME_OFFSET,
   ACCOUNT_NAME_SIZE,
   ACTIVE_FC_OFFSET,
+  allBytesEqual,
   ALLOW_TT_OFFSET,
   ANSWER_IN_OFFSET,
   ANSWER_ON_RINGS_OFFSET,
@@ -34,6 +35,7 @@ import {
   CONFIGURE_TBL_OFFSET,
   DATA1812_FILE,
   DATA1812_FILL_BYTE,
+  DATA1812_SIZE,
   decodeBool1812,
   decodeCellPass1812,
   decodeDayMask1812,
@@ -150,7 +152,7 @@ import {
 import { EVENT_TABLE_1812 } from './board-1812-events.ts';
 import { httpError } from './errors.ts';
 import type { FamilyApplySettingsResult } from './families/types.ts';
-import type { GateSetting } from './gate-settings.ts';
+import { rawToken, rawValue, type GateSetting } from './gate-settings.ts';
 import { pad2 } from './shared.ts';
 import type {
   BoardFiles,
@@ -230,6 +232,7 @@ interface SettingDef1812 {
   maxFwRev?: number;
   help?: string;
   note?: string;
+  unusedAs?: string;
   decode: (buf: Buffer) => string;
   encode?: (buf: Buffer, value: string) => void;
 }
@@ -355,7 +358,10 @@ function asciiField(
   offset: number,
   size: number,
   opts: Partial<
-    Pick<SettingDef1812, 'editable' | 'secret' | 'help' | 'note' | 'minFwRev' | 'maxFwRev'>
+    Pick<
+      SettingDef1812,
+      'editable' | 'secret' | 'unusedAs' | 'help' | 'note' | 'minFwRev' | 'maxFwRev'
+    >
   > = {},
 ): SettingDef1812 {
   const editable = opts.editable ?? true;
@@ -368,6 +374,7 @@ function asciiField(
     kind: 'text',
     editable,
     secret: opts.secret,
+    unusedAs: opts.unusedAs,
     maxLength: size,
     help: opts.help,
     note: opts.note,
@@ -461,23 +468,13 @@ function byteNumberField(
   };
 }
 
-function isBlankRange(buf: Buffer, offset: number, length: number): boolean {
-  const end = offset + length;
-  for (let i = offset; i < end; i++) {
-    if (buf[i] !== 0xff) return false;
-  }
-  return true;
-}
-
 function daysAndHolidayFields(
   prefix: string,
   group: SettingDef1812['group'],
   label: string,
   offset: number,
-  isBlank?: (buf: Buffer) => boolean,
 ): SettingDef1812[] {
-  const decode = (buf: Buffer) =>
-    isBlank?.(buf) ? { days: '-------', holiday: false } : decodeDayMask1812(buf[offset] ?? 0);
+  const current = (buf: Buffer) => decodeDayMask1812(buf[offset] ?? 0);
   return [
     {
       key: `${prefix}Days`,
@@ -487,10 +484,9 @@ function daysAndHolidayFields(
       size: 1,
       kind: 'dayMask',
       editable: true,
-      decode: (buf) => decode(buf).days,
+      decode: (buf) => current(buf).days,
       encode: (buf, value) => {
-        const currentHoliday = decode(buf).holiday;
-        buf[offset] = encodeDayMask1812(value, currentHoliday);
+        buf[offset] = encodeDayMask1812(value, current(buf).holiday);
       },
     },
     {
@@ -501,10 +497,12 @@ function daysAndHolidayFields(
       size: 1,
       kind: 'bool',
       editable: true,
-      decode: (buf) => boolText(decode(buf).holiday),
+      decode: (buf) => boolText(current(buf).holiday),
       encode: (buf, value) => {
-        const currentDays = decode(buf).days;
-        buf[offset] = encodeDayMask1812(currentDays, parseBoolText(value, `${label} holiday`));
+        buf[offset] = encodeDayMask1812(
+          current(buf).days,
+          parseBoolText(value, `${label} holiday`),
+        );
       },
     },
   ];
@@ -516,7 +514,6 @@ function scheduleGroupFields(
   label: string,
   baseOffset: number,
 ): SettingDef1812[] {
-  const isBlank = (buf: Buffer) => isBlankRange(buf, baseOffset, 5);
   return [
     boolField(`${prefix}Active`, group, `${label} active`, baseOffset),
     {
@@ -530,7 +527,7 @@ function scheduleGroupFields(
       decode: (buf) => readTimeRange1812(buf, baseOffset + 1, baseOffset + 3),
       encode: (buf, value) => writeTimeRange1812(buf, baseOffset + 1, baseOffset + 3, value),
     },
-    ...daysAndHolidayFields(prefix, group, label, baseOffset + 5, isBlank),
+    ...daysAndHolidayFields(prefix, group, label, baseOffset + 5),
     {
       key: `${prefix}Relays`,
       group,
@@ -539,7 +536,7 @@ function scheduleGroupFields(
       size: 1,
       kind: 'relayMask',
       editable: true,
-      decode: (buf) => (isBlank(buf) ? '' : formatRelayMask1812(buf[baseOffset + 6] ?? 0)),
+      decode: (buf) => formatRelayMask1812(buf[baseOffset + 6] ?? 0),
       encode: (buf, value) => {
         buf[baseOffset + 6] = parseRelayMask1812(value);
       },
@@ -623,12 +620,8 @@ function buildFieldDefs(): SettingDef1812[] {
       decode: (buf) => decodeTalkTime1812(buf[TALK_TIME_OFFSET] ?? 0).text,
       encode: (buf, value) => writeTalkTimeText(buf, value),
     },
-    byteNumberField('numberRings', 'General', 'Number of rings', NUMBER_RINGS_OFFSET, 2, 9, {
-      decode: (byte) => (byte >= 100 ? '3' : String(byte)),
-    }),
-    byteNumberField('hangUp', 'General', 'Hang up', HANG_UP_OFFSET, 0, 9, {
-      decode: (byte) => (byte >= 10 ? '0' : String(byte)),
-    }),
+    byteNumberField('numberRings', 'General', 'Number of rings', NUMBER_RINGS_OFFSET, 2, 9),
+    byteNumberField('hangUp', 'General', 'Hang up', HANG_UP_OFFSET, 0, 9),
     byteNumberField('overrideSec', 'General', 'Override seconds', OVERRIDE_SEC_OFFSET, 0, 255),
     byteNumberField('answerIn', 'General', 'Answer in', ANSWER_IN_OFFSET, 0, 255),
     byteNumberField('answerOnRings', 'General', 'Answer on rings', ANSWER_ON_RINGS_OFFSET, 0, 12),
@@ -643,11 +636,8 @@ function buildFieldDefs(): SettingDef1812[] {
       9,
       {
         allowBlank: true,
-        decode: (byte) => {
-          if (byte === 0) return '';
-          return byte > 9 ? '7' : String(byte);
-        },
-        help: '0 or blank disables; values above 9 decode as 7.',
+        decode: (byte) => (byte === 0 ? '' : String(byte)),
+        help: '0 or blank disables.',
       },
     ),
     asciiField(
@@ -672,6 +662,7 @@ function buildFieldDefs(): SettingDef1812[] {
     },
     asciiField('password', 'General', 'Board password', PASSWORD_OFFSET, PASSWORD_SIZE, {
       secret: true,
+      unusedAs: '',
     }),
     byteNumberField('activeFc', 'General', 'Active flash code', ACTIVE_FC_OFFSET, 0, 255),
     byteNumberField(
@@ -683,8 +674,7 @@ function buildFieldDefs(): SettingDef1812[] {
       9,
       {
         allowBlank: true,
-        decode: (byte) => (byte > 9 ? '9' : String(byte)),
-        help: '0 disables; values above 9 clamp to 9.',
+        help: '0 disables.',
       },
     ),
     boolField('slaveMode', 'General', 'Slave mode', SLAVE_MODE_OFFSET, { inverted: true }),
@@ -697,8 +687,7 @@ function buildFieldDefs(): SettingDef1812[] {
       9,
       {
         allowBlank: true,
-        decode: (byte) => (byte > 9 ? '9' : String(byte)),
-        help: '0 disables; values above 9 clamp to 9.',
+        help: '0 disables.',
       },
     ),
     {
@@ -742,9 +731,6 @@ function buildFieldDefs(): SettingDef1812[] {
       EXPANSION_RELAY_COUNT_OFFSET,
       0,
       6,
-      {
-        decode: (byte) => String(byte <= 6 ? byte : 6),
-      },
     ),
   ];
 
@@ -759,9 +745,6 @@ function buildFieldDefs(): SettingDef1812[] {
         base + RELAY_TIME_OFF,
         0,
         99,
-        {
-          decode: (byte) => String(Math.min(99, byte)),
-        },
       ),
     );
     for (const tone of TONE_FIELDS) {
@@ -818,10 +801,7 @@ function buildFieldDefs(): SettingDef1812[] {
       editable: true,
       options: CALL_FORWARD_OPTIONS,
       help: 'Off, always forward calls, or forward only during the scheduled times below.',
-      decode: (buf) => {
-        const raw = buf[CALL_FORWARD_OFFSET] ?? 0;
-        return raw <= 2 ? String(raw) : '0';
-      },
+      decode: (buf) => String(buf[CALL_FORWARD_OFFSET] ?? 0),
       encode: (buf, value) => {
         const trimmed = value.trim();
         if (!/^[012]$/.test(trimmed)) throw httpError('Call forward mode must be 0, 1, or 2.', 400);
@@ -859,7 +839,6 @@ function buildFieldDefs(): SettingDef1812[] {
       'Call Forward',
       'Call forward',
       CALL_FORWARD_DAYS_OFFSET,
-      (buf) => buf[CALL_FORWARD_OFFSET] === 0xff && isBlankRange(buf, CALL_FORWARD_BEGIN_OFFSET, 4),
     ),
   );
 
@@ -877,13 +856,7 @@ function buildFieldDefs(): SettingDef1812[] {
       decode: (buf) => readTimeRange1812(buf, DND_BEGIN_OFFSET, DND_END_OFFSET),
       encode: (buf, value) => writeTimeRange1812(buf, DND_BEGIN_OFFSET, DND_END_OFFSET, value),
     },
-    ...daysAndHolidayFields(
-      'dnd',
-      'Do Not Disturb',
-      'Do Not Disturb',
-      DND_DAYS_OFFSET,
-      (buf) => buf[DND_OFFSET] === 0xff && isBlankRange(buf, DND_BEGIN_OFFSET, 4),
-    ),
+    ...daysAndHolidayFields('dnd', 'Do Not Disturb', 'Do Not Disturb', DND_DAYS_OFFSET),
   );
 
   // 7. Holidays 1..30
@@ -1107,10 +1080,7 @@ function buildFieldDefs(): SettingDef1812[] {
       max: 65535,
       minFwRev: 6,
       help: 'Firmware revision 5 and older support SMTP port 25 only.',
-      decode: (buf) => {
-        const port = buf.readUInt16LE(EMAIL_SMTP_PORT_OFFSET);
-        return port === EMPTY_UINT16_1812 ? '25' : String(port);
-      },
+      decode: (buf) => String(buf.readUInt16LE(EMAIL_SMTP_PORT_OFFSET)),
       encode: (buf, value) => {
         const port = parseIntInRange(value, 1, 65535, 'SMTP port');
         buf.writeUInt16LE(port, EMAIL_SMTP_PORT_OFFSET);
@@ -1146,6 +1116,7 @@ function buildFieldDefs(): SettingDef1812[] {
       kind: 'text',
       editable: true,
       secret: true,
+      unusedAs: '',
       maxLength: DSL_PASSWORD_SIZE,
       decode: (buf) =>
         decodeCellPass1812(readAscii1812(buf, DSL_PASSWORD_OFFSET, DSL_PASSWORD_SIZE)),
@@ -1278,7 +1249,44 @@ function buildFieldDefs(): SettingDef1812[] {
   return fields;
 }
 
-const FIELDS_1812 = buildFieldDefs();
+const PROBE_1812 = Buffer.alloc(DATA1812_SIZE);
+
+// Wraps every 1812 field so decode -> encode is an exact byte identity (out-of-domain bytes stay as `? (...)`).
+function wrapField1812(field: SettingDef1812): SettingDef1812 {
+  const { decode, encode, offset, size, unusedAs } = field;
+  if (!encode) return field;
+  return {
+    ...field,
+    decode: (buf) => {
+      if (unusedAs !== undefined && allBytesEqual(buf, offset, offset + size, DATA1812_FILL_BYTE)) {
+        return unusedAs;
+      }
+      const value = decode(buf);
+      buf.copy(PROBE_1812, offset, offset, offset + size);
+      try {
+        encode(PROBE_1812, value);
+        if (
+          PROBE_1812.subarray(offset, offset + size).equals(buf.subarray(offset, offset + size))
+        ) {
+          return value;
+        }
+      } catch {
+        /* non-invertible decoded value falls back to raw token */
+      }
+      return rawToken(buf.subarray(offset, offset + size));
+    },
+    encode: (buf, value) => {
+      const raw = rawValue(value, size);
+      if (raw) {
+        raw.copy(buf, offset);
+        return;
+      }
+      encode(buf, value);
+    },
+  };
+}
+
+const FIELDS_1812 = buildFieldDefs().map(wrapField1812);
 const FIELD_BY_KEY_1812 = new Map(FIELDS_1812.map((field) => [field.key, field]));
 
 function toGateSetting(
@@ -1444,6 +1452,11 @@ export function applySettings1812(
     const value = scalarInputText1812(raw, field.name);
     if (field.secret && value.length > 0 && ALL_BULLETS_RE.test(value)) continue;
     if (!field.editable || !field.encode) throw httpError(`${field.name} is read-only.`, 400);
+    if (value === field.decode(base)) continue;
+    const fromRaw = field.decode(out);
+    if (!skipValidation && rawValue(value, field.size)) {
+      throw httpError(`${field.name}: raw byte value can only be kept as stored.`, 400);
+    }
     if (!skipValidation && field.secret && value.trim().length === 0) {
       throw httpError(
         `${field.name} cannot be cleared to blank. Enter a new value or omit it to keep the current value.`,
@@ -1451,14 +1464,9 @@ export function applySettings1812(
       );
     }
     if (!skipValidation) checkFirmwareGate(key, value, boardInfo);
-    const fromRaw = field.decode(out);
-    const prevBytes = Buffer.from(out.subarray(field.offset, field.offset + field.size));
     field.encode(out, value);
     const toRaw = field.decode(out);
-    if (fromRaw === toRaw) {
-      if (!skipValidation) prevBytes.copy(out, field.offset);
-      continue;
-    }
+    if (fromRaw === toRaw) continue;
     changedKeys.add(key);
     const from = field.secret ? maskSecret(fromRaw) : fromRaw;
     const to = field.secret ? maskSecret(toRaw) : toRaw;

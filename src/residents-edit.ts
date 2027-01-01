@@ -75,10 +75,20 @@ export interface EditOptions {
    */
   zeroAccessIsUnset?: boolean;
   /**
+   * Internal to `buildFiles` and `checkRoundTrip`: allows stored out-of-range floors (0-254), security level 31,
+   * and raw decoded local phone values while treating zero access/elevator as unset (0xFF).
+   */
+  stored?: boolean;
+  /**
    * When `true`, assigning a card whose record has `0xFFFF` owner bytes (no directory code)
    * reuses that record slot in place instead of refusing with 409. Defaults to `false`.
    */
   adoptUnassignedCards?: boolean;
+  /**
+   * Internal to `buildFiles`: area-code table slots claimed by working residents (including orphan
+   * slots whose table entry is blank) so editing another resident never allocates over them.
+   */
+  reservedAreaSlots?: ReadonlySet<number>;
 }
 interface AreaCodeUse {
   index: number;
@@ -272,22 +282,35 @@ function ensureAreaCodeIndex(
   mode: AreaCodeMode | null,
   value: unknown,
   limit: number = NAMES_AREA_CODE_SLOTS,
+  phone: Buffer,
+  reservedAreaSlots?: ReadonlySet<number>,
 ): number {
   const typed = digits(value);
   if (!typed) return 0xff;
   if (!/^(\d{3}|1\d{3})$/.test(typed))
     throw httpError(`Area code must be 3 digits, or 4 starting with 1 (got "${typed}")`);
-  const { areaCodeOffset, areaCodeSlots } = namesLayout(names, mode);
+  const { areaCodeOffset, areaCodeSlots, areaCodeMode } = namesLayout(names, mode);
   const max = Math.min(limit, areaCodeSlots);
   const want = encodeBcd(typed, 2);
-  let free = -1;
   for (let i = 0; i < areaCodeSlots; i++) {
     const offset = areaCodeOffset + i * 2;
     if (offset + 2 > names.length) break;
-    const rec = names.subarray(offset, offset + 2);
-    if (rec.equals(want)) return i;
-    if (free < 0 && i < max && rec[0] === 0xff && rec[1] === 0xff) free = i;
+    if (names.subarray(offset, offset + 2).equals(want)) return i;
   }
+  const used = new Set(phoneAreaIndexes(phone, areaCodeMode).map(([, idx]) => idx));
+  let firstUnused = -1;
+  let free = -1;
+  for (let i = 0; i < max; i++) {
+    const offset = areaCodeOffset + i * 2;
+    if (offset + 2 > names.length) break;
+    if (used.has(i) || reservedAreaSlots?.has(i)) continue;
+    if (names[offset] === 0xff && names[offset + 1] === 0xff) {
+      free = i;
+      break;
+    }
+    if (firstUnused < 0) firstUnused = i;
+  }
+  if (free < 0) free = firstUnused;
   if (free < 0) throw httpError(`No free area-code slots on the gate (limit ${max})`);
   want.copy(names, areaCodeOffset + free * 2);
   return free;
@@ -340,17 +363,14 @@ export function areaCodeUsage(
 /**
  * Puts the files in the layout DoorKing's software leaves after an edit (verified against a gate edited with it,
  * 2026-11-16): the directory in DoorKing32 order (empty slots, residents, vendors; by name ignoring case; ties and
- * empty slots keep their current order) with the middle pointer recomputed, cards.bin sorted by card number and
- * packed from the first record, and area codes no phone record uses cleared, so their slots are used again. Run after
+ * empty slots keep their current order) with the middle pointer recomputed, and cards.bin sorted by card number and
+ * packed from the first record. Unused area-code slots are left as stored. Run after
  * users' edits only: files rebuilt from stored values keep the gate's layout.
  *
  * @param buffers - Board file buffers (`names`, `phone`, `cards`).
  * @returns `BoardBuffers` result.
  */
-export function tidyBoard(
-  buffers: BoardBuffers,
-  { clearUnusedAreaCodes = true }: { clearUnusedAreaCodes?: boolean } = {},
-): BoardBuffers {
+export function tidyBoard(buffers: BoardBuffers): BoardBuffers {
   const names = Buffer.from(buffers.names);
   const mode = buffers.areaCodeMode;
   const start = dirStart(names, mode);
@@ -374,14 +394,6 @@ export function tidyBoard(
   recs.sort((a, b) => a.readUInt16BE(0) - b.readUInt16BE(0));
   const cards = Buffer.alloc(buffers.cards.length, 0xff);
   recs.forEach((record, i) => record.copy(cards, i * CARD_RECORD_SIZE));
-
-  if (clearUnusedAreaCodes) {
-    const used = new Set(phoneAreaIndexes(buffers.phone, phoneMode(names, mode)).map(([, i]) => i));
-    const { areaCodeOffset, areaCodeSlots } = namesLayout(names, mode);
-    for (let i = 0; i < areaCodeSlots && areaCodeOffset + i * 2 + 2 <= names.length; i++) {
-      if (!used.has(i)) names.fill(0xff, areaCodeOffset + i * 2, areaCodeOffset + i * 2 + 2);
-    }
-  }
   return { names, phone: buffers.phone, cards, areaCodeMode: mode };
 }
 
@@ -395,6 +407,24 @@ function holderLabel(bufs: NamesOf | undefined, code: string | null): string {
   return `directory code ${code}${name ? ` (${name})` : ''}`;
 }
 
+/**
+ * Parses a card list into normalized decimal card numbers ("5" and "00005" both become "5").
+ * Top-level `null`/`undefined` yields an empty set (clear all); every item must be a string or finite number.
+ */
+export function parseCardNumbers(desired: unknown): Set<string> {
+  if (desired === undefined || desired === null) return new Set();
+  if (!Array.isArray(desired)) throw httpError('Cards must be a list of card numbers', 400);
+  const out = new Set<string>();
+  for (const item of desired) {
+    if (typeof item !== 'string' && !(typeof item === 'number' && Number.isFinite(item))) {
+      throw httpError('Card number must be text', 400);
+    }
+    const digitsOnly = String(item).replace(/\D/g, '');
+    if (digitsOnly) out.add(String(Number(digitsOnly)));
+  }
+  return out;
+}
+
 // Adds missing card numbers to free (all-0xFF) slots and clears removed ones. Mass-Enable records (byte 2 = 0xAB)
 // and cards held by another directory code are refused (409).
 function applyCards(
@@ -404,14 +434,7 @@ function applyCards(
   names?: NamesOf,
   adoptUnassignedCards = false,
 ): void {
-  if (desired !== undefined && desired !== null && !Array.isArray(desired))
-    throw httpError('Cards must be a list of card numbers');
-  const want = new Set(
-    (desired || [])
-      .map((card) => digits(card))
-      .filter(Boolean)
-      .map((card) => String(Number(card))),
-  ); // "5" and "00005" are one card
+  const want = parseCardNumbers(desired);
   const have = new Set<string>();
   const free: number[] = [];
   const codeBcd = encodeBcd(code, 2);
@@ -544,13 +567,17 @@ function editBuffers(
   }
   if ('areaCode' in edit || 'phone' in edit) editPhoneNumber(named, phone, phoneOffset, edit, opts);
   if ('entryCode' in edit) editEntryCode(named, phone, phoneOffset, edit.entryCode);
-  if ('securityLevel' in edit || 'elevatorRef' in edit)
+  if ('securityLevel' in edit || 'elevatorRef' in edit) {
     phone[phoneOffset + 8] = editedAccessByte(
       phone[phoneOffset + 8] ?? 0xff,
       edit,
-      opts.zeroAccessIsUnset === true || blankAccessByte(names) === 0xff,
+      opts.stored === true || opts.zeroAccessIsUnset === true || blankAccessByte(names) === 0xff,
+      opts.stored === true,
     );
-  if ('floor' in edit) phone[phoneOffset + 9] = floorByteOf(edit.floor);
+  }
+  if ('floor' in edit) {
+    phone[phoneOffset + 9] = floorByteOf(edit.floor, opts.stored === true);
+  }
   if ('cards' in edit) applyCards(cards, code, edit.cards, named, opts.adoptUnassignedCards);
   return { names, phone, cards, areaCodeMode: mode };
 }
@@ -583,10 +610,21 @@ function editPhoneNumber(
     mode,
   );
   if ('areaCode' in edit) {
-    const index = ensureAreaCodeIndex(names, areaCodeMode, edit.areaCode, opts.areaCodeSlots);
+    const index = ensureAreaCodeIndex(
+      names,
+      areaCodeMode,
+      edit.areaCode,
+      opts.areaCodeSlots,
+      phone,
+      opts.reservedAreaSlots,
+    );
     fields.areaCodeIndex = index === 0xff ? null : index;
   }
-  if ('phone' in edit) fields.phone = localNumberOf(edit.phone);
+  if ('phone' in edit) {
+    fields.phone = opts.stored
+      ? toText(edit.phone).trim().replace(/-/g, '') || null
+      : localNumberOf(edit.phone);
+  }
   writePhoneFields(phone, phoneOffset, fields, mode);
 }
 
@@ -645,24 +683,30 @@ const isZero = (value: unknown): boolean =>
 // Phone record byte 8 as edited (bits 0-4 security level, bits 5-7 elevator reference - 1). Zeros mean unset (0xFF) only
 // with zeroIsUnset (EditOptions.zeroAccessIsUnset, or an image without MemPLUS). Otherwise level 0 is "no access" and
 // must be written.
-function editedAccessByte(byte: number, edit: ResidentEdit, zeroIsUnset: boolean): number {
+function editedAccessByte(
+  byte: number,
+  edit: ResidentEdit,
+  zeroIsUnset: boolean,
+  stored = false,
+): number {
   const given = (['securityLevel', 'elevatorRef'] as const).filter((key) => key in edit);
   const allZero = given.every((key) => isZero(edit[key]));
   const mayStayUnset = zeroIsUnset || !('securityLevel' in edit);
   if (allZero && mayStayUnset && (given.length === 2 || byte === 0xff)) return 0xff;
   let out = byte === 0xff ? 0 : byte;
-  if ('securityLevel' in edit) out = (out & 0xe0) | securityLevelOf(edit.securityLevel);
+  if ('securityLevel' in edit) out = (out & 0xe0) | securityLevelOf(edit.securityLevel, stored);
   // Level 0 with elevator 0 sets no access and leaves the elevator reference as it is.
   if ('elevatorRef' in edit && !(allZero && given.length === 2))
     out = (out & 0x1f) | ((elevatorRefOf(edit.elevatorRef) - 1) << 5);
   return out;
 }
 
-function securityLevelOf(value: unknown): number {
+function securityLevelOf(value: unknown, stored = false): number {
   // A blank is not a level: Number('') and Number(null) are 0, which would take the resident's access away.
   const level = value === '' || value === null || value === undefined ? NaN : Number(value);
-  if (!Number.isInteger(level) || level < 0 || level > 30)
-    throw httpError('Security level must be 0-30');
+  const max = stored ? 31 : 30;
+  if (!Number.isInteger(level) || level < 0 || level > max)
+    throw httpError(`Security level must be 0-${max}`);
   return level;
 }
 
@@ -673,12 +717,14 @@ function elevatorRefOf(value: unknown): number {
   return ref;
 }
 
-// Floor 1-64, or 0xFF for none (blank).
-function floorByteOf(value: unknown): number {
+// Floor 1-64 (0-254 for stored rebuilds), or 0xFF for none (blank).
+function floorByteOf(value: unknown, stored = false): number {
   if (value === '' || value === undefined || value === null) return 0xff;
   const floor = Number(value);
-  if (!Number.isInteger(floor) || floor < 1 || floor > 64)
-    throw httpError('Floor must be 1-64 or blank');
+  const min = stored ? 0 : 1;
+  const max = stored ? 254 : 64;
+  if (!Number.isInteger(floor) || floor < min || floor > max)
+    throw httpError(`Floor must be ${min}-${max} or blank`);
   return floor;
 }
 

@@ -1182,6 +1182,9 @@ export function portalRoutes(modules: Modules): Route[] {
             if (portalState.areaCodeMode === null) notRestored.push('areaCodeMode');
             const areaCodeLimit = areaCodeMode === 255 ? 255 : 10;
             const shrinkingAreaCodes = baseState.areaCodeMode === 255 && areaCodeMode === 10;
+            if (shrinkingAreaCodes) {
+              for (const row of baseState.residents) delete row.rawAreaIndex;
+            }
             type ResidentEntry = (typeof baseState.residents)[number];
             // Place snapshot residents before vendors (portal vendor rows lack area codes, and JS orders '900' before '001').
             const orderedPortalEntries = Object.values(portalState.entries).sort((a, b) =>
@@ -1315,11 +1318,17 @@ export function portalRoutes(modules: Modules): Route[] {
                     type: entry.tab === 'vendor' ? 'Vendor' : 'Resident',
                     hidden: entry.hidden,
                     areaCode: keepVendorPhone ? prior.areaCode : entry.areaCode,
-                    phone: keepVendorPhone ? normalizePhoneDigits(prior.phone) : entry.phone,
+                    phone:
+                      prior &&
+                      (keepVendorPhone || normalizePhoneDigits(prior.phone) === entry.phone)
+                        ? prior.phone
+                        : entry.phone,
                     entryCode: entry.entryCode,
                     securityLevel: entry.securityLevel === '' ? 0 : Number(entry.securityLevel),
                     floor: prior ? prior.floor : '',
                     elevatorRef: entry.elevatorRef === '' ? 0 : Number(entry.elevatorRef),
+                    ...(prior?.rawAreaIndex !== undefined && { rawAreaIndex: prior.rawAreaIndex }),
+                    ...(prior?.rawEntryCode !== undefined && { rawEntryCode: prior.rawEntryCode }),
                   },
                   cards: [...entry.cards],
                   prior,
@@ -1353,9 +1362,15 @@ export function portalRoutes(modules: Modules): Route[] {
               for (const item of restoredRows) {
                 if (item.row.areaCode) wantedCodes.add(item.row.areaCode);
               }
+              const orphanIndexes = new Set<number>();
+              for (const item of [...keptRows, ...restoredRows]) {
+                if (item.row.areaCode === '' && item.row.rawAreaIndex !== undefined) {
+                  orphanIndexes.add(item.row.rawAreaIndex);
+                }
+              }
               const reserveAreaCode = (code: string, isKept: boolean): boolean => {
                 if (!code || areaCodes.includes(code)) return true;
-                const empty = areaCodes.indexOf(null);
+                const empty = areaCodes.findIndex((c, i) => c === null && !orphanIndexes.has(i));
                 if (empty >= 0) {
                   areaCodes[empty] = code;
                   return true;
@@ -1401,19 +1416,12 @@ export function portalRoutes(modules: Modules): Route[] {
               for (const item of restoredRows) {
                 if (!item.keepAreaCode && !reserveAreaCode(item.row.areaCode, false)) {
                   const reason = `area code "${item.row.areaCode}" does not fit in the board's area-code table.`;
-                  if (item.prior?.areaCode) {
+                  if (item.prior) {
                     forcedKept.set(item.directoryCode, reason);
                     restart = true;
                     break;
                   }
                   finalNotRestored.push(`${item.label} ${item.directoryCode}: ${reason}`);
-                  if (item.prior) {
-                    keptOwnerCodes.add(item.directoryCode);
-                    nextResidentByCode.set(item.directoryCode, item.prior);
-                    desiredCardsByCode.set(item.directoryCode, [
-                      ...(baseCardsByCode.get(item.directoryCode) ?? []),
-                    ]);
-                  }
                   continue;
                 }
                 if (item.floorNote) finalNotRestored.push(item.floorNote);
@@ -1474,7 +1482,7 @@ export function portalRoutes(modules: Modules): Route[] {
                   prior.type !== row.type ||
                   (row.type !== 'Vendor' && prior.hidden !== row.hidden) ||
                   prior.areaCode !== row.areaCode ||
-                  normalizePhoneDigits(prior.phone) !== normalizePhoneDigits(row.phone) ||
+                  prior.phone !== row.phone ||
                   prior.entryCode !== row.entryCode ||
                   String(prior.securityLevel) !== String(row.securityLevel) ||
                   String(prior.floor) !== String(row.floor) ||
@@ -1639,15 +1647,12 @@ export function portalRoutes(modules: Modules): Route[] {
               const bPhone = rawBuilt['phone.bin'];
               const bCards = rawBuilt['cards.bin'];
               if (Buffer.isBuffer(bNames) && Buffer.isBuffer(bPhone) && Buffer.isBuffer(bCards)) {
-                const tidied = tidyBoard(
-                  {
-                    names: bNames,
-                    phone: bPhone,
-                    cards: bCards,
-                    areaCodeMode,
-                  },
-                  { clearUnusedAreaCodes: false },
-                );
+                const tidied = tidyBoard({
+                  names: bNames,
+                  phone: bPhone,
+                  cards: bCards,
+                  areaCodeMode,
+                });
                 built = {
                   'names.bin': tidied.names,
                   'phone.bin': tidied.phone,

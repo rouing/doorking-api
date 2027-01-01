@@ -204,7 +204,7 @@ export function residentRows1812(buf: Buffer): ResidentRowsResult1812 {
 
 // Builds `WorkingState['residents']` rows from a `data1812.bin` image, exposing DirCode anomalies for `base_ok`.
 export function workingResidents1812(buf: Buffer): {
-  residents: Omit<
+  residents: (Omit<
     ResidentRow,
     | 'areaCodeIndex'
     | 'cards'
@@ -213,32 +213,46 @@ export function workingResidents1812(buf: Buffer): {
     | 'portalEnabled'
     | 'portalInvited'
     | 'portalUsername'
-  >[];
+  > & { rawDevicePhone?: string })[];
   anomalies: DirCodeAnomaly1812[];
   baseOk: boolean;
 } {
   const { rows, anomalies, baseOk } = residentRows1812(buf);
-  const residents = rows.map((row) => ({
-    directoryCode: row.directoryCode,
-    name: row.name,
-    type: row.type,
-    hidden: false,
-    areaCode: '',
-    phone: row.phone,
-    entryCode: row.entryCode,
-    securityLevel: '' as const,
-    floor: '' as const,
-    elevatorRef: '' as const,
-    entryOffset: row.entryOffset,
-    recordOffset: row.recordOffset,
-    slotIndex: row.slotIndex,
-    dirCodeByte: row.dirCodeByte,
-    deviceOnly: row.deviceOnly,
-    devType: row.devType,
-    deviceNumber: row.deviceNumber,
-    timeZones: row.timeZones,
-    relayMode: row.relayMode,
-  }));
+  const residents = rows.map((row) => {
+    const rawPhoneBuf =
+      row.deviceOnly && row.entryOffset !== null
+        ? buf.subarray(
+            row.entryOffset + RESIDENT_PHONE_OFF,
+            row.entryOffset + RESIDENT_PHONE_OFF + RESIDENT_PHONE_SIZE,
+          )
+        : null;
+    const rawDevicePhone =
+      rawPhoneBuf && rawPhoneBuf.some((byte) => byte !== 0x00)
+        ? rawPhoneBuf.toString('hex')
+        : undefined;
+    return {
+      directoryCode: row.directoryCode,
+      name: row.name,
+      type: row.type,
+      hidden: false,
+      areaCode: '',
+      phone: row.phone,
+      entryCode: row.entryCode,
+      securityLevel: '' as const,
+      floor: '' as const,
+      elevatorRef: '' as const,
+      entryOffset: row.entryOffset,
+      recordOffset: row.recordOffset,
+      slotIndex: row.slotIndex,
+      dirCodeByte: row.dirCodeByte,
+      deviceOnly: row.deviceOnly,
+      devType: row.devType,
+      deviceNumber: row.deviceNumber,
+      timeZones: row.timeZones,
+      relayMode: row.relayMode,
+      ...(rawDevicePhone !== undefined && { rawDevicePhone }),
+    };
+  });
   return { residents, anomalies, baseOk };
 }
 
@@ -422,8 +436,14 @@ function resolveDeviceEdit(
 
   if (edit.cards !== undefined) {
     if (!Array.isArray(edit.cards)) throw httpError('Cards must be an array.', 400);
-    const first =
-      edit.cards.length > 0 ? scalarInputText1812(edit.cards[0], 'Card number').trim() : '';
+    let first = '';
+    if (edit.cards.length > 0) {
+      const item: unknown = edit.cards[0];
+      if (typeof item !== 'string' && !(typeof item === 'number' && Number.isFinite(item))) {
+        throw httpError('Card number must be text', 400);
+      }
+      first = String(item).trim();
+    }
     if (!first) {
       return currentDevType === 'card'
         ? { devType: '', device: null }
@@ -472,13 +492,9 @@ function writeSlotFields1812(
   const deviceOnly = slot >= RESIDENT_DIR_SLOTS;
   writeAscii1812(buf, offset + RESIDENT_NAME_OFF, RESIDENT_NAME_SIZE, fields.name, 0x00);
   buf[offset + RESIDENT_DIR_CODE_OFF] = deviceOnly ? DATA1812_FILL_BYTE : slot + 1;
-  writeAscii1812(
-    buf,
-    offset + RESIDENT_PHONE_OFF,
-    RESIDENT_PHONE_SIZE,
-    deviceOnly ? '' : fields.phone,
-    0x00,
-  );
+  if (!deviceOnly) {
+    writeAscii1812(buf, offset + RESIDENT_PHONE_OFF, RESIDENT_PHONE_SIZE, fields.phone, 0x00);
+  }
   buf[offset + RESIDENT_DEV_TYPE_OFF] = encodeDevType1812(fields.devType);
   writeUint24LE(buf, offset + RESIDENT_DEVICE_OFF, fields.devType ? fields.device : null);
   buf[offset + RESIDENT_TZ_MORH_OFF] = encodeTzMorh1812(fields.timeZones, fields.relayMode);
@@ -591,6 +607,10 @@ export function addEntry1812(
   if (!opts?.allowDuplicateDevices) assertNoDuplicateDevice(buf, slot, devType, device);
 
   const out = Buffer.from(buf);
+  if (deviceOnly) {
+    const offset = slotOffset1812(slot);
+    out.fill(0x00, offset + RESIDENT_PHONE_OFF, offset + RESIDENT_PHONE_OFF + RESIDENT_PHONE_SIZE);
+  }
   writeSlotFields1812(out, slot, { name, phone, devType, device, timeZones, relayMode });
   return out;
 }

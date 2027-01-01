@@ -16,6 +16,7 @@ import {
   hasValidDate,
   NAMES_PAD_LENGTH,
   namesDirDigits,
+  namesLayout,
   namesModeEvidence,
   namesResidentCounts,
   orderRcvOut,
@@ -63,6 +64,7 @@ import {
   deleteResident,
   emptySlots,
   findDuplicates,
+  parseCardNumbers,
   removeDirectoryCode,
   tidyBoard,
   withPointer,
@@ -72,7 +74,7 @@ import {
 import { allOpenableRelays, commandRelaysOf } from '../shared.ts';
 import { createDkCloudOverlayTransport, createGateTransport } from '../transports/index.ts';
 import { S30_TRANSACTIONS_SIZE, series30VerifyIgnore } from '@rouing/doorking-protocol/series30';
-import { bodyText, checkEmail } from '../text.ts';
+import { bodyText, checkEmail, toText } from '../text.ts';
 import {
   isSoapConnType,
   type AreaCodeMode,
@@ -198,6 +200,49 @@ function series30ChangeDetails(
       field: RESIDENT_FIELD_LABELS[field.field] ?? field.field,
     })),
   }));
+  const layoutFields = decoded('layout', () => {
+    const beforeLayout = {
+      dirDigits: namesDirDigits(beforeBufs.names),
+      areaCodeMode: namesLayout(beforeBufs.names, beforeBufs.areaCodeMode).areaCodeMode,
+      areaCodes: parseNamesBin(beforeBufs.names, beforeBufs.areaCodeMode).areaCodes,
+    };
+    const afterLayout = {
+      dirDigits: namesDirDigits(afterBufs.names),
+      areaCodeMode: namesLayout(afterBufs.names, afterBufs.areaCodeMode).areaCodeMode,
+      areaCodes: parseNamesBin(afterBufs.names, afterBufs.areaCodeMode).areaCodes,
+    };
+    const fields: SendChange['fields'] = [];
+    if (beforeLayout.areaCodeMode !== afterLayout.areaCodeMode) {
+      fields.push({
+        field: 'Area-code mode',
+        fieldKey: 'areaCodeMode',
+        from: String(beforeLayout.areaCodeMode),
+        to: String(afterLayout.areaCodeMode),
+      });
+    }
+    if (beforeLayout.dirDigits !== afterLayout.dirDigits) {
+      fields.push({
+        field: 'Directory code digits',
+        fieldKey: 'dirDigits',
+        from: String(beforeLayout.dirDigits),
+        to: String(afterLayout.dirDigits),
+      });
+    }
+    const beforeCodes = beforeLayout.areaCodes.filter(Boolean).sort().join(', ');
+    const afterCodes = afterLayout.areaCodes.filter(Boolean).sort().join(', ');
+    if (beforeCodes !== afterCodes) {
+      fields.push({
+        field: 'Area-code table',
+        fieldKey: 'areaCodes',
+        from: beforeCodes,
+        to: afterCodes,
+      });
+    }
+    return fields;
+  });
+  if (layoutFields.length) {
+    out.push({ key: 'layout', label: 'Layout', change: 'changed', fields: layoutFields });
+  }
   if (!beforeBufs.names.equals(afterBufs.names)) {
     const settings = (buf: Buffer): GateSetting[] =>
       decoded('gate settings', () => decodeGateSettings(buf));
@@ -422,6 +467,83 @@ export const series30Adapter: GateFamilyAdapter = {
   },
 };
 
+const scalarField = (value: unknown): string | null =>
+  typeof value === 'string' || typeof value === 'number'
+    ? toText(value)
+    : value === null || value === undefined
+      ? ''
+      : null;
+const normFieldDigits = (value: unknown): string | null => {
+  const text = scalarField(value);
+  return text === null ? null : text.replace(/\D/g, '');
+};
+
+function fieldMatchesRow(key: string, value: unknown, row: ResidentRow): boolean {
+  switch (key) {
+    case 'name': {
+      const text = scalarField(value);
+      return text !== null && text.trimEnd() === row.name.trimEnd();
+    }
+    case 'vendor':
+      return typeof value === 'boolean' && value === (row.type === 'Vendor');
+    case 'hidden':
+      return typeof value === 'boolean' && value === row.hidden;
+    case 'areaCode':
+    case 'entryCode': {
+      const incoming = normFieldDigits(value);
+      return incoming !== null && incoming === normFieldDigits(row[key]);
+    }
+    case 'phone': {
+      if (/[a-f]/i.test(row.phone)) {
+        const text = scalarField(value);
+        return text !== null && text.trim() === row.phone;
+      }
+      const incoming = normFieldDigits(value);
+      return incoming !== null && incoming === normFieldDigits(row.phone);
+    }
+    case 'securityLevel':
+    case 'elevatorRef':
+    case 'floor': {
+      const text = scalarField(value);
+      return text !== null && text.trim() === String(row[key]);
+    }
+    case 'cards': {
+      const incoming = parseCardNumbers(value);
+      const current = parseCardNumbers(row.cards);
+      return incoming.size === current.size && [...incoming].every((card) => current.has(card));
+    }
+    default:
+      return false;
+  }
+}
+
+function changedFields(
+  row: ResidentRow,
+  rawFields: Record<string, unknown>,
+): Record<string, unknown> {
+  const accessKeys = (['securityLevel', 'elevatorRef'] as const).filter(
+    (key) => key in rawFields && rawFields[key] !== undefined,
+  );
+  // Elevator 0 cannot be set by a user and only decodes from 0xFF, so solo securityLevel: 0 revokes to 0x00.
+  const explicitRevokeUnset =
+    row.elevatorRef === 0 && accessKeys.length === 1 && accessKeys[0] === 'securityLevel';
+  const keepAccess =
+    explicitRevokeUnset ||
+    (accessKeys.length > 0 &&
+      !accessKeys.every((key) => fieldMatchesRow(key, rawFields[key], row)));
+  const out: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(rawFields)) {
+    if (key === 'directoryCode' || value === undefined) continue;
+    if (key === 'securityLevel' || key === 'elevatorRef') {
+      if (keepAccess) out[key] = value;
+      continue;
+    }
+    if (fieldMatchesRow(key, value, row)) continue;
+    out[key] = value;
+  }
+  return out;
+}
+
 /**
  * Builds the Series-30 directory codec with explicit control over adopting ownerless
  * (`0xFFFF`) card records. Series 4E passes `false` to preserve its existing 409 behavior.
@@ -598,16 +720,19 @@ export function createSeries30DirectoryCodec(
       if ('name' in body) checkName(body.name);
     },
     updateResident(files, mode, code, fields, opts) {
-      const preserveHidden = typeof fields.hidden === 'boolean';
+      const beforeBufs = toBoardBuffers(files, mode);
+      const paddedCode = code.padStart(namesDirDigits(beforeBufs.names), '0');
+      const existingRow = residentRows(beforeBufs).rows.find((r) => r.directoryCode === paddedCode);
+      const effectiveFields = existingRow ? changedFields(existingRow, fields) : fields;
       const afterBufs = tidyBoard(
         applyShownRule(
           applyResidentEdit(
-            toBoardBuffers(files, mode),
-            { ...(fields as Omit<ResidentEdit, 'directoryCode'>), directoryCode: code },
+            beforeBufs,
+            { ...(effectiveFields as Omit<ResidentEdit, 'directoryCode'>), directoryCode: code },
             { ...opts, adoptUnassignedCards },
           ),
           code,
-          { preserveHidden },
+          { preserveHidden: true },
         ),
       );
       return { files: fromBoardBuffers(afterBufs), mode: afterBufs.areaCodeMode };
@@ -654,10 +779,10 @@ export function createSeries30DirectoryCodec(
     importResidents(files, mode, rawRows, { editOpts, checkProfileRefusal }) {
       const before = toBoardBuffers(files, mode);
       const digits = namesDirDigits(before.names);
-      const existing = new Set(
+      const existingByCode = new Map(
         residentRows(before)
           .rows.filter((r) => r.name || r.phone || r.entryCode || r.cards.length)
-          .map((r) => r.directoryCode),
+          .map((r) => [r.directoryCode, r]),
       );
       let simulated: BoardBuffers = {
         names: Buffer.from(before.names),
@@ -666,6 +791,7 @@ export function createSeries30DirectoryCodec(
         areaCodeMode: before.areaCodeMode,
       };
       const rowEditOpts = { ...editOpts, adoptUnassignedCards };
+      const editedCodes = new Set<string>();
       let added = 0;
       let updated = 0;
       const errors: { row: number; directoryCode: string; error: string }[] = [];
@@ -679,24 +805,44 @@ export function createSeries30DirectoryCodec(
         const code = rawCode ? rawCode.padStart(digits, '0') : '';
         try {
           if (!code) throw httpError('Directory code is required');
-          if ('name' in item) checkName(item.name);
-          const { hidden: _hidden, note, ...fields } = item;
-          const isNew = !existing.has(code);
+          if ('name' in item && item.name !== undefined) checkName(item.name);
+          const { note, ...rawFields } = item;
+          const existingRow = editedCodes.has(code)
+            ? residentRows(simulated).rows.find((r) => r.directoryCode === code)
+            : existingByCode.get(code);
+          const isNew = !existingRow;
           if (isNew) checkName(item.name);
+          const fields = existingRow
+            ? changedFields(existingRow, rawFields)
+            : Object.fromEntries(
+                Object.entries(rawFields).filter(
+                  ([key, value]) => key !== 'directoryCode' && value !== undefined,
+                ),
+              );
           const next = isNew
             ? applyShownRule(
-                addEntry(simulated, { ...fields, directoryCode: code }, rowEditOpts),
+                addEntry(
+                  simulated,
+                  { ...(fields as ResidentEdit), directoryCode: code },
+                  rowEditOpts,
+                ),
                 code,
+                { preserveHidden: typeof fields.hidden === 'boolean' },
               )
             : applyShownRule(
-                applyResidentEdit(simulated, { ...fields, directoryCode: code }, rowEditOpts),
+                applyResidentEdit(
+                  simulated,
+                  { ...(fields as ResidentEdit), directoryCode: code },
+                  rowEditOpts,
+                ),
                 code,
+                { preserveHidden: true },
               );
           const refusal = checkProfileRefusal?.(simulated, next, fields);
           if (refusal) throw httpError(refusal, 409);
           simulated = next;
+          editedCodes.add(code);
           if (isNew) {
-            existing.add(code);
             added++;
           } else {
             updated++;

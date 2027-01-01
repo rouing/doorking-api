@@ -11,8 +11,9 @@ Manage recurring jobs under `/api/gates/{phone}/schedules`:
 
 - `GET /schedules` — lists schedules with `nextRun`, `lastRun`, `lastResult`, `lastError`, and `queued`.
 - `POST /schedules` / `PUT /schedules/{id}` (Admin) — configures `{ days: [0..6], time: "HH:MM", actions: ["send" | "residents" | "transactions" | "snapshots"], enabled? }` (`Sun = 0`).
-  - On `local_serial` gates (`capabilities.serverInitiated === false`), only `actions: ["snapshots"]` is permitted (`400` otherwise).
-  - On `series1812` while `capabilities.writesEnabled === false`, including `"send"` returns `409`.
+  - On `local_serial` gates (`capabilities.serverInitiated === false`), only `actions: ["snapshots"]` is permitted on `POST` (`400` otherwise).
+  - On `series1812` while `capabilities.writesEnabled === false`, `POST` with `"send"` returns `409`.
+  - On `PUT /schedules/{id}`, actions already saved on that schedule are preserved even while paused under the gate's current capabilities (`local_serial` or `writesEnabled === false`), while adding a newly disallowed action is still refused (`400` / `409`).
 - `DELETE /schedules/{id}` (Admin) — removes a schedule.
 - `POST /schedules/{id}/run` (Admin) — queues execution immediately (`202`; `409` if already queued).
 

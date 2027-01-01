@@ -484,7 +484,46 @@ const MIGRATIONS: readonly Migration[] = [
       await tx.db.query(MIGRATION_0011_SQL);
     },
   },
+  {
+    version: 12,
+    name: '0012_recheck_base_ok',
+    apply: migrateRecheckBaseOk,
+  },
 ];
+
+// Re-checks stored bases marked `base_ok = false` after codec round-trip fixes.
+async function migrateRecheckBaseOk(tx: Store): Promise<void> {
+  if (!(await tableExists(tx, 'gate_working')) || !(await tableExists(tx, 'managed_gates'))) return;
+  const rows = await all<{ phone: string; saved_at: Date | string }>(
+    tx,
+    'SELECT phone, saved_at FROM gate_working WHERE base_ok = false',
+  );
+  if (!rows.length) return;
+  const [{ readBaseFiles }, { saveWorkingState }, { getFamilyAdapter }] = await Promise.all([
+    import('./gate-cache.ts'),
+    import('./gate-state.ts'),
+    import('./families/index.ts'),
+  ]);
+  for (const { phone, saved_at } of rows) {
+    const base = await readBaseFiles(tx, phone);
+    if (!base) continue;
+    const gate = await one<{ system_family: SystemFamily }>(
+      tx,
+      'SELECT system_family FROM managed_gates WHERE phone = $1',
+      [phone],
+    );
+    if (!gate) continue;
+    const adapter = getFamilyAdapter(gate.system_family);
+    // Still-failing gates are refreshed too: only setBase writes base_ok = false and saves are refused while locked,
+    // so working rows are just the old decoded base (e.g. apbMode 0x00 stored as "Off" before raw-token decoding).
+    const working = adapter.directory.decodeWorking(base.files, base.mode);
+    await saveWorkingState(tx, phone, working, {
+      baseOk: adapter.directory.checkRoundTrip(base.files, base.mode).ok,
+      savedAt: saved_at instanceof Date ? saved_at : new Date(saved_at),
+      settingMeta: (key) => adapter.settings.settingMetadataByKey(key),
+    });
+  }
+}
 
 const MIGRATION_0011_SQL = `
 DO $$

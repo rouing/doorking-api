@@ -482,7 +482,13 @@ export function gatesRoutes(modules: Modules): Route[] {
           ? stored.memPlus
           : dk.checkMemPlus(raw.memPlus, dk.familySupportsMemPlus(systemFamily)),
     };
-    dk.checkProfileCombination(profile);
+    if (
+      !stored ||
+      profile.boardModel !== stored.boardModel ||
+      profile.boardRevision !== stored.boardRevision
+    ) {
+      dk.checkProfileCombination(profile);
+    }
     return profile;
   }
 

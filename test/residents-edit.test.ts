@@ -466,7 +466,7 @@ test('applyShownRule: residents are shown only with a name and a phone number; v
   assert.strictEqual(flag(cannotShowWithoutPhone, '701'), 0x00);
 });
 
-test('tidyBoard: directory in DoorKing order (stable for ties), cards sorted and packed, unused area codes cleared', () => {
+test('tidyBoard: directory in DoorKing order (stable for ties), cards sorted and packed, unused area codes kept', () => {
   const start = sorted(); // empty 010, Adams 300, miles 200, Young 400 (hidden), Acme 900 (vendor)
   // Renaming Adams to Zed and filling the empty 010 leave them out of order until tidied.
   const edited = applyResidentEdit(
@@ -499,20 +499,11 @@ test('tidyBoard: directory in DoorKing order (stable for ties), cards sorted and
     [0, 4, 8].map((o) => c2.cards.subarray(o, o + 4).toString('hex')),
     ['001ef200', '01f4f300', 'ffffffff'],
   );
-  // Area codes no phone record uses are cleared, and the freed slot is used again.
+  // Unused area codes are preserved (M-1).
   const ac = applyResidentEdit(start, { directoryCode: '200', areaCode: '214', phone: '5551234' });
   const moved = tidyBoard(applyResidentEdit(ac, { directoryCode: '200', areaCode: '972' }));
   assert.deepStrictEqual(parseNamesBin(moved.names, moved.areaCodeMode).areaCodes.slice(0, 2), [
-    null,
-    '972',
-  ]);
-  const again = applyResidentEdit(moved, {
-    directoryCode: '400',
-    areaCode: '469',
-    phone: '5550000',
-  });
-  assert.deepStrictEqual(parseNamesBin(again.names, again.areaCodeMode).areaCodes.slice(0, 2), [
-    '469',
+    '214',
     '972',
   ]);
 });
@@ -562,11 +553,27 @@ test('area codes are 3 digits or 1 + 3 digits, and "10 Area Codes" keeps new one
     'f903',
     'f361',
   ]);
+  // Full 10-slot table with one referenced slot (slot 0) and nine reclaimable slots (slots 1-9).
+  const reclaimed = applyResidentEdit(
+    ten,
+    { directoryCode: '701', areaCode: '817' },
+    { areaCodeSlots: 10 },
+  );
+  assert.strictEqual(reclaimed.phone[PHONE_OFF + 2], 1); // slot 0 is in use by the baseline entry, so unused slot 1 is reclaimed
+  // When all 10 slots are in use by phone records, adding an 11th is refused under limit 10.
+  const tenUsed: BoardBuffers = { ...ten, phone: Buffer.from(ten.phone) };
+  for (let i = 0; i < 10; i++) {
+    Buffer.from([0x08, 0x00 + i, i, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff]).copy(
+      tenUsed.phone,
+      (i + 1) * 10,
+    );
+  }
   assert.throws(
-    () => applyResidentEdit(ten, { directoryCode: '701', areaCode: '817' }, { areaCodeSlots: 10 }),
+    () =>
+      applyResidentEdit(tenUsed, { directoryCode: '701', areaCode: '817' }, { areaCodeSlots: 10 }),
     /limit 10/,
   );
-  const r = applyResidentEdit(ten, { directoryCode: '701', areaCode: '817' });
+  const r = applyResidentEdit(tenUsed, { directoryCode: '701', areaCode: '817' });
   assert.strictEqual(r.phone[PHONE_OFF + 2], 10);
   const reuse = applyResidentEdit(
     ten,
@@ -852,4 +859,18 @@ test('A new entry that leaves the card, security, elevator and floor fields out 
     recordOf(applyResidentEdit(plain, { directoryCode: '701', phone: '5550103' }), '701').byte8,
     0xff,
   );
+});
+
+test('ensureAreaCodeIndex skips blank slot referenced by an orphan phone record', () => {
+  const b = baseline();
+  // Point Cody's phone record at blank slot 0 (orphan index), fill slot 1 with 214, leave slot 2 blank.
+  b.phone[PHONE_OFF + 2] = 0;
+  Buffer.from('f214', 'hex').copy(b.names, 0xa41 + 1 * 2);
+  const next = applyResidentEdit(b, { directoryCode: '701', areaCode: '972', phone: '5551234' });
+  const codes = parseNamesBin(next.names, next.areaCodeMode).areaCodes;
+  assert.strictEqual(codes[0], null);
+  assert.strictEqual(codes[1], '214');
+  assert.strictEqual(codes[2], '972');
+  const jane = must(parsePhoneBin(next.phone).find((entry) => entry.directoryCode === '701'));
+  assert.strictEqual(jane.areaCodeIndex, 2);
 });

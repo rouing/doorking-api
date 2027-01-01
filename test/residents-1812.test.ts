@@ -14,10 +14,14 @@ import {
   RESIDENT_PHONE_SIZE,
   RESIDENT_STRIDE,
   RESIDENT_TZ_MORH_OFF,
+  DATA1812_FILE,
   SERIES1812_ENTRY_CODE_DIGITS,
   blankData1812,
+  coveredOffsets1812,
+  extraBytes1812,
   slotOffset1812,
 } from '../src/board-1812.ts';
+import { series1812Adapter } from '../src/families/series1812.ts';
 import { generateSafeEntryCode, isWeakEntryCode } from '../src/entry-codes.ts';
 import {
   addEntry1812,
@@ -536,4 +540,101 @@ test('shared generator falls back to a scan, then to weak codes, then throws', (
       new RegExp(`No unused ${digits}-digit entry codes remain`),
     );
   }
+});
+
+test('F9: device-only phone bytes are covered on populated slots, preserved via rawDevicePhone, and cleared on delete', () => {
+  const off = slotOffset1812(50) + RESIDENT_PHONE_OFF;
+  const offKey = off.toString(16).padStart(4, '0');
+  const makeSlotWithPhone = (bytes: Buffer) => {
+    const img = addEntry1812(blankData1812(), {
+      slotIndex: 50,
+      name: 'Gate Fob',
+      devType: 'card',
+      deviceNumber: '12345',
+    });
+    bytes.copy(img, off);
+    return img;
+  };
+
+  // addEntry1812 zero-fills phone range for new device-only entries.
+  const allZero = addEntry1812(blankData1812(), {
+    slotIndex: 50,
+    name: 'Gate Fob',
+    devType: 'card',
+    deviceNumber: '12345',
+  });
+  assert.deepEqual(
+    allZero.subarray(off, off + RESIDENT_PHONE_SIZE),
+    Buffer.alloc(RESIDENT_PHONE_SIZE, 0x00),
+  );
+  const zeroWorking = series1812Adapter.directory.decodeWorking({ [DATA1812_FILE]: allZero }, null);
+  assert.equal(zeroWorking.residents[0]?.rawDevicePhone, undefined);
+  assert.equal(extraBytes1812(allZero)[offKey], undefined);
+  assert.equal(
+    series1812Adapter.directory.checkRoundTrip({ [DATA1812_FILE]: allZero }, null).ok,
+    true,
+  );
+
+  // Mixed bytes containing 0xFF (01 FF 02 ...), odd bytes, and all-0xFF are covered and stored in rawDevicePhone.
+  const mixed = Buffer.from('01ff02ff03ff04ff05ff06ff07ff08ff09ff0aff', 'hex');
+  const allFF = Buffer.alloc(RESIDENT_PHONE_SIZE, 0xff);
+  for (const sample of [
+    Buffer.from('0102030405060708090a0b0c0d0e0f1011121314', 'hex'),
+    mixed,
+    allFF,
+  ]) {
+    const base = makeSlotWithPhone(sample);
+    const covered = coveredOffsets1812(base);
+    for (let i = off; i < off + RESIDENT_PHONE_SIZE; i++) {
+      assert.equal(covered[i], 1);
+    }
+    const extra = extraBytes1812(base);
+    assert.equal(extra[offKey], undefined);
+
+    // User edits leave device-only phone bytes untouched.
+    const edited = applyResidentEdit1812(base, { slotIndex: 50, name: 'Gate Fob 2' });
+    assert.deepEqual(edited.subarray(off, off + RESIDENT_PHONE_SIZE), sample);
+
+    const working = series1812Adapter.directory.decodeWorking({ [DATA1812_FILE]: base }, null);
+    assert.equal(working.residents[0]?.rawDevicePhone, sample.toString('hex'));
+
+    const built = must(
+      series1812Adapter.directory.buildFiles({ [DATA1812_FILE]: base }, null, working)[
+        DATA1812_FILE
+      ],
+    );
+    assert.deepEqual(built.subarray(off, off + RESIDENT_PHONE_SIZE), sample);
+
+    const rebuilt = must(
+      series1812Adapter.directory.buildFiles({ [DATA1812_FILE]: blankData1812() }, null, working)[
+        DATA1812_FILE
+      ],
+    );
+    assert.deepEqual(rebuilt.subarray(off, off + RESIDENT_PHONE_SIZE), sample);
+
+    const rt = series1812Adapter.directory.checkRoundTrip({ [DATA1812_FILE]: base }, null);
+    assert.equal(rt.ok, true, JSON.stringify(rt.problems));
+  }
+
+  // Deleting a device-only slot with odd phone bytes leaves all 0xFF and nothing in extra.
+  const baseWithOdd = makeSlotWithPhone(mixed);
+  const deletedWorking = series1812Adapter.directory.decodeWorking(
+    { [DATA1812_FILE]: baseWithOdd },
+    null,
+  );
+  deletedWorking.residents = [];
+  const afterDelete = must(
+    series1812Adapter.directory.buildFiles({ [DATA1812_FILE]: baseWithOdd }, null, deletedWorking)[
+      DATA1812_FILE
+    ],
+  );
+  assert.deepEqual(
+    afterDelete.subarray(off, off + RESIDENT_PHONE_SIZE),
+    Buffer.alloc(RESIDENT_PHONE_SIZE, 0xff),
+  );
+  assert.equal(extraBytes1812(afterDelete)[offKey], undefined);
+  assert.equal(
+    series1812Adapter.directory.checkRoundTrip({ [DATA1812_FILE]: afterDelete }, null).ok,
+    true,
+  );
 });
