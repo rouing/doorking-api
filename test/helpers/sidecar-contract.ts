@@ -275,7 +275,7 @@ const OPTIONAL_NESTED_KEYS: Readonly<Record<string, readonly string[]>> = {
   progress: ['skipped', 'currentStep'],
   error: ['details'],
   securityLevelEntry: ['timeZoneLabel', 'isHolidayMode'],
-  steps: ['expectedBefore', 'toggledTrackerRanges'],
+  steps: ['expectedBefore'],
 };
 
 const RECORD_MAP_FIELDS = new Set([

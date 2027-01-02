@@ -239,19 +239,11 @@ export interface RelaysPageConfig {
 
 /**
  * Expected before-state for `update_relays`. Derived `holdOpen` indicators (driven by
- * Hold Open) are always omitted. Tracker availability, child flags, and relay 1/2
- * strike times are omitted when hidden or subject to an unknown Tracker reset.
+ * Hold Open) are always omitted.
  */
-export interface RelaysExpectedBefore {
-  relays: Array<Omit<RelayConfig, 'holdOpen' | 'time'> & { time?: string }>;
-  tracker1Available?: boolean;
-  tracker1Enabled?: boolean;
-  tracker2Available?: boolean;
-  tracker2Enabled?: boolean;
+export interface RelaysExpectedBefore extends Omit<RelaysPageConfig, 'relays'> {
+  relays: Array<Omit<RelayConfig, 'holdOpen'>>;
 }
-
-/** Expansion relay board range (`'tracker1'` = relays `11..18`, `'tracker2'` = relays `3..10`). */
-export type TrackerRange = 'tracker1' | 'tracker2';
 
 /** Options for toggling Tracker expansion boards during relay updates. */
 export interface UpdateRelaysOptions {
@@ -459,22 +451,16 @@ export type CloudStep =
       kind: 'update_hold_open';
       slot: HoldOpenSlot;
       expectedBefore: HoldOpenSlot[];
-      /** Expansion relay ranges toggled by this plan; one-sided keys may differ. */
-      toggledTrackerRanges?: TrackerRange[];
     })
   | (CloudStepBase & {
       kind: 'update_security_level';
       config: SecurityLevelConfig;
       expectedBefore: SecurityLevelConfig;
-      /** Expansion relay ranges toggled by this plan; one-sided keys may differ. */
-      toggledTrackerRanges?: TrackerRange[];
     })
   | (CloudStepBase & {
       kind: 'update_anti_pass_back';
       config: Omit<AntiPassBackConfig, 'modeOptions' | 'recordFacilityCounterEveryOptions'>;
       expectedBefore: AntiPassBackConfig;
-      /** Expansion relay ranges toggled by this plan; one-sided keys may differ. */
-      toggledTrackerRanges?: TrackerRange[];
     })
   | (CloudStepBase & {
       kind: 'update_facility_codes';
@@ -495,8 +481,6 @@ export type CloudStep =
       kind: 'update_relay_elevator';
       config: RelayElevatorMatrix;
       expectedBefore: RelayElevatorMatrix;
-      /** Expansion relay ranges toggled by this plan; one-sided keys may differ. */
-      toggledTrackerRanges?: TrackerRange[];
     })
   | (CloudStepBase & {
       kind: 'update_elevator_references';

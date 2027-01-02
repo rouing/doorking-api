@@ -2930,3 +2930,36 @@ test(
     assert.equal(pendingMissingOrigin.nonBinaryPending, true);
   }),
 );
+
+test(
+  'master-only Tracker step counts as Tracker-changing in getCloudPendingSendState',
+  withStore(async (store) => {
+    await seedCloudGate(store, GATE_1_PHONE, ENTRY_1);
+    const off = { enabled: false, tracker1: false, tracker2: false };
+    const masterOnlyStep: CloudStep = {
+      stepId: 'sys_tracker_1',
+      kind: 'update_system_info',
+      data: { trackerEnabled: true },
+      expectedBefore: syntheticContent().systemInfo,
+    };
+    // Same stopped apply and same saved Tracker choice: only the step decides the result.
+    for (const [step, expected] of [
+      [SAMPLE_STEP, false],
+      [masterOnlyStep, true],
+    ] as const) {
+      const created = await createAndApply(store, {
+        phone: GATE_1_PHONE,
+        entrySystemId: ENTRY_1,
+        tracker: off,
+        stepPlan: [step],
+      });
+      await markPartialApply(store, created.opId, { errorCode: 'PARTIAL' });
+      const pending = await getCloudPendingSendState(store, GATE_1_PHONE, ENTRY_1, {
+        overlayEnabled: true,
+        supportsTracker: true,
+        savedTracker: off,
+      });
+      assert.equal(pending.nonBinaryPending, expected, step.kind);
+    }
+  }),
+);

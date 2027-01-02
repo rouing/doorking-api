@@ -4125,9 +4125,9 @@ test(
         relaysConfig: {
           ...makeSynthPortal().relaysConfig,
           tracker1Available: true,
-          tracker1Enabled: true,
+          tracker1Enabled: false,
           tracker2Available: true,
-          tracker2Enabled: false,
+          tracker2Enabled: true,
         },
       },
     });
@@ -4152,7 +4152,7 @@ test(
       jobOrigin: 'manual',
       baseMode: 255,
       workingMode: 255,
-      nonBinaryIntent: { enabled: true, tracker1: true, tracker2: false },
+      nonBinaryIntent: { enabled: true, tracker1: false, tracker2: true },
       beforeChainTracker: { enabled: false, tracker1: false, tracker2: false },
       stepPlan: [
         {
@@ -4165,9 +4165,13 @@ test(
           stepId: 's-rel',
           kind: 'update_relays',
           relays: [],
-          options: { tracker1Enabled: true, tracker2Enabled: false },
+          options: { tracker2Enabled: true },
           expectedBefore: {
             relays: portalOff.relaysConfig.relays.map(({ holdOpen: _h, ...r }) => r),
+            tracker1Available: true,
+            tracker1Enabled: false,
+            tracker2Available: true,
+            tracker2Enabled: false,
           },
         },
       ],
@@ -8996,13 +9000,16 @@ test(
   'KK-3: repeated POST /transmit returning transmit_complete then GET 404 preserves completion for changed Tracker',
   withStore(async (store) => {
     const baseBufs = makeSynthBuffers();
-    const workBufs = applyBoardSettings(cloneBuffers(baseBufs), { talkTime: '2:00' });
+    const workBufs = applyBoardSettings(cloneBuffers(baseBufs), {
+      talkTime: '2:00',
+      relay2Time: '0',
+    });
     const baseFiles = buffersToFiles(baseBufs);
     const workFiles = buffersToFiles(workBufs);
     const gate = await seedCloudGate(store, baseFiles);
     await saveCacheFiles(store, GATE_PHONE, workFiles, 255);
     await setPrefs(store, GATE_PHONE, {
-      tracker: { enabled: true, tracker1: true, tracker2: false },
+      tracker: { enabled: true, tracker1: false, tracker2: true },
     });
     const portalStart = makeSynthPortal();
     let applySent = false;
@@ -9136,7 +9143,7 @@ test(
         store,
         phone: GATE_PHONE,
         caps: CLOUD_CAPS,
-        prefs: { tracker: { enabled: true, tracker1: true, tracker2: false } },
+        prefs: { tracker: { enabled: true, tracker1: false, tracker2: true } },
         prepareSend,
         decodeWorking: decodeS30,
       });
@@ -11068,6 +11075,319 @@ test(
       assert.equal(s2.ok, true);
       assert.equal((await getCloudOperation(store, op2.operationId))?.status, 'verified');
       assert.equal((await getPrefs(store, GATE_PHONE)).trackerUnsent, undefined);
+    });
+  }),
+);
+
+test(
+  'DK Cloud transport: switch-on + relay 0 time transmits once; Tracker 1, missing-control, M-3, and midnight refusals do 0 writes with ± forceOverwrite',
+  withStore(async (store) => {
+    const baseBufs = makeSynthBuffers();
+    const baseFiles = buffersToFiles(baseBufs);
+    const gate = await seedCloudGate(store, baseFiles);
+
+    // 1. Switch-on + changed relay 0 time through one successful transmit, with default names and
+    // with custom names of relays 3..10 that the website kept while Tracker was off.
+    const onBufs = applyBoardSettings(cloneBuffers(baseBufs), {
+      relay0Time: '9',
+      relay2Time: '0',
+    });
+    await saveCacheFiles(store, GATE_PHONE, buffersToFiles(onBufs), 255);
+    await setPrefs(store, GATE_PHONE, {
+      tracker: { enabled: true, tracker1: false, tracker2: true },
+    });
+    const portalOff = makeSynthPortal({ trackerEnabled: false });
+    for (const keptCustomNames of [false, true]) {
+      await run(store, 'DELETE FROM gate_cloud_operations WHERE phone = $1', [GATE_PHONE]);
+      await withFakeSidecar(portalOff, async (url, fake) => {
+        const client = createCloudSidecarClient({ sidecarUrl: url, sidecarToken: TEST_TOKEN });
+        const transport = createDkCloudOverlayTransport(gate, makeDummyInner(), {
+          config: makeCloudConfig(url),
+          store,
+          client,
+          decodeWorking: decodeS30,
+          vocab: CAPTURED_VOCAB,
+          pollIntervalMs: 1,
+        });
+        const plan = await transport.planSend({
+          store,
+          phone: GATE_PHONE,
+          caps: CLOUD_CAPS,
+          prefs: await getPrefs(store, GATE_PHONE),
+          prepareSend,
+          decodeWorking: decodeS30,
+        });
+        const switchedOn = expectedPortalAfter(
+          portalOff,
+          planCloudSteps(
+            projectBoardToCloudState(baseBufs, decodeS30(baseFiles, 255), {
+              tracker: { enabled: false, tracker1: false, tracker2: false },
+            }),
+            projectBoardToCloudState(onBufs, decodeS30(buffersToFiles(onBufs), 255), {
+              tracker: { enabled: true, tracker1: false, tracker2: true },
+            }),
+            portalOff,
+            { blankLevel: '1', vocab: CAPTURED_VOCAB },
+          ).steps,
+        );
+        if (keptCustomNames) {
+          const expansion = switchedOn.relaysConfig.relays.filter((r) => r.index >= 3);
+          assert.equal(expansion.length, 8);
+          for (const relay of expansion) {
+            relay.header = `Custom ${relay.index}`;
+            relay.description = `Door ${relay.index}`;
+          }
+        }
+        fake.appliedProjection = switchedOn;
+        const pushed = await transport.push(dummyReq, {
+          files: plan.files,
+          plan,
+          actor: 'admin',
+          forceOverwrite: true,
+        });
+        assert.equal(pushed.status, 'Complete');
+        assert.equal(fake.applyCount, 1);
+        assert.equal(fake.transmitCount, 1);
+        assert.deepEqual(
+          fake.lastReceivedSteps.map((s) => s.kind),
+          ['update_relays', 'update_system_info', 'update_relays'],
+        );
+        assert.equal(
+          fake.lastReceivedSteps.some(
+            (s) => s.kind === 'update_relays' && s.relays.some((r) => r.description !== undefined),
+          ),
+          false,
+        );
+      });
+    }
+
+    await run(store, 'DELETE FROM gate_cloud_operations WHERE phone = $1', [GATE_PHONE]);
+
+    // 2. Tracker 1 website {true,true,true} and {true,true,false} -> off mixed with resident edit -> 0 writes ± forceOverwrite.
+    const resBufs = cloneBuffers(baseBufs);
+    writeResidentEntry(resBufs, 0, { code: '101', name: 'ALICE EDIT', phone: '5550100' });
+    await saveCacheFiles(store, GATE_PHONE, buffersToFiles(resBufs), 255);
+    await setPrefs(store, GATE_PHONE, {
+      tracker: { enabled: false, tracker1: false, tracker2: false },
+    });
+    for (const tracker2Enabled of [true, false]) {
+      const portalT1On = makeSynthPortal({
+        trackerEnabled: true,
+        tracker1Enabled: true,
+        tracker2Enabled,
+      });
+      for (const forceOverwrite of [false, true]) {
+        await withFakeSidecar(portalT1On, async (url, fake) => {
+          const client = createCloudSidecarClient({ sidecarUrl: url, sidecarToken: TEST_TOKEN });
+          const transport = createDkCloudOverlayTransport(gate, makeDummyInner(), {
+            config: makeCloudConfig(url),
+            store,
+            client,
+            decodeWorking: decodeS30,
+            vocab: CAPTURED_VOCAB,
+            pollIntervalMs: 1,
+          });
+          const plan = await transport.planSend({
+            store,
+            phone: GATE_PHONE,
+            caps: CLOUD_CAPS,
+            prefs: await getPrefs(store, GATE_PHONE),
+            prepareSend,
+            decodeWorking: decodeS30,
+          });
+          await assert.rejects(
+            () =>
+              transport.push(dummyReq, { files: plan.files, plan, actor: 'admin', forceOverwrite }),
+            /Tracker 1 is set differently on DoorKing's website/,
+          );
+          assert.equal(fake.applyCount, 0);
+          assert.equal(fake.transmitCount, 0);
+        });
+      }
+    }
+
+    // 3. Tracker 2 already on, no saved switch, relay2Time '5' -> 0 writes ± forceOverwrite.
+    const r5Bufs = applyBoardSettings(cloneBuffers(baseBufs), { relay2Time: '5' });
+    await saveCacheFiles(store, GATE_PHONE, buffersToFiles(r5Bufs), 255);
+    await setPrefs(store, GATE_PHONE, { tracker: undefined });
+    const portalT2On = makeSynthPortal({
+      trackerEnabled: true,
+      tracker1Enabled: false,
+      tracker2Enabled: true,
+    });
+    for (const forceOverwrite of [false, true]) {
+      await withFakeSidecar(portalT2On, async (url, fake) => {
+        const client = createCloudSidecarClient({ sidecarUrl: url, sidecarToken: TEST_TOKEN });
+        const transport = createDkCloudOverlayTransport(gate, makeDummyInner(), {
+          config: makeCloudConfig(url),
+          store,
+          client,
+          decodeWorking: decodeS30,
+          vocab: CAPTURED_VOCAB,
+          pollIntervalMs: 1,
+        });
+        const plan = await transport.planSend({
+          store,
+          phone: GATE_PHONE,
+          caps: CLOUD_CAPS,
+          prefs: await getPrefs(store, GATE_PHONE),
+          prepareSend,
+          decodeWorking: decodeS30,
+        });
+        await assert.rejects(
+          () =>
+            transport.push(dummyReq, { files: plan.files, plan, actor: 'admin', forceOverwrite }),
+          /Turn Tracker 2 on in Gate Config, then send again\./,
+        );
+        assert.equal(fake.applyCount, 0);
+        assert.equal(fake.transmitCount, 0);
+      });
+    }
+
+    // 4. Midnight-crossing hold-open window the website lacks -> 0 writes ± forceOverwrite.
+    const midnightBufs = applyBoardSettings(cloneBuffers(baseBufs), {
+      holdOpen1Begin: '22:00',
+      holdOpen1End: '06:00',
+      holdOpen1Days: '0111110',
+    });
+    await saveCacheFiles(store, GATE_PHONE, buffersToFiles(midnightBufs), 255);
+    for (const forceOverwrite of [false, true]) {
+      await withFakeSidecar(portalOff, async (url, fake) => {
+        const client = createCloudSidecarClient({ sidecarUrl: url, sidecarToken: TEST_TOKEN });
+        const transport = createDkCloudOverlayTransport(gate, makeDummyInner(), {
+          config: makeCloudConfig(url),
+          store,
+          client,
+          decodeWorking: decodeS30,
+          vocab: CAPTURED_VOCAB,
+          pollIntervalMs: 1,
+        });
+        const plan = await transport.planSend({
+          store,
+          phone: GATE_PHONE,
+          caps: CLOUD_CAPS,
+          prefs: await getPrefs(store, GATE_PHONE),
+          prepareSend,
+          decodeWorking: decodeS30,
+        });
+        assert.deepEqual(plan.sendBlockers, []);
+        await assert.rejects(
+          () =>
+            transport.push(dummyReq, { files: plan.files, plan, actor: 'admin', forceOverwrite }),
+          /DK Cloud cannot save a time window that crosses midnight\./,
+        );
+        assert.equal(fake.applyCount, 0);
+        assert.equal(fake.transmitCount, 0);
+      });
+    }
+
+    await run(store, 'DELETE FROM gate_cloud_operations WHERE phone = $1', [GATE_PHONE]);
+
+    // 5. Missing Tracker 1 control with unchanged target {true, false, true} + relay 0 time edit -> 0 writes.
+    const missingCtrlBufs = applyBoardSettings(cloneBuffers(baseBufs), {
+      relay0Time: '8',
+      relay2Time: '0',
+    });
+    await saveCacheFiles(store, GATE_PHONE, buffersToFiles(missingCtrlBufs), 255);
+    await setPrefs(store, GATE_PHONE, {
+      tracker: { enabled: true, tracker1: false, tracker2: true },
+    });
+    const portalMissingT1 = makeSynthPortal({ trackerEnabled: true });
+    portalMissingT1.relaysConfig.tracker1Available = false;
+    portalMissingT1.relaysConfig.tracker1Enabled = false;
+    portalMissingT1.relaysConfig.tracker2Available = true;
+    portalMissingT1.relaysConfig.tracker2Enabled = true;
+    await withFakeSidecar(portalMissingT1, async (url, fake) => {
+      const client = createCloudSidecarClient({ sidecarUrl: url, sidecarToken: TEST_TOKEN });
+      const transport = createDkCloudOverlayTransport(gate, makeDummyInner(), {
+        config: makeCloudConfig(url),
+        store,
+        client,
+        decodeWorking: decodeS30,
+        vocab: CAPTURED_VOCAB,
+        pollIntervalMs: 1,
+      });
+      const plan = await transport.planSend({
+        store,
+        phone: GATE_PHONE,
+        caps: CLOUD_CAPS,
+        prefs: await getPrefs(store, GATE_PHONE),
+        prepareSend,
+        decodeWorking: decodeS30,
+      });
+      await assert.rejects(
+        () =>
+          transport.push(dummyReq, {
+            files: plan.files,
+            plan,
+            actor: 'admin',
+            forceOverwrite: true,
+          }),
+        /Tracker switches aren't available in DK Cloud/,
+      );
+      assert.equal(fake.applyCount, 0);
+      assert.equal(fake.transmitCount, 0);
+    });
+
+    await run(store, 'DELETE FROM gate_cloud_operations WHERE phone = $1', [GATE_PHONE]);
+
+    // 6. The website already has the midnight-crossing row, so an unrelated talk time edit is sent.
+    const untouchedBufs = applyBoardSettings(cloneBuffers(midnightBufs), { talkTime: '2:00' });
+    const off = { enabled: false, tracker1: false, tracker2: false };
+    await saveCacheFiles(store, GATE_PHONE, buffersToFiles(untouchedBufs), 255);
+    await setPrefs(store, GATE_PHONE, { tracker: off });
+    const portalMidnight = structuredClone(portalOff);
+    const midnightRow = portalMidnight.holdOpen[0];
+    assert.ok(midnightRow);
+    midnightRow.beginTime = '10:00 PM';
+    midnightRow.endTime = '06:00 AM';
+    midnightRow.days = {
+      sun: false,
+      mon: true,
+      tue: true,
+      wed: true,
+      thu: true,
+      fri: true,
+      sat: false,
+    };
+    await withFakeSidecar(portalMidnight, async (url, fake) => {
+      const client = createCloudSidecarClient({ sidecarUrl: url, sidecarToken: TEST_TOKEN });
+      const transport = createDkCloudOverlayTransport(gate, makeDummyInner(), {
+        config: makeCloudConfig(url),
+        store,
+        client,
+        decodeWorking: decodeS30,
+        vocab: CAPTURED_VOCAB,
+        pollIntervalMs: 1,
+      });
+      const plan = await transport.planSend({
+        store,
+        phone: GATE_PHONE,
+        caps: CLOUD_CAPS,
+        prefs: await getPrefs(store, GATE_PHONE),
+        prepareSend,
+        decodeWorking: decodeS30,
+      });
+      assert.deepEqual(plan.sendBlockers, []);
+      fake.appliedProjection = expectedPortalAfter(
+        portalMidnight,
+        planCloudSteps(
+          projectBoardToCloudState(baseBufs, decodeS30(baseFiles, 255), { tracker: off }),
+          projectBoardToCloudState(untouchedBufs, decodeS30(buffersToFiles(untouchedBufs), 255), {
+            tracker: off,
+          }),
+          portalMidnight,
+          { blankLevel: '1', vocab: CAPTURED_VOCAB },
+        ).steps,
+      );
+      const pushed = await transport.push(dummyReq, { files: plan.files, plan, actor: 'admin' });
+      assert.equal(pushed.status, 'Complete');
+      assert.equal(fake.applyCount, 1);
+      assert.equal(fake.transmitCount, 1);
+      assert.equal(
+        fake.lastReceivedSteps.some((s) => s.kind === 'update_hold_open'),
+        false,
+      );
     });
   }),
 );

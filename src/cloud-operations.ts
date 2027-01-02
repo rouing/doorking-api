@@ -10,7 +10,7 @@
  */
 
 import { addEvent } from './audit.ts';
-import { computeToggledTrackerRanges } from './cloud-codec.ts';
+import { planChangesTracker } from './cloud-codec.ts';
 import { canonicalTrackerIntent, sameTrackerIntent, type TrackerIntent } from './cloud-state.ts';
 import type {
   AppliedStepRecord,
@@ -2131,7 +2131,7 @@ export async function getLatestWriterOperation(
 function operationChangesTracker(
   op: Pick<CloudOperationRecord, 'stepPlan' | 'nonBinaryIntent' | 'beforeChainTracker'>,
 ): boolean {
-  if (computeToggledTrackerRanges(op.stepPlan).length > 0) return true;
+  if (planChangesTracker(op.stepPlan)) return true;
   if (op.nonBinaryIntent === null) return false;
   return (
     op.beforeChainTracker === null || !sameTrackerIntent(op.nonBinaryIntent, op.beforeChainTracker)
@@ -2336,7 +2336,7 @@ export async function getCloudPendingSendState(
   const target = options.savedTracker ?? repairTrackerTarget;
   const trackerRepairPending =
     unfinished !== null &&
-    (computeToggledTrackerRanges(unfinished.stepPlan).length > 0 ||
+    (planChangesTracker(unfinished.stepPlan) ||
       (unfinished.nonBinaryIntent !== null &&
         !sameTrackerIntent(unfinished.nonBinaryIntent, target)));
   const nonBinaryPending = computeNonBinaryPending(options.savedTracker, lastVerifiedTracker, {

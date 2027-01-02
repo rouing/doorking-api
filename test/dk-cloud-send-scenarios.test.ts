@@ -3824,26 +3824,19 @@ test(
     });
 
     // 10. Tracker-only retry after tracker_transmit_unproven verify_mismatch sends actual Tracker toggle steps.
-    const withRelay1Zero = (files: BoardFiles): BoardFiles => {
+    const withRelay2Zero = (files: BoardFiles): BoardFiles => {
       const names = Buffer.from(must(files['names.bin']));
-      names[0x04] = 0;
+      names[0x05] = 0;
       return { ...files, 'names.bin': names };
     };
-    const withPortalRelay1Zero = (portal: PortalContent): PortalContent => ({
-      ...portal,
-      relaysConfig: {
-        ...portal.relaysConfig,
-        relays: portal.relaysConfig.relays.map((r) => (r.index === 1 ? { ...r, time: '00' } : r)),
-      },
-    });
-    const baseFilesZero = withRelay1Zero(baseFiles);
+    const baseFilesZero = withRelay2Zero(baseFiles);
     await setPrefs(store, GATE_PHONE, {
-      tracker: { enabled: true, tracker1: true, tracker2: false },
+      tracker: { enabled: true, tracker1: false, tracker2: true },
     });
     const trackerRetryOpId = await seedUnknownOp(baseFilesZero, {
-      nonBinaryIntent: { enabled: true, tracker1: true, tracker2: false },
+      nonBinaryIntent: { enabled: true, tracker1: false, tracker2: true },
     });
-    // Keep raw relay 1 time ('7') in working copy so the derived zero stays pending before send.
+    // Keep raw relay 2 time in working copy so the derived zero stays pending before send.
     await saveCacheFiles(store, GATE_PHONE, baseFiles, 255);
     await run(
       store,
@@ -3858,11 +3851,10 @@ test(
     assert.equal(pendingBeforeCase10.edited, true);
     assert.equal(pendingBeforeCase10.nonBinaryPending, true);
     await withFakeSidecar(portalBase, async (url, fake) => {
-      fake.appliedProjection = withPortalRelay1Zero(
-        makeSynthPortal({
-          trackerEnabled: true,
-          tracker1Enabled: true,
-        }),
+      fake.appliedProjection = portalWithRelay(
+        2,
+        makeSynthPortal({ trackerEnabled: true, tracker2Enabled: true }),
+        '00',
       );
       const trackerRes = await runOneClick({
         pullResult: baseFiles,
@@ -3874,7 +3866,7 @@ test(
       assert.equal(fake.transmitCount, 1);
       assert.equal(
         fake.lastApplySteps.some(
-          (s) => s.kind === 'update_relays' && s.options?.tracker1Enabled === true,
+          (s) => s.kind === 'update_relays' && s.options?.tracker2Enabled === true,
         ),
         true,
         `expected Tracker toggle step, got ${fake.lastApplySteps.map((s) => s.kind).join(', ')}`,
@@ -4243,14 +4235,14 @@ test(
     // 14. Real code-only sequence with zero stored 'pulled' files:
     // resident + Tracker send ends unknown -> first reading foreign/old (settled by code, not SQL) ->
     // prepared board arrives -> Send settles tracker_transmit_unproven -> next Send toggles Tracker.
-    const editedWorkingZero = withRelay1Zero(editedWorking);
+    const editedWorkingZero = withRelay2Zero(editedWorking);
     await setPrefs(store, GATE_PHONE, {
-      tracker: { enabled: true, tracker1: true, tracker2: false },
+      tracker: { enabled: true, tracker1: false, tracker2: true },
     });
     const seqOpId = await seedUnknownOp(editedWorkingZero, {
-      nonBinaryIntent: { enabled: true, tracker1: true, tracker2: false },
+      nonBinaryIntent: { enabled: true, tracker1: false, tracker2: true },
     });
-    // Restore raw relay 1 time ('7') in working copy so the derived zero stays pending.
+    // Restore raw relay 2 time in working copy so the derived zero stays pending.
     await saveCacheFiles(store, GATE_PHONE, editedWorking, 255);
     assert.equal((await cacheStatus(store, GATE_PHONE)).edited, true);
     await run(
@@ -4265,7 +4257,7 @@ test(
             stepId: 'trk-1',
             kind: 'update_relays',
             relays: [],
-            options: { trackerEnabled: true, tracker1Enabled: true, tracker2Enabled: false },
+            options: { tracker2Enabled: true },
           },
         ]),
       ],
@@ -4358,11 +4350,12 @@ test(
       );
 
       // Next Send matches currentBase (= editedWorkingZero) and sends the real Tracker toggle step.
-      fake.preflightProjection = portalAfter;
-      fake.appliedProjection = withPortalRelay1Zero(
+      fake.preflightProjection = portalWithRelay(2, portalAfter, '00');
+      fake.appliedProjection = portalWithRelay(
+        2,
         makeSynthPortal({
           trackerEnabled: true,
-          tracker1Enabled: true,
+          tracker2Enabled: true,
           overrides: {
             residents: [
               makePortalResident({
@@ -4379,6 +4372,7 @@ test(
             ],
           },
         }),
+        '00',
       );
       const finalTrackerRes = await runOneClick({
         pullResult: editedWorkingZero,
@@ -4390,7 +4384,7 @@ test(
       assert.equal(fake.transmitCount, 1);
       assert.equal(
         fake.lastApplySteps.some(
-          (s) => s.kind === 'update_relays' && s.options?.tracker1Enabled === true,
+          (s) => s.kind === 'update_relays' && s.options?.tracker2Enabled === true,
         ),
         true,
       );
@@ -5753,12 +5747,12 @@ test(
   }),
 );
 
-function portalWithRelay1(portal: PortalContent, time: string): PortalContent {
+function portalWithRelay(index: number, portal: PortalContent, time: string): PortalContent {
   return {
     ...portal,
     relaysConfig: {
       ...portal.relaysConfig,
-      relays: portal.relaysConfig.relays.map((r) => (r.index === 1 ? { ...r, time } : r)),
+      relays: portal.relaysConfig.relays.map((r) => (r.index === index ? { ...r, time } : r)),
     },
   };
 }
@@ -5791,11 +5785,13 @@ test(
     await setPrefs(store, GATE_PHONE, {
       tracker: { enabled: true, tracker1: true, tracker2: false, prevTime1: '5' },
     });
-    const portalBefore = portalWithRelay1(
+    const portalBefore = portalWithRelay(
+      1,
       makeSynthPortal({ trackerEnabled: true, tracker1Enabled: false }),
       '05',
     );
-    const portalAfter = portalWithRelay1(
+    const portalAfter = portalWithRelay(
+      1,
       makeSynthPortal({ trackerEnabled: true, tracker1Enabled: true }),
       '00',
     );
@@ -6132,7 +6128,8 @@ test(
     await setPrefs(store, GATE_PHONE, {
       tracker: { enabled: true, tracker1: true, tracker2: false, prevTime1: '5' },
     });
-    const portalBefore = portalWithRelay1(
+    const portalBefore = portalWithRelay(
+      1,
       makeSynthPortal({ trackerEnabled: true, tracker1Enabled: true }),
       '05',
     );
@@ -6187,7 +6184,8 @@ test(
     const baseFiles = synthFiles({ relay1Time: '5' });
     const zeroFiles = synthFiles({ relay1Time: '0' });
     const gate = await seedCloudGate(store, baseFiles);
-    const portal = portalWithRelay1(
+    const portal = portalWithRelay(
+      1,
       makeSynthPortal({ trackerEnabled: true, tracker1Enabled: true }),
       '05',
     );
@@ -6588,7 +6586,8 @@ test(
     const gate = await seedCloudGate(store, baseFiles);
     await editResidentName(store, GATE_PHONE, '101', 'ALICE B4');
     await setPrefs(store, GATE_PHONE, { gateConfig: { antiPassBack: 'Y' } });
-    const apbOffPortal = portalWithRelay1(
+    const apbOffPortal = portalWithRelay(
+      1,
       {
         ...basePortal,
         systemInfo: { ...basePortal.systemInfo, antiPassBackEnabled: false },
@@ -6750,7 +6749,7 @@ test(
     workingBuf[0x12] = 0x55;
     await writeCacheFiles(store, GATE_PHONE, { ...workingBuilt, 'names.bin': workingBuf }, 255);
 
-    const basePortal = portalWithRelay1(makeSynthPortal(), '09');
+    const basePortal = portalWithRelay(1, makeSynthPortal(), '09');
     const relaysIn: Record<number, boolean> = { ...basePortal.antiPassBack.relaysIn, 0: true };
     delete relaysIn[10];
     const snapshotPortal: PortalContent = {
@@ -6883,7 +6882,7 @@ test(
         zeroSent1: 'stale-attempt',
       },
     });
-    const snapshotPortal = portalWithRelay1(makeSynthPortal(), '00');
+    const snapshotPortal = portalWithRelay(1, makeSynthPortal(), '00');
     const opId = crypto.randomUUID();
     const fence = new Date(Date.now() + 60_000);
     await createPreflightOperation(store, {
@@ -6994,7 +6993,8 @@ test(
       }
       await editResidentName(store, GATE_PHONE, '101', 'ALICE A5');
       await setPrefs(store, GATE_PHONE, { gateConfig: { antiPassBack: 'Y' } });
-      const portalBefore = portalWithRelay1(
+      const portalBefore = portalWithRelay(
+        1,
         {
           ...makeSynthPortal(),
           systemInfo: { ...makeSynthPortal().systemInfo, antiPassBackEnabled: false },
@@ -7152,7 +7152,8 @@ test(
       tracker: { enabled: true, tracker1: true, tracker2: false, prevTime1: '5' },
     });
     await editResidentName(store, GATE_PHONE, '101', 'ALICE A11');
-    const portalBefore = portalWithRelay1(
+    const portalBefore = portalWithRelay(
+      1,
       makeSynthPortal({ trackerEnabled: true, tracker1Enabled: true }),
       '00',
     );
@@ -7215,9 +7216,9 @@ test(
 test(
   'M-3 Scenario 2 over DK Cloud: enable -> send -> off -> send -> later gate 0 has no unsent change',
   withStore(async (store) => {
-    const baseFiles = synthFiles({ relay1Time: '5' });
+    const baseFiles = synthFiles({ relay2Time: '5' });
     const gate = await seedCloudGate(store, baseFiles);
-    const zeroFiles = synthFiles({ relay1Time: '0' });
+    const zeroFiles = synthFiles({ relay2Time: '0' });
 
     const runSend = async (
       portalBefore: PortalContent,
@@ -7281,17 +7282,17 @@ test(
       });
     };
 
-    // Enable Tracker 1 and send (first send with no prior verified Tracker needs forceOverwrite).
+    // Enable Tracker 2 and send (first send with no prior verified Tracker needs forceOverwrite).
     const onSwitch = await reconcileTrackerOnSwitch(
       store,
       GATE_PHONE,
-      { enabled: true, tracker1: true, tracker2: false },
+      { enabled: true, tracker1: false, tracker2: true },
       CLOUD_CAPS,
     );
     await setPrefs(store, GATE_PHONE, { tracker: onSwitch.tracker });
     await runSend(
-      portalWithRelay1(makeSynthPortal({ trackerEnabled: true, tracker1Enabled: false }), '05'),
-      portalWithRelay1(makeSynthPortal({ trackerEnabled: true, tracker1Enabled: true }), '00'),
+      portalWithRelay(2, makeSynthPortal({ trackerEnabled: true, tracker2Enabled: false }), '05'),
+      portalWithRelay(2, makeSynthPortal({ trackerEnabled: true, tracker2Enabled: true }), '00'),
       zeroFiles,
       true,
     );
@@ -7304,8 +7305,8 @@ test(
     );
     await setPrefs(store, GATE_PHONE, { tracker: offSwitch.tracker });
     await runSend(
-      portalWithRelay1(makeSynthPortal({ trackerEnabled: true, tracker1Enabled: true }), '00'),
-      portalWithRelay1(makeSynthPortal({ trackerEnabled: false, tracker1Enabled: false }), '05'),
+      portalWithRelay(2, makeSynthPortal({ trackerEnabled: true, tracker2Enabled: true }), '00'),
+      portalWithRelay(2, makeSynthPortal({ trackerEnabled: false, tracker2Enabled: false }), '05'),
       baseFiles,
     );
     // Later gate pull reading '0' leaves no unsent change.
@@ -7360,7 +7361,7 @@ test(
       workingFiles: fiveFiles,
       snapshot: {
         reason: 'pre_apply',
-        projection: portalWithRelay1(makeSynthPortal(), '00'),
+        projection: portalWithRelay(1, makeSynthPortal(), '00'),
       },
     });
     await markTransmitPending(store, opId, { accountFenceUntil: fence });
@@ -7403,8 +7404,8 @@ test(
 test(
   'M-3 Scenario 8: starting from no Tracker pref, enable over 5 -> verified send -> revert hides tracker and resolves target source as proven',
   withStore(async (store) => {
-    const baseFiles = synthFiles({ relay1Time: '5' });
-    const zeroFiles = synthFiles({ relay1Time: '0' });
+    const baseFiles = synthFiles({ relay2Time: '5' });
+    const zeroFiles = synthFiles({ relay2Time: '0' });
     const gate = await seedCloudGate(store, baseFiles);
     assert.equal((await getPrefs(store, GATE_PHONE)).tracker, undefined);
 
@@ -7440,7 +7441,7 @@ test(
     const [putStatus] = (await putPrefsRoute.handler({
       session,
       gate,
-      body: { tracker: { enabled: true, tracker1: true, tracker2: false } },
+      body: { tracker: { enabled: true, tracker1: false, tracker2: true } },
       params: { phone: GATE_PHONE },
       req: { query: {}, headers: {} } as never,
       reply: {} as never,
@@ -7451,12 +7452,14 @@ test(
     );
     assert.ok(prefsHistory);
 
-    const portalBefore = portalWithRelay1(
-      makeSynthPortal({ trackerEnabled: true, tracker1Enabled: false }),
+    const portalBefore = portalWithRelay(
+      2,
+      makeSynthPortal({ trackerEnabled: true, tracker2Enabled: false }),
       '05',
     );
-    const portalAfter = portalWithRelay1(
-      makeSynthPortal({ trackerEnabled: true, tracker1Enabled: true }),
+    const portalAfter = portalWithRelay(
+      2,
+      makeSynthPortal({ trackerEnabled: true, tracker2Enabled: true }),
       '00',
     );
     await withFakeSidecar(portalBefore, async (url, fake) => {
@@ -7548,11 +7551,11 @@ test(
       live: { enabled: false, tracker1: false, tracker2: false },
     });
     assert.equal(resolved.source, 'proven');
-    assert.deepEqual(resolved.value, { enabled: true, tracker1: true, tracker2: false });
+    assert.deepEqual(resolved.value, { enabled: true, tracker1: false, tracker2: true });
     const baseAfter = must(await readBaseFiles(store, GATE_PHONE));
-    assert.equal(must(baseAfter.files['names.bin'])[0x04], 0);
+    assert.equal(must(baseAfter.files['names.bin'])[0x05], 0);
     const preparedAfter = await prepareSend(store, GATE_PHONE);
-    assert.equal(must(preparedAfter.files['names.bin'])[0x04], 5);
+    assert.equal(must(preparedAfter.files['names.bin'])[0x05], 5);
     const status = await cacheStatus(store, GATE_PHONE);
     assert.equal(status.edited, true, JSON.stringify(status));
   }),
@@ -7565,7 +7568,8 @@ test(
     const eightFiles = synthFiles({ relay1Time: '8' });
     const gate = await seedCloudGate(store, zeroFiles);
     await editResidentName(store, GATE_PHONE, '101', 'ALICE A10');
-    const portalBefore = portalWithRelay1(
+    const portalBefore = portalWithRelay(
+      1,
       makeSynthPortal({ trackerEnabled: false, tracker1Enabled: false }),
       '00',
     );
@@ -7735,7 +7739,8 @@ for (const targetKind of ['saved_zero', 'proven_on'] as const) {
         );
       }
       await editResidentName(store, GATE_PHONE, '101', 'ALICE A10');
-      const portalBefore = portalWithRelay1(
+      const portalBefore = portalWithRelay(
+        1,
         makeSynthPortal({ trackerEnabled: true, tracker1Enabled: true }),
         '00',
       );

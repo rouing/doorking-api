@@ -61,7 +61,6 @@ import type {
   StagedResidentInput,
   StagedVendorInput,
   SystemInfoUpdate,
-  TrackerRange,
   Vendor,
   VendorBeforeState,
 } from './cloud-wire.ts';
@@ -342,6 +341,20 @@ const absentEditBlocker = (setting: string, change?: SendChange): SendBlocker =>
   ...(change ? { change } : {}),
   message: `${setting} isn't on DK Cloud for this gate. Undo this change to send the rest.`,
 });
+
+/** Compares `''` (unset) or zero-padded `HH:MM` values, whose string order is time order. */
+function isMidnightCrossingWindow(begin: string, end: string): boolean {
+  return begin !== '' && end !== '' && end < begin;
+}
+
+function midnightWindowBlocker(key: string): SendBlocker {
+  const label = FIELD_BY_KEY.get(key)?.name ?? key;
+  return {
+    source: 'dk_cloud',
+    code: 'SEND_UNSUPPORTED_DK_CLOUD',
+    message: `${label}: DK Cloud cannot save a time window that crosses midnight.`,
+  };
+}
 
 const apbLabelsBlocker = (): SendBlocker => ({
   source: 'dk_cloud',
@@ -1782,36 +1795,46 @@ function collectSettingBlockers(
     trackerTarget !== undefined ? trackerTarget : (working.tracker ?? prevTracker);
   const effectiveTracker = rawEffectiveTracker ? canonicalTrackerIntent(rawEffectiveTracker) : null;
   const noVerifiedTracker = base.tracker === null;
+  const missingTrackerControls =
+    portal !== null &&
+    portal.systemInfo.trackerEnabled &&
+    (!portal.relaysConfig.tracker1Available || !portal.relaysConfig.tracker2Available);
+  if (missingTrackerControls) {
+    out.push({
+      source: 'dk_cloud',
+      code: 'SEND_UNSUPPORTED_DK_CLOUD',
+      message: "Tracker switches aren't available in DK Cloud. Disable DK Cloud and send directly.",
+    });
+  }
   if (effectiveTracker !== null) {
-    if (portal && portal.systemInfo.trackerEnabled && effectiveTracker.enabled) {
-      const childChecks: ReadonlyArray<{
-        label: string;
-        available: boolean;
-        current: boolean;
-        target: boolean;
-      }> = [
-        {
-          label: 'Tracker 1',
-          available: portal.relaysConfig.tracker1Available,
-          current: portal.relaysConfig.tracker1Enabled,
-          target: effectiveTracker.tracker1,
-        },
-        {
-          label: 'Tracker 2',
-          available: portal.relaysConfig.tracker2Available,
-          current: portal.relaysConfig.tracker2Enabled,
-          target: effectiveTracker.tracker2,
-        },
-      ];
-      for (const child of childChecks) {
-        if (child.current !== child.target && !child.available) {
-          out.push({
-            source: 'dk_cloud',
-            code: 'SEND_UNSUPPORTED_DK_CLOUD',
-            message: `${child.label} can't be changed because its switch isn't available in DK Cloud. Disable DK Cloud and send directly.`,
-          });
-        }
+    if (portal && !missingTrackerControls) {
+      const portalTracker = portalTrackerOf(portal);
+      if (portalTracker.tracker1 !== effectiveTracker.tracker1) {
+        out.push({
+          source: 'dk_cloud',
+          code: 'SEND_UNSUPPORTED_DK_CLOUD',
+          message:
+            "Tracker 1 is set differently on DoorKing's website. DK Cloud cannot switch it. Correct it there, then send again.",
+        });
       }
+      if (portalTracker.tracker2 && effectiveTracker.enabled && !effectiveTracker.tracker2) {
+        out.push({
+          source: 'dk_cloud',
+          code: 'SEND_UNSUPPORTED_DK_CLOUD',
+          message: 'Turn Tracker off completely in Gate Config, then send again.',
+        });
+      }
+    }
+    if (
+      effectiveTracker.enabled &&
+      effectiveTracker.tracker2 &&
+      (working.settings.relay2Time ?? '0') !== '0'
+    ) {
+      out.push({
+        source: 'dk_cloud',
+        code: 'SEND_UNSUPPORTED_DK_CLOUD',
+        message: 'Turn Tracker 2 on in Gate Config, then send again.',
+      });
     }
     const trackerRanges: ReadonlyArray<{
       min: number;
@@ -1841,9 +1864,8 @@ function collectSettingBlockers(
     for (const range of trackerRanges) {
       const baseUsed = usedExpansionRelays(base.settings, range.min, range.max);
       const workUsed = usedExpansionRelays(working.settings, range.min, range.max);
-      const baseBad =
-        !range.targetOn && baseUsed.length > 0 && (prevTracker === null || !range.prevOn);
       const workBad = !range.targetOn && workUsed.length > 0;
+      const baseBad = workBad && baseUsed.length > 0 && !range.prevOn;
       const blocker = classifyBlocker(
         baseBad,
         workBad,
@@ -3003,37 +3025,20 @@ function buildFacilityCodesStep(
 
 /**
  * Builds `expectedBefore` for `update_relays`: always omits derived `holdOpen`
- * indicators on every relay row; omits Tracker availability and child flags when hidden
- * behind `trackerEnabled === false`.
+ * indicators on every relay row and sends the full modelled relay/Tracker state.
  */
-function toRelaysExpectedBefore(
-  cfg: PortalContent['relaysConfig'],
-  opts?: { omitAvailability?: boolean; omitChildFlags?: boolean; omitTimes?: readonly number[] },
-): RelaysExpectedBefore {
-  const omitAvail = opts?.omitAvailability === true;
-  const omitChildren = opts?.omitChildFlags === true;
-  const omitTimes = new Set(opts?.omitTimes ?? []);
+function toRelaysExpectedBefore(cfg: PortalContent['relaysConfig']): RelaysExpectedBefore {
   return {
-    relays: cfg.relays
-      .filter((r) => (!omitAvail && !omitChildren) || r.index <= 2)
-      .map((r) => ({
-        index: r.index,
-        header: r.header,
-        description: r.description,
-        ...(!omitTimes.has(r.index) ? { time: r.time } : {}),
-      })),
-    ...(!omitAvail
-      ? {
-          tracker1Available: cfg.tracker1Available,
-          tracker2Available: cfg.tracker2Available,
-        }
-      : {}),
-    ...(!omitChildren
-      ? {
-          tracker1Enabled: cfg.tracker1Enabled,
-          tracker2Enabled: cfg.tracker2Enabled,
-        }
-      : {}),
+    relays: cfg.relays.map((r) => ({
+      index: r.index,
+      header: r.header,
+      description: r.description,
+      time: r.time,
+    })),
+    tracker1Available: cfg.tracker1Available,
+    tracker2Available: cfg.tracker2Available,
+    tracker1Enabled: cfg.tracker1Enabled,
+    tracker2Enabled: cfg.tracker2Enabled,
   };
 }
 
@@ -3349,9 +3354,11 @@ function applyStep(portal: PortalContent, step: CloudStep, dir?: ReplayDirectory
       }
       if (step.options?.tracker2Enabled !== undefined) {
         const next = step.options.tracker2Enabled;
-        if (next && !t2Prev) {
+        if (next) {
           ensureExpansionRelays(nextCfg.relays, 3, 10);
-        } else if (!next && t2Prev) {
+          const relay2 = nextCfg.relays.find((r) => r.index === 2);
+          if (relay2) relay2.time = '00';
+        } else if (t2Prev) {
           nextCfg.relays = nextCfg.relays.filter((r) => r.index < 3 || r.index > 10);
         }
         nextCfg.tracker2Enabled = next;
@@ -4248,6 +4255,16 @@ export function validatePlannedSteps(
         ) {
           out.push(gateBlocker('CLOUD_APB_EXCLUSIVE', 'both APB Re-Sync All and Re-Sync List'));
         }
+        if (
+          (step.kind === 'update_hold_open' || step.kind === 'update_security_level') &&
+          keys.length >= 2 &&
+          isMidnightCrossingWindow(
+            nextSettings[keys[0] ?? ''] ?? '',
+            nextSettings[keys[1] ?? ''] ?? '',
+          )
+        ) {
+          out.push(midnightWindowBlocker(keys[1] ?? ''));
+        }
       }
     }
     runningPortal = nextPortal;
@@ -4342,15 +4359,38 @@ export function planCloudSteps(
     runningPortal = applyStepToPortal(runningPortal, step);
   }
 
-  // 5: Tracker enable-only steps before every relay-bearing step (TZ4 included).
-  // While master Tracker is off, child flags are unknown — turning master on sets both explicitly.
+  // 5: Tracker 2 enable before every relay-bearing step (TZ4 included).
+  // Any relay 0/1 strike-time edits run first against the pre-switch relay state.
   const turningMasterOff =
     targetTracker !== null && runningPortal.systemInfo.trackerEnabled && !targetTracker.enabled;
   const turningMasterOn =
     targetTracker !== null && !runningPortal.systemInfo.trackerEnabled && targetTracker.enabled;
-  let trackerToggled = false;
-  let childrenWereHidden = false;
-  if (turningMasterOn && targetTracker !== null) {
+  const turningTracker2On =
+    targetTracker !== null &&
+    targetTracker.enabled &&
+    targetTracker.tracker2 &&
+    !portalTrackerOf(runningPortal).tracker2;
+  const pushRelayTimes = (relays: readonly number[]): void => {
+    const edits = relays
+      .filter((relay) =>
+        settingDiffersOnPortal(`relay${relay}Time`, working.settings, runningPortal, vocab),
+      )
+      .map((relay) => ({
+        index: relay,
+        time: (working.settings[`relay${relay}Time`] ?? '').padStart(2, '0'),
+      }));
+    if (edits.length === 0) return;
+    const step: CloudStep = {
+      stepId: nextId('relays_time'),
+      kind: 'update_relays',
+      relays: edits,
+      expectedBefore: toRelaysExpectedBefore(runningPortal.relaysConfig),
+    };
+    steps.push(step);
+    runningPortal = applyStepToPortal(runningPortal, step);
+  };
+  if (turningTracker2On) pushRelayTimes([0, 1]);
+  if (turningMasterOn) {
     const step: CloudStep = {
       stepId: nextId('sys_tracker'),
       kind: 'update_system_info',
@@ -4359,79 +4399,18 @@ export function planCloudSteps(
     };
     steps.push(step);
     runningPortal = applyStepToPortal(runningPortal, step);
-    trackerToggled = true;
-    childrenWereHidden = true;
   }
-  if (childrenWereHidden && targetTracker !== null) {
-    const wantR1 = (working.settings.relay1Time ?? '0').padStart(2, '0');
-    const wantR2 = (working.settings.relay2Time ?? '0').padStart(2, '0');
+  if (turningTracker2On) {
     const step: CloudStep = {
       stepId: nextId('relays_tracker'),
       kind: 'update_relays',
-      relays: [
-        { index: 1, time: wantR1 },
-        { index: 2, time: wantR2 },
-      ],
-      options: { tracker1Enabled: targetTracker.tracker1, tracker2Enabled: targetTracker.tracker2 },
-      expectedBefore: toRelaysExpectedBefore(runningPortal.relaysConfig, {
-        omitAvailability: true,
-        omitChildFlags: true,
-        omitTimes: [1, 2],
-      }),
+      relays: [],
+      options: { tracker2Enabled: true },
+      expectedBefore: toRelaysExpectedBefore(runningPortal.relaysConfig),
     };
     steps.push(step);
     runningPortal = applyStepToPortal(runningPortal, step);
-  } else {
-    const t1Enable =
-      targetTracker !== null &&
-      targetTracker.enabled &&
-      targetTracker.tracker1 &&
-      !runningPortal.relaysConfig.tracker1Enabled;
-    const t2Enable =
-      targetTracker !== null &&
-      targetTracker.enabled &&
-      targetTracker.tracker2 &&
-      !runningPortal.relaysConfig.tracker2Enabled;
-    if (t1Enable || t2Enable) {
-      const tOptions: { tracker1Enabled?: boolean; tracker2Enabled?: boolean } = {};
-      const relays: Array<{ index: number; time: string }> = [];
-      const omitTimes: number[] = [];
-      if (t1Enable) {
-        tOptions.tracker1Enabled = true;
-        relays.push({ index: 1, time: (working.settings.relay1Time ?? '0').padStart(2, '0') });
-        omitTimes.push(1);
-      }
-      if (t2Enable) {
-        tOptions.tracker2Enabled = true;
-        relays.push({ index: 2, time: (working.settings.relay2Time ?? '0').padStart(2, '0') });
-        omitTimes.push(2);
-      }
-      const step: CloudStep = {
-        stepId: nextId('relays_tracker'),
-        kind: 'update_relays',
-        relays,
-        options: tOptions,
-        expectedBefore: toRelaysExpectedBefore(runningPortal.relaysConfig, {
-          omitAvailability: trackerToggled,
-          omitTimes,
-        }),
-      };
-      steps.push(step);
-      runningPortal = applyStepToPortal(runningPortal, step);
-      trackerToggled = true;
-    }
   }
-
-  // Any relay 3..18 range toggled in step 5 may appear/disappear on step 6 screens.
-  const step5Ranges = computeToggledTrackerRanges(steps);
-  const tagRanges = <T extends CloudStep>(step: T): T =>
-    step5Ranges.length > 0 &&
-    (step.kind === 'update_hold_open' ||
-      step.kind === 'update_security_level' ||
-      step.kind === 'update_anti_pass_back' ||
-      step.kind === 'update_relay_elevator')
-      ? { ...step, toggledTrackerRanges: step5Ranges }
-      : step;
 
   // 6: Holiday toggle (before TZ4) and every relay-bearing / non-Tracker screen save.
   const holidayPlan = buildHolidayStepConfig(working, portal, vocab);
@@ -4446,7 +4425,7 @@ export function planCloudSteps(
     runningPortal = applyStepToPortal(runningPortal, holidayStep);
   }
   const secSteps = buildSecurityLevelSteps(working, runningPortal, vocab, nextId);
-  steps.push(...secSteps.tz4.map(tagRanges));
+  steps.push(...secSteps.tz4);
   if (!holidayPlan.toggleChanged && holidayPlan.anyChanged) {
     steps.push({
       stepId: nextId('holidays'),
@@ -4457,18 +4436,18 @@ export function planCloudSteps(
   }
   const facilityStep = buildFacilityCodesStep(working, portal, vocab, nextId);
   if (facilityStep) steps.push(facilityStep);
-  steps.push(...buildHoldOpenSteps(working, portal, vocab, nextId).map(tagRanges));
-  steps.push(...secSteps.other.map(tagRanges));
+  steps.push(...buildHoldOpenSteps(working, portal, vocab, nextId));
+  steps.push(...secSteps.other);
   const elevRefStep = buildElevatorRefsStep(working, portal, vocab, nextId);
   if (elevRefStep) steps.push(elevRefStep);
   const relayElevStep = buildRelayElevatorStep(working, portal, vocab, nextId);
-  if (relayElevStep) steps.push(tagRanges(relayElevStep));
+  if (relayElevStep) steps.push(relayElevStep);
   const sysMsgStep = buildSystemMessageStep(working, portal, vocab, nextId);
   if (sysMsgStep) steps.push(sysMsgStep);
   const apbStep = buildAntiPassBackStep(working, portal, nextId, vocab);
-  if (apbStep) steps.push(tagRanges(apbStep));
+  if (apbStep) steps.push(apbStep);
 
-  // 7: Tracker disable-only steps first, then relay strike times (master-off matches board branch).
+  // 7: Master Tracker off (no child checkbox click), then relay strike times when not enabling Tracker 2.
   if (turningMasterOff) {
     const step: CloudStep = {
       stepId: nextId('sys_tracker'),
@@ -4478,55 +4457,8 @@ export function planCloudSteps(
     };
     steps.push(step);
     runningPortal = applyStepToPortal(runningPortal, step);
-    trackerToggled = true;
-  } else {
-    const t1Disable =
-      !childrenWereHidden &&
-      targetTracker !== null &&
-      targetTracker.enabled &&
-      !targetTracker.tracker1 &&
-      runningPortal.relaysConfig.tracker1Enabled;
-    const t2Disable =
-      !childrenWereHidden &&
-      targetTracker !== null &&
-      targetTracker.enabled &&
-      !targetTracker.tracker2 &&
-      runningPortal.relaysConfig.tracker2Enabled;
-    if (t1Disable || t2Disable) {
-      const tOptions: { tracker1Enabled?: boolean; tracker2Enabled?: boolean } = {};
-      if (t1Disable) tOptions.tracker1Enabled = false;
-      if (t2Disable) tOptions.tracker2Enabled = false;
-      const step: CloudStep = {
-        stepId: nextId('relays_tracker'),
-        kind: 'update_relays',
-        relays: [],
-        options: tOptions,
-        expectedBefore: toRelaysExpectedBefore(runningPortal.relaysConfig, {
-          omitAvailability: trackerToggled,
-        }),
-      };
-      steps.push(step);
-      runningPortal = applyStepToPortal(runningPortal, step);
-      trackerToggled = true;
-    }
   }
-  const relayEdits: Array<{ index: number; time: string }> = [];
-  for (const relay of [0, 1, 2] as const) {
-    const key = `relay${relay}Time`;
-    if (settingDiffersOnPortal(key, working.settings, runningPortal, vocab)) {
-      relayEdits.push({ index: relay, time: (working.settings[key] ?? '').padStart(2, '0') });
-    }
-  }
-  if (relayEdits.length > 0) {
-    steps.push({
-      stepId: nextId('relays_time'),
-      kind: 'update_relays',
-      relays: relayEdits,
-      expectedBefore: toRelaysExpectedBefore(runningPortal.relaysConfig, {
-        omitAvailability: trackerToggled,
-      }),
-    });
-  }
+  if (!turningTracker2On) pushRelayTimes([0, 1, 2]);
 
   const writeBlockers = validatePlannedSteps(steps, portal, working, vocab, {
     cardNotesLoaded: options.cardNotesLoaded,
@@ -4733,45 +4665,22 @@ function diffRelaysConfig(
 }
 
 /**
- * Returns every expansion relay range toggled in `stepPlan` (either direction, including
- * master Tracker on/off which can affect both child ranges).
+ * Returns `true` when any step in `stepPlan` switches master Tracker or either
+ * Tracker expansion board flag.
  */
-export function computeToggledTrackerRanges(stepPlan: readonly CloudStep[]): TrackerRange[] {
-  let t1 = false;
-  let t2 = false;
+export function planChangesTracker(stepPlan: readonly CloudStep[]): boolean {
   for (const step of stepPlan) {
     if (step.kind === 'update_system_info' && step.data.trackerEnabled !== undefined) {
-      t1 = true;
-      t2 = true;
-    } else if (step.kind === 'update_relays' && step.options) {
-      if (step.options.tracker1Enabled !== undefined) t1 = true;
-      if (step.options.tracker2Enabled !== undefined) t2 = true;
+      return true;
+    }
+    if (
+      step.kind === 'update_relays' &&
+      (step.options?.tracker1Enabled !== undefined || step.options?.tracker2Enabled !== undefined)
+    ) {
+      return true;
     }
   }
-  const out: TrackerRange[] = [];
-  if (t1) out.push('tracker1');
-  if (t2) out.push('tracker2');
-  return out;
-}
-
-/**
- * Single rule for both directions: returns `true` when `relayKey` (`3..10` for
- * Tracker 2, `11..18` for Tracker 1) falls inside a range toggled by this plan and exists
- * on only one of the two maps. Keys present on both sides remain strictly compared.
- */
-export function isOneSidedTrackerRelayKey(
-  relayKey: string,
-  hasA: boolean,
-  hasB: boolean,
-  toggledRanges: readonly TrackerRange[],
-): boolean {
-  if (hasA === hasB || toggledRanges.length === 0) return false;
-  const idx = Number(relayKey);
-  if (!Number.isInteger(idx)) return false;
-  return (
-    (toggledRanges.includes('tracker2') && idx >= 3 && idx <= 10) ||
-    (toggledRanges.includes('tracker1') && idx >= 11 && idx <= 18)
-  );
+  return false;
 }
 
 function computeRevealedRelayIndices(
@@ -4801,28 +4710,6 @@ function computeRevealedRelayIndices(
   return revealed;
 }
 
-function diffRelayBooleanMap(
-  expMap: Readonly<Record<string, boolean>>,
-  actMap: Readonly<Record<string, boolean>>,
-  toggledRanges: readonly TrackerRange[],
-  path: string,
-  out: string[],
-): void {
-  for (const k of new Set([...Object.keys(expMap), ...Object.keys(actMap)])) {
-    if (
-      isOneSidedTrackerRelayKey(
-        k,
-        Object.hasOwn(expMap, k),
-        Object.hasOwn(actMap, k),
-        toggledRanges,
-      )
-    ) {
-      continue;
-    }
-    deepDiffValue(expMap[k], actMap[k], `${path}.${k}`, out);
-  }
-}
-
 function diffPortalProjection(
   expected: PortalContent,
   actual: PortalContent,
@@ -4841,9 +4728,7 @@ function diffPortalProjection(
       cardChangedCodes.add(normalizeDirectoryCode(step.directoryCode, dirDigits));
     }
   }
-  const toggledRanges = computeToggledTrackerRanges(stepPlan);
   const revealedRelayIndices = computeRevealedRelayIndices(preflightPortal, stepPlan);
-  const hasTrackerToggle = toggledRanges.length > 0;
   const ownerConflicts: CloudConflictItem[] = [];
   const diffs: string[] = [];
   const expMap = toObjectEntries(expected);
@@ -4884,109 +4769,6 @@ function diffPortalProjection(
         diffs,
         bothMastersOff,
       );
-      continue;
-    }
-    // Relay 3..18 controls that appear or disappear after a Tracker toggle are judged
-    // by compareStates against the board, not by exact diffPortalProjection.
-    if (
-      hasTrackerToggle &&
-      key === 'holdOpen' &&
-      expected.holdOpen.length === actual.holdOpen.length
-    ) {
-      if (expected.holdOpen === actual.holdOpen) continue;
-      for (let i = 0; i < expected.holdOpen.length; i++) {
-        const eh = expected.holdOpen[i];
-        const ah = actual.holdOpen[i];
-        if (!eh || !ah || eh === ah) continue;
-        deepDiffValue(eh.slot, ah.slot, `holdOpen[${i}].slot`, diffs);
-        deepDiffValue(eh.beginTime, ah.beginTime, `holdOpen[${i}].beginTime`, diffs);
-        deepDiffValue(eh.endTime, ah.endTime, `holdOpen[${i}].endTime`, diffs);
-        deepDiffValue(eh.days, ah.days, `holdOpen[${i}].days`, diffs);
-        diffRelayBooleanMap(eh.relays, ah.relays, toggledRanges, `holdOpen[${i}].relays`, diffs);
-      }
-      continue;
-    }
-    if (hasTrackerToggle && key === 'securityLevels') {
-      if (expected.securityLevels === actual.securityLevels) continue;
-      for (const sk of new Set([
-        ...Object.keys(expected.securityLevels),
-        ...Object.keys(actual.securityLevels),
-      ])) {
-        const es = expected.securityLevels[sk];
-        const as = actual.securityLevels[sk];
-        if (es === as) continue;
-        if (!es || !as) {
-          diffs.push(`securityLevels.${sk}`);
-          continue;
-        }
-        deepDiffValue(es.level, as.level, `securityLevels.${sk}.level`, diffs);
-        deepDiffValue(es.timeZone, as.timeZone, `securityLevels.${sk}.timeZone`, diffs);
-        deepDiffValue(
-          es.timeZoneLabel,
-          as.timeZoneLabel,
-          `securityLevels.${sk}.timeZoneLabel`,
-          diffs,
-        );
-        deepDiffValue(
-          es.isHolidayMode,
-          as.isHolidayMode,
-          `securityLevels.${sk}.isHolidayMode`,
-          diffs,
-        );
-        deepDiffValue(es.description, as.description, `securityLevels.${sk}.description`, diffs);
-        deepDiffValue(es.beginTime, as.beginTime, `securityLevels.${sk}.beginTime`, diffs);
-        deepDiffValue(es.endTime, as.endTime, `securityLevels.${sk}.endTime`, diffs);
-        deepDiffValue(es.days, as.days, `securityLevels.${sk}.days`, diffs);
-        deepDiffValue(es.floors, as.floors, `securityLevels.${sk}.floors`, diffs);
-        diffRelayBooleanMap(
-          es.relays,
-          as.relays,
-          toggledRanges,
-          `securityLevels.${sk}.relays`,
-          diffs,
-        );
-      }
-      continue;
-    }
-    if (hasTrackerToggle && key === 'relayElevator') {
-      if (expected.relayElevator === actual.relayElevator) continue;
-      const em = expected.relayElevator.matrix;
-      const am = actual.relayElevator.matrix;
-      for (const rk of new Set([...Object.keys(em), ...Object.keys(am)])) {
-        if (
-          isOneSidedTrackerRelayKey(rk, Object.hasOwn(em, rk), Object.hasOwn(am, rk), toggledRanges)
-        ) {
-          continue;
-        }
-        deepDiffValue(em[Number(rk)], am[Number(rk)], `relayElevator.matrix.${rk}`, diffs);
-      }
-      continue;
-    }
-    if (hasTrackerToggle && key === 'antiPassBack') {
-      if (expected.antiPassBack === actual.antiPassBack) continue;
-      const ea = expected.antiPassBack;
-      const aa = actual.antiPassBack;
-      for (const ak of new Set([...Object.keys(ea), ...Object.keys(aa)])) {
-        if (ak === 'relaysIn') {
-          diffRelayBooleanMap(
-            ea.relaysIn,
-            aa.relaysIn,
-            toggledRanges,
-            'antiPassBack.relaysIn',
-            diffs,
-          );
-        } else if (ak === 'relaysOut') {
-          diffRelayBooleanMap(
-            ea.relaysOut,
-            aa.relaysOut,
-            toggledRanges,
-            'antiPassBack.relaysOut',
-            diffs,
-          );
-        } else {
-          deepDiffValue(Reflect.get(ea, ak), Reflect.get(aa, ak), `antiPassBack.${ak}`, diffs);
-        }
-      }
       continue;
     }
     deepDiffValue(expMap.get(key), actMap.get(key), key, diffs);

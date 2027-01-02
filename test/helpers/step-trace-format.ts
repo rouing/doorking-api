@@ -25,10 +25,6 @@ export interface CompactTraceCase<TOwner = unknown, TStep = unknown, TCardNotes 
   after: JsonDiffMap;
   beforeCardNotes?: TCardNotes[];
   afterCardNotes?: TCardNotes[];
-  trackerOffClearsChildren?: boolean;
-  hiddenTracker1Enabled?: boolean;
-  hiddenTracker2Enabled?: boolean;
-  relayControlsFollowTracker?: boolean;
   assumptions: string[];
 }
 
@@ -58,10 +54,6 @@ export interface ExpandedTraceCase<
   after: TBase;
   beforeCardNotes?: TCardNotes[];
   afterCardNotes?: TCardNotes[];
-  trackerOffClearsChildren?: boolean;
-  hiddenTracker1Enabled?: boolean;
-  hiddenTracker2Enabled?: boolean;
-  relayControlsFollowTracker?: boolean;
   assumptions: string[];
 }
 
@@ -237,18 +229,6 @@ export function compactTrace<TBase, TOwner, TStep, TCardNotes>(
   if (expanded.afterCardNotes !== undefined) {
     compacted.afterCardNotes = toJsonValue(expanded.afterCardNotes);
   }
-  if (expanded.trackerOffClearsChildren !== undefined) {
-    compacted.trackerOffClearsChildren = expanded.trackerOffClearsChildren;
-  }
-  if (expanded.hiddenTracker1Enabled !== undefined) {
-    compacted.hiddenTracker1Enabled = expanded.hiddenTracker1Enabled;
-  }
-  if (expanded.hiddenTracker2Enabled !== undefined) {
-    compacted.hiddenTracker2Enabled = expanded.hiddenTracker2Enabled;
-  }
-  if (expanded.relayControlsFollowTracker !== undefined) {
-    compacted.relayControlsFollowTracker = expanded.relayControlsFollowTracker;
-  }
   return compacted;
 }
 
@@ -273,18 +253,6 @@ export function expandTrace<TBase, TOwner, TStep, TCardNotes>(
   }
   if (traceCase.afterCardNotes !== undefined) {
     expanded.afterCardNotes = toJsonValue(traceCase.afterCardNotes);
-  }
-  if (traceCase.trackerOffClearsChildren !== undefined) {
-    expanded.trackerOffClearsChildren = traceCase.trackerOffClearsChildren;
-  }
-  if (traceCase.hiddenTracker1Enabled !== undefined) {
-    expanded.hiddenTracker1Enabled = traceCase.hiddenTracker1Enabled;
-  }
-  if (traceCase.hiddenTracker2Enabled !== undefined) {
-    expanded.hiddenTracker2Enabled = traceCase.hiddenTracker2Enabled;
-  }
-  if (traceCase.relayControlsFollowTracker !== undefined) {
-    expanded.relayControlsFollowTracker = traceCase.relayControlsFollowTracker;
   }
   return expanded;
 }

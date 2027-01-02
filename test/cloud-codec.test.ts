@@ -21,17 +21,16 @@ import {
   cloudPortalSendBlockers,
   cloudSendBlockers,
   compareSettingWithPortal,
-  computeToggledTrackerRanges,
   decodePortalSettings,
   diffDirectoryEntry,
   expectedPortalAfter,
   formatUnassignedCardBlockerMessage,
   inspectSettingWithPortal,
-  isOneSidedTrackerRelayKey,
   mergeCardNotes,
   nextBeforeChainTracker,
   ownersNeedingCardNotes,
   ownersWithKnownCardNotes,
+  planChangesTracker,
   planCloudSteps,
   projectPortalState,
   resolveTrackerTarget,
@@ -43,6 +42,7 @@ import {
 import {
   MAX_PORTAL_SECURITY_LEVEL_LENGTH,
   PORTAL_LABELS,
+  canonicalTrackerIntent,
   dayMaskToPortalDays,
   decodePortalAreaCodeLabel,
   decodePortalMemoryLabel,
@@ -123,62 +123,16 @@ function assertAndApplySteps(initial: PortalContent, steps: readonly CloudStep[]
   let current = structuredClone(initial);
   for (const step of steps) {
     if (step.kind === 'update_relays') {
-      const exp = step.expectedBefore;
-      if (exp.tracker1Enabled !== undefined) {
-        assert.equal(current.relaysConfig.tracker1Enabled, exp.tracker1Enabled, step.stepId);
-      }
-      if (exp.tracker2Enabled !== undefined) {
-        assert.equal(current.relaysConfig.tracker2Enabled, exp.tracker2Enabled, step.stepId);
-      }
-      const stripHoldOpen = (r: PortalContent['relaysConfig']['relays'][number]) => ({
-        index: r.index,
-        header: r.header,
-        description: r.description,
-        time: r.time,
-      });
-      const hasFull =
-        exp.tracker1Available !== undefined &&
-        exp.tracker2Available !== undefined &&
-        exp.tracker1Enabled !== undefined &&
-        exp.tracker2Enabled !== undefined;
-      if (exp.tracker1Available !== undefined) {
-        assert.equal(current.relaysConfig.tracker1Available, exp.tracker1Available, step.stepId);
-      }
-      if (exp.tracker2Available !== undefined) {
-        assert.equal(current.relaysConfig.tracker2Available, exp.tracker2Available, step.stepId);
-      }
-      const matchRelay = (
-        actual: PortalContent['relaysConfig']['relays'][number],
-        listed: RelaysExpectedBefore['relays'][number],
-      ) => {
-        const stripped = stripHoldOpen(actual);
-        if (listed.time === undefined) {
-          return {
-            index: stripped.index,
-            header: stripped.header,
-            description: stripped.description,
-          };
-        }
-        return stripped;
+      const actual: RelaysExpectedBefore = {
+        ...current.relaysConfig,
+        relays: current.relaysConfig.relays.map(({ index, header, description, time }) => ({
+          index,
+          header,
+          description,
+          time,
+        })),
       };
-      if (hasFull) {
-        assert.equal(current.relaysConfig.relays.length, exp.relays.length, step.stepId);
-        for (let i = 0; i < exp.relays.length; i++) {
-          const actual = current.relaysConfig.relays[i];
-          const listed = exp.relays[i];
-          assert.ok(actual && listed, step.stepId);
-          assert.deepEqual(matchRelay(actual, listed), listed, `${step.stepId}: relay ${i}`);
-        }
-      } else {
-        for (const listed of exp.relays) {
-          const actual = current.relaysConfig.relays.find((r) => r.index === listed.index);
-          assert.deepEqual(
-            actual ? matchRelay(actual, listed) : undefined,
-            listed,
-            `${step.stepId}: relay ${listed.index}`,
-          );
-        }
-      }
+      assert.deepEqual(actual, step.expectedBefore, step.stepId);
     } else if (step.kind === 'update_system_info') {
       assert.deepEqual(current.systemInfo, step.expectedBefore, step.stepId);
     } else if (step.kind === 'update_holidays') {
@@ -1402,17 +1356,21 @@ test('external entry code change is not hidden by a card step', () => {
 
 test('Tracker on and off plan against hidden controls', () => {
   const bBufs = makeEmptyBuffers(255);
-  const wBufs = applyBoardSettings(bBufs, { relay1Time: '12', talkTime: '2:00' });
+  const wBufs = applyBoardSettings(cloneBuffers(bBufs), {
+    relay1Time: '12',
+    relay2Time: '0',
+    talkTime: '2:00',
+  });
 
-  // Turning Tracker master + Tracker 1 ON from hidden controls (tracker1Available: false).
+  // Turning Tracker master + Tracker 2 ON from hidden controls (tracker2Available: false).
   const baseOff = projectBoardToCloudState(bBufs, decodeBoard(bBufs), {
     tracker: { enabled: false, tracker1: false, tracker2: false },
   });
   const workOn = projectBoardToCloudState(wBufs, decodeBoard(wBufs), {
-    tracker: { enabled: true, tracker1: true, tracker2: false },
+    tracker: { enabled: true, tracker1: false, tracker2: true },
   });
   const portalOff = makeLivePortal({ trackerEnabled: false });
-  assert.equal(portalOff.relaysConfig.tracker1Available, false);
+  assert.equal(portalOff.relaysConfig.tracker2Available, false);
   assert.equal(portalOff.relaysConfig.relays.length, 3);
 
   const planOn = planCloudSteps(baseOff, workOn, portalOff, {
@@ -1421,9 +1379,12 @@ test('Tracker on and off plan against hidden controls', () => {
   });
   assert.deepEqual(planOn.blockers, []);
 
-  // Tracker steps run LAST (after talkTime sys_info save).
+  // Relay 1 time runs BEFORE sys_tracker and relays_tracker; talkTime runs first.
   const iTalk = planOn.steps.findIndex(
     (s) => s.kind === 'update_system_info' && s.data.talkTime === '2:00',
+  );
+  const iRelaysTime = planOn.steps.findIndex(
+    (s) => s.kind === 'update_relays' && s.options === undefined,
   );
   const iSysTracker = planOn.steps.findIndex(
     (s) => s.kind === 'update_system_info' && s.data.trackerEnabled === true,
@@ -1431,21 +1392,17 @@ test('Tracker on and off plan against hidden controls', () => {
   const iRelaysTracker = planOn.steps.findIndex(
     (s) => s.kind === 'update_relays' && s.options !== undefined,
   );
-  assert.ok(iTalk < iSysTracker && iSysTracker < iRelaysTracker);
+  assert.ok(iTalk < iRelaysTime && iRelaysTime < iSysTracker && iSysTracker < iRelaysTracker);
 
-  // BB-5: relays_tracker carries explicit wanted relay 1/2 times and omits them from expectedBefore.
+  // relays_tracker carries empty relays[] and full modelled expectedBefore (no tracker1Enabled).
   const trackerStep = planOn.steps[iRelaysTracker];
   assert.ok(trackerStep && trackerStep.kind === 'update_relays');
-  assert.equal('tracker1Available' in trackerStep.expectedBefore, false);
-  assert.equal('tracker2Available' in trackerStep.expectedBefore, false);
-  assert.equal('tracker1Enabled' in trackerStep.expectedBefore, false);
-  assert.equal('tracker2Enabled' in trackerStep.expectedBefore, false);
-  assert.deepEqual(trackerStep.relays, [
-    { index: 1, time: '12' },
-    { index: 2, time: '08' },
-  ]);
-  const r1Before = trackerStep.expectedBefore.relays.find((r) => r.index === 1);
-  assert.equal(r1Before !== undefined && 'time' in r1Before, false);
+  assert.deepEqual(trackerStep.options, { tracker2Enabled: true });
+  assert.deepEqual(trackerStep.relays, []);
+  assert.equal(trackerStep.expectedBefore.tracker1Available, true);
+  assert.equal(trackerStep.expectedBefore.tracker2Available, true);
+  assert.equal(trackerStep.expectedBefore.tracker1Enabled, false);
+  assert.equal(trackerStep.expectedBefore.tracker2Enabled, false);
   assert.deepEqual(
     trackerStep.expectedBefore.relays.map((r) => r.index),
     [0, 1, 2],
@@ -1453,16 +1410,17 @@ test('Tracker on and off plan against hidden controls', () => {
 
   const afterOn = assertAndApplySteps(portalOff, planOn.steps);
   assert.equal(afterOn.systemInfo.trackerEnabled, true);
-  assert.equal(afterOn.relaysConfig.tracker1Enabled, true);
+  assert.equal(afterOn.relaysConfig.tracker2Enabled, true);
   assert.equal(afterOn.relaysConfig.relays.find((r) => r.index === 1)?.time, '12');
+  assert.equal(afterOn.relaysConfig.relays.find((r) => r.index === 2)?.time, '00');
   assert.deepEqual(
     verifyPostApplyIntent(workOn, afterOn, { blankLevel: '1', vocab: CAPTURED_VOCAB }),
     { ok: true, conflicts: [] },
   );
 
-  // Turning Tracker master OFF skips the Tracker 1/2 step.
+  // Turning Tracker master OFF skips the child checkbox step.
   const baseOn = projectBoardToCloudState(wBufs, decodeBoard(wBufs), {
-    tracker: { enabled: true, tracker1: true, tracker2: false },
+    tracker: { enabled: true, tracker1: false, tracker2: true },
   });
   const workOff = projectBoardToCloudState(wBufs, decodeBoard(wBufs), {
     tracker: { enabled: false, tracker1: false, tracker2: false },
@@ -1478,8 +1436,8 @@ test('Tracker on and off plan against hidden controls', () => {
   );
   const afterOff = assertAndApplySteps(afterOn, planOff.steps);
   assert.equal(afterOff.systemInfo.trackerEnabled, false);
-  assert.equal(afterOff.relaysConfig.tracker1Available, false);
-  assert.equal(afterOff.relaysConfig.tracker1Enabled, false);
+  assert.equal(afterOff.relaysConfig.tracker2Available, false);
+  assert.equal(afterOff.relaysConfig.tracker2Enabled, false);
   assert.deepEqual(
     verifyPostApplyIntent(workOff, afterOff, { blankLevel: '1', vocab: CAPTURED_VOCAB }),
     { ok: true, conflicts: [] },
@@ -1789,12 +1747,19 @@ test('Tracker combinations: every overwrite resolves cleanly or refuses before w
     for (const live of allRaw) {
       const label = `saved=${JSON.stringify(saved)} live=${JSON.stringify(live)}`;
       const base = projectBoardToCloudState(bBufs, decodeBoard(bBufs));
-      const working = projectBoardToCloudState(wBufs, decodeBoard(wBufs), { tracker: saved });
+      const workBufs =
+        saved.enabled && saved.tracker2
+          ? applyBoardSettings(cloneBuffers(wBufs), { relay2Time: '0' })
+          : wBufs;
+      const working = projectBoardToCloudState(workBufs, decodeBoard(workBufs), { tracker: saved });
       const portal = makeLivePortal({
         trackerEnabled: live.enabled,
         tracker1Enabled: live.tracker1,
         tracker2Enabled: live.tracker2,
       });
+      if (live.enabled && live.tracker2 && portal.relaysConfig.relays[2]) {
+        portal.relaysConfig.relays[2].time = '00';
+      }
       const conflict = checkPortalConflicts({
         base,
         working,
@@ -1813,11 +1778,38 @@ test('Tracker combinations: every overwrite resolves cleanly or refuses before w
         );
       }
 
+      const csSaved = canonicalTrackerIntent(saved);
+      const csLive = canonicalTrackerIntent(live);
       const plan = planCloudSteps(base, working, portal, {
         blankLevel: '1',
         vocab: CAPTURED_VOCAB,
         trackerTarget: working.tracker,
       });
+      const expectT1Mismatch = csLive.tracker1 !== csSaved.tracker1;
+      const expectSingleOff = csLive.tracker2 && csSaved.enabled && !csSaved.tracker2;
+      if (expectT1Mismatch || expectSingleOff) {
+        assert.ok(plan.blockers.length > 0, `${label}: expected refusal`);
+        if (expectT1Mismatch) {
+          assert.ok(
+            plan.blockers.some(
+              (b) =>
+                b.message ===
+                "Tracker 1 is set differently on DoorKing's website. DK Cloud cannot switch it. Correct it there, then send again.",
+            ),
+            `${label}: expected Tracker 1 mismatch refusal`,
+          );
+        }
+        if (expectSingleOff) {
+          assert.ok(
+            plan.blockers.some(
+              (b) => b.message === 'Turn Tracker off completely in Gate Config, then send again.',
+            ),
+            `${label}: expected single-board off refusal`,
+          );
+        }
+        assert.deepEqual(plan.steps, [], `${label}: must not emit steps when refused`);
+        continue;
+      }
       assert.deepEqual(plan.blockers, [], `${label}: unexpected blockers`);
       if (sameTrackerIntent(saved, live)) {
         assert.deepEqual(plan.steps, [], `${label}: expected no steps when already equal`);
@@ -1849,7 +1841,8 @@ test('Tracker combinations: every overwrite resolves cleanly or refuses before w
     }
   }
 
-  // With master Tracker ON, a child difference whose switch is unavailable must be refused before writing.
+  // With master Tracker ON, either child switch being unavailable is refused with one clear
+  // message before writing, for any target including an unchanged one.
   const boolPairs: ReadonlyArray<readonly [boolean, boolean]> = [
     [false, false],
     [false, true],
@@ -1861,7 +1854,10 @@ test('Tracker combinations: every overwrite resolves cleanly or refuses before w
       for (const [want1, want2] of boolPairs) {
         const label = `avail=(${t1Avail},${t2Avail}) live=(${live1},${live2}) want=(${want1},${want2})`;
         const base = projectBoardToCloudState(bBufs, decodeBoard(bBufs));
-        const working = projectBoardToCloudState(wBufs, decodeBoard(wBufs), {
+        const workBufs = want2
+          ? applyBoardSettings(cloneBuffers(wBufs), { relay2Time: '0' })
+          : wBufs;
+        const working = projectBoardToCloudState(workBufs, decodeBoard(workBufs), {
           tracker: { enabled: true, tracker1: want1, tracker2: want2 },
         });
         const portal = makeLivePortal({
@@ -1871,7 +1867,9 @@ test('Tracker combinations: every overwrite resolves cleanly or refuses before w
         });
         portal.relaysConfig.tracker1Available = t1Avail;
         portal.relaysConfig.tracker2Available = t2Avail;
-        const blocked = (live1 !== want1 && !t1Avail) || (live2 !== want2 && !t2Avail);
+        const missingBlocked = !t1Avail || !t2Avail;
+        const t1Blocked = !missingBlocked && live1 !== want1;
+        const singleOffBlocked = !missingBlocked && live2 && !want2;
         const blockers = cloudPortalSendBlockers(
           base,
           working,
@@ -1884,13 +1882,13 @@ test('Tracker combinations: every overwrite resolves cleanly or refuses before w
           vocab: CAPTURED_VOCAB,
           trackerTarget: working.tracker,
         });
-        if (blocked) {
-          assert.ok(blockers.length > 0, `${label}: expected blocker`);
-          assert.ok(
-            blockers.some((b) => /isn't available in DK Cloud/i.test(b.message)),
-            `${label}: expected plain availability message`,
-          );
+        if (missingBlocked) {
+          assert.equal(blockers.length, 1, `${label}: expected single missing-controls blocker`);
+          assert.match(blockers[0]?.message ?? '', /aren't available in DK Cloud/i, label);
           assert.deepEqual(plan.steps, [], `${label}: must not emit steps when blocked`);
+        } else if (t1Blocked || singleOffBlocked) {
+          assert.ok(blockers.length > 0, `${label}: expected refusal`);
+          assert.deepEqual(plan.steps, [], `${label}: must not emit steps when refused`);
         } else {
           assert.deepEqual(blockers, [], `${label}: unexpected blocker`);
           const after = assertAndApplySteps(portal, plan.steps);
@@ -2003,10 +2001,10 @@ test('Tracker-only edit on a matching portal plans full', () => {
   assert.deepEqual(plan.blockers, []);
   assert.equal(plan.portalMatchesBase, true);
   assert.equal(plan.transferMode, 'full');
-  // AA-10: turning master Tracker on sets both hidden child flags explicitly.
-  assert.equal(plan.steps.length, 2);
+  // Master-only target from Master off emits only update_system_info { trackerEnabled: true }.
+  assert.equal(plan.steps.length, 1);
   assert.equal(plan.steps[0]?.kind, 'update_system_info');
-  assert.equal(plan.steps[1]?.kind, 'update_relays');
+  assert.equal(planChangesTracker(plan.steps), true);
 
   // If the portal already drifted away from lastVerifiedTracker, mode switches to full.
   const driftedPortal = makeLivePortal({
@@ -2189,6 +2187,12 @@ test('property: applying planned steps yields zero replan steps; hazards always 
 
   // Clean trials built strictly from encoded board bytes + independent live portal shapes.
   // Covers levels 00, 01, and none (0xFF on non-MemPLUS), default blanks, out-of-order cards, and 48-char messages.
+  const trackerTransitions = new Set<string>();
+  const trackerTargets: readonly TrackerIntent[] = [
+    { enabled: false, tracker1: false, tracker2: false },
+    { enabled: true, tracker1: false, tracker2: false },
+    { enabled: true, tracker1: false, tracker2: true },
+  ];
   for (let trial = 0; trial < 30; trial++) {
     const nonMemPlus = trial % 3 === 0;
     const blankLevel = nonMemPlus ? '0' : '1';
@@ -2225,7 +2229,7 @@ test('property: applying planned steps yields zero replan steps; hazards always 
       cards: [202],
     });
     const portal = makeLivePortal({
-      trackerEnabled: nextInt(2) === 0,
+      trackerEnabled: Math.floor(trial / 3) % 2 === 0,
       overrides: {
         residents: [
           makePortalResident({
@@ -2330,16 +2334,16 @@ test('property: applying planned steps yields zero replan steps; hazards always 
       tracker1: portal.relaysConfig.tracker1Enabled,
       tracker2: portal.relaysConfig.tracker2Enabled,
     };
-    const nextEnabled = nextInt(2) === 0;
-    const workTracker = {
-      enabled: nextEnabled,
-      tracker1: nextEnabled && nextInt(2) === 0,
-      tracker2: nextEnabled && nextInt(2) === 0,
-    };
+    const workTracker = trackerTargets[Math.floor(trial / 3) % trackerTargets.length];
+    assert.ok(workTracker);
+    trackerTransitions.add(JSON.stringify([baseTracker, workTracker]));
+    const sentWork = workTracker.tracker2
+      ? applyBoardSettings(editedWork, { relay2Time: '0' })
+      : editedWork;
     const base = projectBoardToCloudState(baseBufs, decodeBoard(baseBufs), {
       tracker: baseTracker,
     });
-    const working = projectBoardToCloudState(editedWork, decodeBoard(editedWork), {
+    const working = projectBoardToCloudState(sentWork, decodeBoard(sentWork), {
       tracker: workTracker,
     });
 
@@ -2365,6 +2369,7 @@ test('property: applying planned steps yields zero replan steps; hazards always 
     assert.deepEqual(replan.steps, [], `trial ${trial} replan steps`);
     assert.equal(replan.portalMatchesBase, true, `trial ${trial} replan portalMatchesBase`);
   }
+  assert.equal(trackerTransitions.size, 6, 'every Master on/off start must meet every target');
 
   // Hazard trials: floors, unassigned cards, absent controls, unreadable values, drift,
   // and unset (0xFF) access on a MemPLUS board MUST produce a refusal or conflict.
@@ -2768,14 +2773,14 @@ test('U-5: default blank delete, refill, remove-code, and real access edits on b
 test('U-8: turning Tracker off while relays 3-18 are in use is refused before writing', () => {
   const bBufs = applyBoardSettings(makeEmptyBuffers(255), { holdOpenRelay5: '10000000' });
   const base = projectBoardToCloudState(bBufs, decodeBoard(bBufs), {
-    tracker: { enabled: true, tracker1: true, tracker2: true },
+    tracker: { enabled: true, tracker1: false, tracker2: true },
   });
   const work = projectBoardToCloudState(bBufs, decodeBoard(bBufs), {
     tracker: { enabled: false, tracker1: false, tracker2: false },
   });
   const portal = makeLivePortal({
     trackerEnabled: true,
-    tracker1Enabled: true,
+    tracker1Enabled: false,
     tracker2Enabled: true,
   });
   const blockers = cloudSendBlockers(base, work, portal, CAPTURED_VOCAB);
@@ -2784,7 +2789,7 @@ test('U-8: turning Tracker off while relays 3-18 are in use is refused before wr
 
   const unused = makeEmptyBuffers(255);
   const uBase = projectBoardToCloudState(unused, decodeBoard(unused), {
-    tracker: { enabled: true, tracker1: true, tracker2: true },
+    tracker: { enabled: true, tracker1: false, tracker2: true },
   });
   const uWork = projectBoardToCloudState(unused, decodeBoard(unused), {
     tracker: { enabled: false, tracker1: false, tracker2: false },
@@ -3179,17 +3184,17 @@ test('V-9: relays 3-18 checked against target Tracker state; Tracker enables bef
     true,
   );
 
-  // Clearing relay 5 AND turning Tracker off in one send succeeds.
+  // Clearing relay 5 AND turning Tracker off in one send succeeds (Tracker 2 alone).
   const clearedBufs = applyBoardSettings(makeEmptyBuffers(255), { holdOpenRelay5: '00000000' });
   const usedOn = projectBoardToCloudState(usedBufs, decodeBoard(usedBufs), {
-    tracker: { enabled: true, tracker1: true, tracker2: true },
+    tracker: { enabled: true, tracker1: false, tracker2: true },
   });
   const clearedOff = projectBoardToCloudState(clearedBufs, decodeBoard(clearedBufs), {
     tracker: { enabled: false, tracker1: false, tracker2: false },
   });
   const portalOn = makeLivePortal({
     trackerEnabled: true,
-    tracker1Enabled: true,
+    tracker1Enabled: false,
     tracker2Enabled: true,
   });
   if (portalOn.holdOpen[0]) portalOn.holdOpen[0].relays[5] = true;
@@ -3199,7 +3204,8 @@ test('V-9: relays 3-18 checked against target Tracker state; Tracker enables bef
   const cleanOff = projectBoardToCloudState(clearedBufs, decodeBoard(clearedBufs), {
     tracker: { enabled: false, tracker1: false, tracker2: false },
   });
-  const usedOnT2 = projectBoardToCloudState(usedBufs, decodeBoard(usedBufs), {
+  const usedT2Bufs = applyBoardSettings(cloneBuffers(usedBufs), { relay2Time: '0' });
+  const usedOnT2 = projectBoardToCloudState(usedT2Bufs, decodeBoard(usedT2Bufs), {
     tracker: { enabled: true, tracker1: false, tracker2: true },
   });
   const planOn = planCloudSteps(cleanOff, usedOnT2, portalOff, {
@@ -3910,8 +3916,8 @@ test('M-3 (X-4): every emitted step obeys active Tracker state over all on/off/s
   const ALL_STATES: readonly TState[] = [
     { master: false, t1: false, t2: false },
     { master: true, t1: false, t2: false },
-    { master: true, t1: true, t2: false },
     { master: true, t1: false, t2: true },
+    { master: true, t1: true, t2: false },
     { master: true, t1: true, t2: true },
   ];
   const checkRelayMap = (map: Record<number, boolean>, state: TState, label: string): void => {
@@ -3936,39 +3942,30 @@ test('M-3 (X-4): every emitted step obeys active Tracker state over all on/off/s
   const checkSteps = (steps: readonly CloudStep[], initial: TState, trace: string): void => {
     const state: TState = { ...initial };
     let seenTz4 = false;
-    let childrenHidden = false;
     for (const step of steps) {
       const label = `${trace} [${step.stepId}]`;
       if (step.kind === 'update_system_info' && step.data.trackerEnabled !== undefined) {
-        if (!state.master && step.data.trackerEnabled) childrenHidden = true;
         state.master = step.data.trackerEnabled;
         if (!state.master) {
           state.t1 = false;
           state.t2 = false;
-          childrenHidden = false;
         }
       } else if (step.kind === 'update_relays') {
         if (step.options) {
-          const t1 = step.options.tracker1Enabled;
-          const t2 = step.options.tracker2Enabled;
-          if (!childrenHidden) {
-            assert.equal(
-              (t1 === true && t2 === false) || (t1 === false && t2 === true),
-              false,
-              `${label}: mixed tracker enable and disable in one step`,
-            );
-          } else {
-            assert.equal(
-              t1 !== undefined && t2 !== undefined,
-              true,
-              `${label}: turning master Tracker on must set both child flags explicitly (AA-10)`,
-            );
-            childrenHidden = false;
-          }
-          if (t1 !== undefined) state.t1 = t1;
-          if (t2 !== undefined) state.t2 = t2;
+          assert.equal(
+            step.options.tracker1Enabled,
+            undefined,
+            `${label}: api must never emit tracker1Enabled`,
+          );
+          assert.equal(
+            step.options.tracker2Enabled,
+            true,
+            `${label}: api only emits tracker2Enabled: true`,
+          );
+          assert.deepEqual(step.relays, [], `${label}: tracker2 switch-on emits relays: []`);
+          state.t2 = true;
         }
-        // Strike times on relays 1 and 2 must only be restored AFTER their Tracker board is off.
+        // Relay 2 strike time must only be restored AFTER Tracker 2 is off.
         for (const r of step.relays) {
           if (r.time === undefined || Number(r.time) === 0) continue;
           if (r.index === 1) {
@@ -4087,6 +4084,23 @@ test('M-3 (X-4): every emitted step obeys active Tracker state over all on/off/s
         blankLevel: '1',
         vocab: CAPTURED_VOCAB,
       });
+      const refusals: string[] = [];
+      if (from.t1 !== to.t1) {
+        refusals.push(
+          "Tracker 1 is set differently on DoorKing's website. DK Cloud cannot switch it. Correct it there, then send again.",
+        );
+      }
+      if (from.t2 && to.master && !to.t2) {
+        refusals.push('Turn Tracker off completely in Gate Config, then send again.');
+      }
+      if (refusals.length > 0) {
+        const messages = plan.blockers.map((b) => b.message);
+        for (const refusal of refusals) {
+          assert.ok(messages.includes(refusal), `${trace}: expected "${refusal}"`);
+        }
+        assert.deepEqual(plan.steps, [], `${trace}: a refused switch must not plan steps`);
+        continue;
+      }
       assert.deepEqual(plan.blockers, [], `${trace}: unexpected blockers`);
       checkSteps(plan.steps, from, trace);
       assertAndApplySteps(portal, plan.steps);
@@ -4778,6 +4792,16 @@ test('M-6 (Y-9): exhaustive coverage of every editable GATE_SETTING_FIELDS entry
       assert.equal(plan.steps.length, 0, `${key} must not plan`);
       assert.equal(plan.blockers[0]?.code, 'SEND_UNSUPPORTED_DK_CLOUD', `${key} blocker code`);
       assert.ok(plan.blockers[0]?.change, `${key} must include change`);
+    } else if (key === 'relay2Time') {
+      assert.equal(plan.steps.length, 0, 'relay2Time non-zero with Tracker 2 on must not plan');
+      assert.deepEqual(plan.blockers, [
+        {
+          source: 'dk_cloud',
+          code: 'SEND_UNSUPPORTED_DK_CLOUD',
+          message: 'Turn Tracker 2 on in Gate Config, then send again.',
+        },
+      ]);
+      continue;
     } else {
       assert.deepEqual(plan.blockers, [], `${key} unexpected blockers`);
       assert.ok(plan.steps.length > 0, `${key} must emit a step`);
@@ -4977,9 +5001,9 @@ test('Y-11: single-moving-state replay scales to 3,000 owners and 3,000 updates 
 
 test('Z-2: replay compares Tracker only at allowed indices (never pre-matches snapshot index 0)', () => {
   const bBufs = makeEmptyBuffers(255);
-  const wBufs = makeEmptyBuffers(255);
+  const wBufs = applyBoardSettings(makeEmptyBuffers(255), { relay2Time: '0' });
   const base = projectBoardToCloudState(bBufs, decodeBoard(bBufs), {
-    tracker: { enabled: true, tracker1: true, tracker2: false },
+    tracker: { enabled: true, tracker1: false, tracker2: false },
   });
   const working = projectBoardToCloudState(wBufs, decodeBoard(wBufs), {
     tracker: { enabled: true, tracker1: false, tracker2: true },
@@ -5465,19 +5489,11 @@ interface PlannerTraceSpec {
 
 const PLANNER_TRACE_SPECS = new Map<string, PlannerTraceSpec>([
   [
-    'tracker-off-to-on-both',
-    {
-      boardEdits: { relay1Time: '0', relay2Time: '0' },
-      trackerTarget: { enabled: true, tracker1: true, tracker2: true },
-      baseTracker: { enabled: false, tracker1: false, tracker2: false },
-    },
-  ],
-  [
     'tracker-master-off-then-strike-times',
     {
       boardEdits: { relay1Time: '5', relay2Time: '6' },
       trackerTarget: { enabled: false, tracker1: false, tracker2: false },
-      baseTracker: { enabled: true, tracker1: true, tracker2: true },
+      baseTracker: { enabled: true, tracker1: false, tracker2: true },
     },
   ],
   [
@@ -5492,7 +5508,7 @@ const PLANNER_TRACE_SPECS = new Map<string, PlannerTraceSpec>([
     'sysinfo-plus-tracker-on-plus-relay-time',
     {
       boardEdits: { talkTime: '2:00', relay0Time: '9', relay1Time: '0', relay2Time: '0' },
-      trackerTarget: { enabled: true, tracker1: true, tracker2: false },
+      trackerTarget: { enabled: true, tracker1: false, tracker2: true },
       baseTracker: { enabled: false, tracker1: false, tracker2: false },
     },
   ],
@@ -5628,22 +5644,6 @@ const PLANNER_TRACE_SPECS = new Map<string, PlannerTraceSpec>([
     },
   ],
   [
-    'hidden-t1-ticked-keep-r1-05',
-    {
-      boardEdits: { relay1Time: '5', relay2Time: '8' },
-      trackerTarget: { enabled: true, tracker1: true, tracker2: false },
-      baseTracker: { enabled: false, tracker1: false, tracker2: false },
-    },
-  ],
-  [
-    'hidden-t1-ticked-set-r1-00',
-    {
-      boardEdits: { relay1Time: '0', relay2Time: '8' },
-      trackerTarget: { enabled: true, tracker1: true, tracker2: false },
-      baseTracker: { enabled: false, tracker1: false, tracker2: false },
-    },
-  ],
-  [
     'tracker-on-with-4-relay-screens',
     {
       boardEdits: {
@@ -5655,7 +5655,7 @@ const PLANNER_TRACE_SPECS = new Map<string, PlannerTraceSpec>([
         apbRelaysIn: '0',
         relay0Elevators: '10000000',
       },
-      trackerTarget: { enabled: true, tracker1: true, tracker2: true },
+      trackerTarget: { enabled: true, tracker1: false, tracker2: true },
       baseTracker: { enabled: false, tracker1: false, tracker2: false },
     },
   ],
@@ -5672,7 +5672,7 @@ const PLANNER_TRACE_SPECS = new Map<string, PlannerTraceSpec>([
         relay0Elevators: '10000000',
       },
       trackerTarget: { enabled: false, tracker1: false, tracker2: false },
-      baseTracker: { enabled: true, tracker1: true, tracker2: true },
+      baseTracker: { enabled: true, tracker1: false, tracker2: true },
     },
   ],
   [
@@ -5680,14 +5680,14 @@ const PLANNER_TRACE_SPECS = new Map<string, PlannerTraceSpec>([
     {
       boardEdits: { relay1Time: '5', relay2Time: '6' },
       trackerTarget: { enabled: false, tracker1: false, tracker2: false },
-      baseTracker: { enabled: true, tracker1: true, tracker2: true },
+      baseTracker: { enabled: true, tracker1: false, tracker2: true },
     },
   ],
   [
     'tracker-seq-2-off-to-on',
     {
       boardEdits: { relay1Time: '0', relay2Time: '0' },
-      trackerTarget: { enabled: true, tracker1: true, tracker2: true },
+      trackerTarget: { enabled: true, tracker1: false, tracker2: true },
       baseTracker: { enabled: false, tracker1: false, tracker2: false },
     },
   ],
@@ -5907,98 +5907,9 @@ test('Z-T: recorded step-traces.json (all 18 step kinds) and hand-authored repro
     }
   };
 
-  const diffSecLevelsWithTracker = (
-    mLevels: PortalContent['securityLevels'],
-    aLevels: PortalContent['securityLevels'],
-    diffRelayMap: (
-      mMap: Readonly<Record<string, boolean>>,
-      aMap: Readonly<Record<string, boolean>>,
-      path: string,
-      out: string[],
-    ) => void,
-    diffs: string[],
-  ): void => {
-    for (const sk of new Set([...Object.keys(mLevels), ...Object.keys(aLevels)])) {
-      const ms = mLevels[sk];
-      const as = aLevels[sk];
-      if (!ms || !as) {
-        diffs.push(`securityLevels.${sk}`);
-        continue;
-      }
-      diffValues(ms.level, as.level, `securityLevels.${sk}.level`, diffs);
-      diffValues(ms.timeZone, as.timeZone, `securityLevels.${sk}.timeZone`, diffs);
-      diffValues(ms.timeZoneLabel, as.timeZoneLabel, `securityLevels.${sk}.timeZoneLabel`, diffs);
-      diffValues(ms.isHolidayMode, as.isHolidayMode, `securityLevels.${sk}.isHolidayMode`, diffs);
-      diffValues(ms.description, as.description, `securityLevels.${sk}.description`, diffs);
-      diffValues(ms.beginTime, as.beginTime, `securityLevels.${sk}.beginTime`, diffs);
-      diffValues(ms.endTime, as.endTime, `securityLevels.${sk}.endTime`, diffs);
-      diffValues(ms.days, as.days, `securityLevels.${sk}.days`, diffs);
-      diffValues(ms.floors, as.floors, `securityLevels.${sk}.floors`, diffs);
-      diffRelayMap(ms.relays, as.relays, `securityLevels.${sk}.relays`, diffs);
-    }
-  };
-
-  const diffRelayElevWithTracker = (
-    mm: PortalContent['relayElevator']['matrix'],
-    am: PortalContent['relayElevator']['matrix'],
-    toggledRanges: ReturnType<typeof computeToggledTrackerRanges>,
-    diffs: string[],
-  ): void => {
-    for (const rk of new Set([...Object.keys(mm), ...Object.keys(am)])) {
-      if (
-        isOneSidedTrackerRelayKey(rk, Object.hasOwn(mm, rk), Object.hasOwn(am, rk), toggledRanges)
-      ) {
-        continue;
-      }
-      diffValues(mm[Number(rk)], am[Number(rk)], `relayElevator.matrix.${rk}`, diffs);
-    }
-  };
-
-  const diffApbWithTracker = (
-    ma: PortalContent['antiPassBack'],
-    aa: PortalContent['antiPassBack'],
-    diffRelayMap: (
-      mMap: Readonly<Record<string, boolean>>,
-      aMap: Readonly<Record<string, boolean>>,
-      path: string,
-      out: string[],
-    ) => void,
-    diffs: string[],
-  ): void => {
-    for (const ak of new Set([...Object.keys(ma), ...Object.keys(aa)])) {
-      if (ak === 'relaysIn') {
-        diffRelayMap(ma.relaysIn, aa.relaysIn, 'antiPassBack.relaysIn', diffs);
-      } else if (ak === 'relaysOut') {
-        diffRelayMap(ma.relaysOut, aa.relaysOut, 'antiPassBack.relaysOut', diffs);
-      } else {
-        diffValues(Reflect.get(ma, ak), Reflect.get(aa, ak), `antiPassBack.${ak}`, diffs);
-      }
-    }
-  };
   for (const t of raw) {
     const padWidth = dirDigitsOf(t.before);
     const modeled = applyStepsToPortal(t.before, t.steps);
-    const toggledRanges = computeToggledTrackerRanges(t.steps);
-    const diffRelayMap = (
-      mMap: Readonly<Record<string, boolean>>,
-      aMap: Readonly<Record<string, boolean>>,
-      path: string,
-      out: string[],
-    ): void => {
-      for (const rk of new Set([...Object.keys(mMap), ...Object.keys(aMap)])) {
-        if (
-          isOneSidedTrackerRelayKey(
-            rk,
-            Object.hasOwn(mMap, rk),
-            Object.hasOwn(aMap, rk),
-            toggledRanges,
-          )
-        ) {
-          continue;
-        }
-        diffValues(mMap[rk], aMap[rk], `${path}.${rk}`, out);
-      }
-    };
     const addedCodes = new Set<string>();
     const cardChangedCodes = new Set<string>();
     const preRelays = new Set(t.before.relaysConfig.relays.map((r) => r.index));
@@ -6060,52 +5971,13 @@ test('Z-T: recorded step-traces.json (all 18 step kinds) and hand-authored repro
         diffRelays(t.name, modeled.relaysConfig, t.after.relaysConfig, revealed, diffs);
         continue;
       }
-      if (toggledRanges.length > 0 && key === 'holdOpen') {
-        assert.equal(modeled.holdOpen.length, t.after.holdOpen.length, `${t.name}: holdOpen len`);
-        for (let i = 0; i < modeled.holdOpen.length; i++) {
-          const mh = modeled.holdOpen[i];
-          const ah = t.after.holdOpen[i];
-          assert.ok(mh && ah);
-          diffValues(mh.slot, ah.slot, `holdOpen[${i}].slot`, diffs);
-          diffValues(mh.beginTime, ah.beginTime, `holdOpen[${i}].beginTime`, diffs);
-          diffValues(mh.endTime, ah.endTime, `holdOpen[${i}].endTime`, diffs);
-          diffValues(mh.days, ah.days, `holdOpen[${i}].days`, diffs);
-          diffRelayMap(mh.relays, ah.relays, `holdOpen[${i}].relays`, diffs);
-        }
-        continue;
-      }
-      if (toggledRanges.length > 0 && key === 'securityLevels') {
-        diffSecLevelsWithTracker(
-          modeled.securityLevels,
-          t.after.securityLevels,
-          diffRelayMap,
-          diffs,
-        );
-        continue;
-      }
-      if (toggledRanges.length > 0 && key === 'relayElevator') {
-        diffRelayElevWithTracker(
-          modeled.relayElevator.matrix,
-          t.after.relayElevator.matrix,
-          toggledRanges,
-          diffs,
-        );
-        continue;
-      }
-      if (toggledRanges.length > 0 && key === 'antiPassBack') {
-        diffApbWithTracker(modeled.antiPassBack, t.after.antiPassBack, diffRelayMap, diffs);
-        continue;
-      }
       diffValues(mRec[key], aRec[key], key, diffs);
     }
     assert.deepEqual(diffs, [], `${t.name}: step model disagreed with recorded trace`);
 
     // BB-12: verify recorded after against the ORIGINAL working board state and resolved Tracker
     // target (never reconstructed from t.after).
-    const spec =
-      t.source === 'planner'
-        ? PLANNER_TRACE_SPECS.get(t.name.replace(/__clears-children$/, ''))
-        : undefined;
+    const spec = t.source === 'planner' ? PLANNER_TRACE_SPECS.get(t.name) : undefined;
     if (t.source === 'planner') assert.ok(spec, `Z-T: missing planner spec for ${t.name}`);
     const working = spec
       ? buildBoardFromSpec(spec).working
@@ -6427,12 +6299,12 @@ test('AA-7 / BB-4: resolveTrackerTarget returns { value, source } and nextBefore
   assert.deepEqual(nextBeforeChainTracker(null, d), d);
   assert.equal(nextBeforeChainTracker(null, null), null);
 
-  // Reverted saved preference (working.tracker === null) uses resolved target (proven = on, portal = off).
-  const bBufs = makeEmptyBuffers(255);
+  // Reverted saved preference (working.tracker === null) uses resolved target (proven = Tracker 2 on, portal = off).
+  const bBufs = applyBoardSettings(makeEmptyBuffers(255), { relay2Time: '0' });
   const base = projectBoardToCloudState(bBufs, decodeBoard(bBufs));
   const working = projectBoardToCloudState(bBufs, decodeBoard(bBufs));
   const liveOff = makeLivePortal({ trackerEnabled: false });
-  const resolved = resolveTrackerTarget({ saved: null, proven: a, beforeChain: null, live: c });
+  const resolved = resolveTrackerTarget({ saved: null, proven: b, beforeChain: null, live: c });
   const conflict = checkPortalConflicts({
     base,
     working,
@@ -6733,60 +6605,67 @@ test('AA-9: no marker name, note, phone, card, or code leaks into blockers or co
   ]);
 });
 
-test('BB-5: hidden Tracker child switches explicitly write relay 1/2 times without relying on a reset', () => {
-  const bBufs = applyBoardSettings(makeEmptyBuffers(255), { relay1Time: '5', relay2Time: '8' });
-  const wKeep = applyBoardSettings(cloneBuffers(bBufs), { relay1Time: '5', relay2Time: '8' });
-  const wZero = applyBoardSettings(cloneBuffers(bBufs), { relay1Time: '0', relay2Time: '8' });
+test('BB-5: Tracker 2 switch-on emits pre-switch relay 0/1 times, empty relays[] with full expectedBefore, and models relay 2 as 00', () => {
+  const bBufs = applyBoardSettings(makeEmptyBuffers(255), {
+    relay0Time: '5',
+    relay1Time: '5',
+    relay2Time: '8',
+  });
+  const wBufs = applyBoardSettings(cloneBuffers(bBufs), {
+    relay0Time: '9',
+    relay1Time: '7',
+    relay2Time: '0',
+  });
   const portal = makeLivePortal({ trackerEnabled: false });
+  if (portal.relaysConfig.relays[0]) portal.relaysConfig.relays[0].time = '05';
   if (portal.relaysConfig.relays[1]) portal.relaysConfig.relays[1].time = '05';
   if (portal.relaysConfig.relays[2]) portal.relaysConfig.relays[2].time = '08';
   const base = projectBoardToCloudState(bBufs, decodeBoard(bBufs), {
     tracker: { enabled: false, tracker1: false, tracker2: false },
   });
-  for (const [label, wBufs, wantR1] of [
-    ['keep-05', wKeep, '05'],
-    ['set-00', wZero, '00'],
-  ] as const) {
-    const working = projectBoardToCloudState(wBufs, decodeBoard(wBufs), {
-      tracker: { enabled: true, tracker1: true, tracker2: false },
-    });
-    const plan = planCloudSteps(base, working, portal, {
-      blankLevel: '1',
-      vocab: CAPTURED_VOCAB,
-      trackerTarget: { enabled: true, tracker1: true, tracker2: false },
-    });
-    assert.deepEqual(plan.blockers, [], label);
-    const rt = plan.steps.find((s) => s.kind === 'update_relays');
-    assert.ok(rt && rt.kind === 'update_relays', label);
-    assert.deepEqual(
-      rt.relays,
-      [
-        { index: 1, time: wantR1 },
-        { index: 2, time: '08' },
-      ],
-      label,
-    );
-    const r1Before = rt.expectedBefore.relays.find((r) => r.index === 1);
-    const r2Before = rt.expectedBefore.relays.find((r) => r.index === 2);
-    assert.equal(r1Before !== undefined && 'time' in r1Before, false, label);
-    assert.equal(r2Before !== undefined && 'time' in r2Before, false, label);
-    assert.equal('tracker1Enabled' in rt.expectedBefore, false, label);
-    assert.equal('tracker2Enabled' in rt.expectedBefore, false, label);
-    const after = expectedPortalAfter(portal, plan.steps);
-    assert.equal(after.relaysConfig.relays.find((r) => r.index === 1)?.time, wantR1, label);
-    assert.equal(after.relaysConfig.relays.find((r) => r.index === 2)?.time, '08', label);
-  }
+  const working = projectBoardToCloudState(wBufs, decodeBoard(wBufs), {
+    tracker: { enabled: true, tracker1: false, tracker2: true },
+  });
+  const plan = planCloudSteps(base, working, portal, {
+    blankLevel: '1',
+    vocab: CAPTURED_VOCAB,
+    trackerTarget: { enabled: true, tracker1: false, tracker2: true },
+  });
+  assert.deepEqual(plan.blockers, []);
+  assert.deepEqual(
+    plan.steps.map((s) => s.kind),
+    ['update_relays', 'update_system_info', 'update_relays'],
+  );
+  const preTime = plan.steps[0];
+  assert.ok(preTime && preTime.kind === 'update_relays');
+  assert.equal(preTime.options, undefined);
+  assert.deepEqual(preTime.relays, [
+    { index: 0, time: '09' },
+    { index: 1, time: '07' },
+  ]);
+  assert.equal(preTime.expectedBefore.tracker1Available, false);
+  assert.equal(preTime.expectedBefore.tracker2Available, false);
+  assert.equal(preTime.expectedBefore.tracker1Enabled, false);
+  assert.equal(preTime.expectedBefore.tracker2Enabled, false);
+  const switchStep = plan.steps[2];
+  assert.ok(switchStep && switchStep.kind === 'update_relays');
+  assert.deepEqual(switchStep.options, { tracker2Enabled: true });
+  assert.deepEqual(switchStep.relays, []);
+  assert.equal(switchStep.expectedBefore.tracker1Available, true);
+  assert.equal(switchStep.expectedBefore.tracker2Available, true);
+  assert.equal(switchStep.expectedBefore.tracker1Enabled, false);
+  assert.equal(switchStep.expectedBefore.tracker2Enabled, false);
+  assert.equal(switchStep.expectedBefore.relays.find((r) => r.index === 0)?.time, '09');
+  assert.equal(switchStep.expectedBefore.relays.find((r) => r.index === 1)?.time, '07');
+  assert.equal(switchStep.expectedBefore.relays.find((r) => r.index === 2)?.time, '08');
+  const after = expectedPortalAfter(portal, plan.steps);
+  assert.equal(after.relaysConfig.relays.find((r) => r.index === 0)?.time, '09');
+  assert.equal(after.relaysConfig.relays.find((r) => r.index === 1)?.time, '07');
+  assert.equal(after.relaysConfig.relays.find((r) => r.index === 2)?.time, '00');
+  assert.equal(after.relaysConfig.relays.length, 11);
 });
 
-test('BB-6: one-sided expansion relay keys are ignored symmetrically on Tracker on and off, and toggledTrackerRanges tags step 6 screens', () => {
-  assert.equal(isOneSidedTrackerRelayKey('11', false, true, ['tracker1']), true);
-  assert.equal(isOneSidedTrackerRelayKey('11', true, false, ['tracker1']), true);
-  assert.equal(isOneSidedTrackerRelayKey('11', true, true, ['tracker1']), false);
-  assert.equal(isOneSidedTrackerRelayKey('11', false, true, ['tracker2']), false);
-  assert.equal(isOneSidedTrackerRelayKey('3', false, true, ['tracker2']), true);
-  assert.equal(isOneSidedTrackerRelayKey('2', false, true, ['tracker1', 'tracker2']), false);
-
-  // Tracker ON together with Hold Open, Security, APB, and Relay/Elevator tags all 4 step kinds.
+test('BB-6: planChangesTracker detects master/child switches without toggledTrackerRanges on step 6 screens', () => {
   const bBufs = makeEmptyBuffers(255);
   const wOn = applyBoardSettings(cloneBuffers(bBufs), {
     relay1Time: '0',
@@ -6800,17 +6679,17 @@ test('BB-6: one-sided expansion relay keys are ignored symmetrically on Tracker 
     tracker: { enabled: false, tracker1: false, tracker2: false },
   });
   const workOn = projectBoardToCloudState(wOn, decodeBoard(wOn), {
-    tracker: { enabled: true, tracker1: true, tracker2: true },
+    tracker: { enabled: true, tracker1: false, tracker2: true },
   });
   const portalOff = makeLivePortal({ trackerEnabled: false });
   portalOff.systemInfo.antiPassBackEnabled = true;
   const onPlan = planCloudSteps(baseOff, workOn, portalOff, {
     blankLevel: '1',
     vocab: CAPTURED_VOCAB,
-    trackerTarget: { enabled: true, tracker1: true, tracker2: true },
+    trackerTarget: { enabled: true, tracker1: false, tracker2: true },
   });
   assert.deepEqual(onPlan.blockers, []);
-  assert.deepEqual(computeToggledTrackerRanges(onPlan.steps), ['tracker1', 'tracker2']);
+  assert.equal(planChangesTracker(onPlan.steps), true);
   for (const kind of [
     'update_hold_open',
     'update_security_level',
@@ -6819,46 +6698,38 @@ test('BB-6: one-sided expansion relay keys are ignored symmetrically on Tracker 
   ] as const) {
     const step = onPlan.steps.find((s) => s.kind === kind);
     assert.ok(step && step.kind === kind, `missing ${kind}`);
-    assert.deepEqual(step.toggledTrackerRanges, ['tracker1', 'tracker2'], kind);
+    assert.equal(
+      'toggledTrackerRanges' in step,
+      false,
+      `${kind} must not have toggledTrackerRanges`,
+    );
   }
 
-  // Tracker OFF: disappearing relay 3..18 controls on holdOpen/securityLevels/APB/relayElevator
-  // are accepted by verifyPostApplyIntent when board intent matches.
-  const baseOn = projectBoardToCloudState(bBufs, decodeBoard(bBufs), {
-    tracker: { enabled: true, tracker1: true, tracker2: true },
+  // Master-only target from Master off counts as planChangesTracker.
+  const workMasterOnly = projectBoardToCloudState(bBufs, decodeBoard(bBufs), {
+    tracker: { enabled: true, tracker1: false, tracker2: false },
   });
-  const workOff = projectBoardToCloudState(bBufs, decodeBoard(bBufs), {
-    tracker: { enabled: false, tracker1: false, tracker2: false },
-  });
-  const portalOn = makeLivePortal({
-    trackerEnabled: true,
-    tracker1Enabled: true,
-    tracker2Enabled: true,
-  });
-  const offPlan = planCloudSteps(baseOn, workOff, portalOn, {
+  const masterPlan = planCloudSteps(baseOff, workMasterOnly, portalOff, {
     blankLevel: '1',
     vocab: CAPTURED_VOCAB,
-    trackerTarget: { enabled: false, tracker1: false, tracker2: false },
+    trackerTarget: { enabled: true, tracker1: false, tracker2: false },
   });
-  assert.deepEqual(offPlan.blockers, []);
-  const afterOff = expectedPortalAfter(portalOn, offPlan.steps);
-  for (let idx = 3; idx <= 18; idx++) {
-    for (const slot of afterOff.holdOpen) delete slot.relays[idx];
-    for (const sec of Object.values(afterOff.securityLevels)) delete sec.relays[idx];
-    delete afterOff.antiPassBack.relaysIn[idx];
-    delete afterOff.antiPassBack.relaysOut[idx];
-    delete afterOff.relayElevator.matrix[idx];
-  }
+  assert.deepEqual(masterPlan.blockers, []);
   assert.deepEqual(
-    verifyPostApplyIntent(workOff, afterOff, {
-      blankLevel: '1',
-      vocab: CAPTURED_VOCAB,
-      trackerTarget: { enabled: false, tracker1: false, tracker2: false },
-      preflightPortal: portalOn,
-      stepPlan: offPlan.steps,
-    }),
-    { ok: true, conflicts: [] },
+    masterPlan.steps.map((s) => s.kind),
+    ['update_system_info'],
   );
+  assert.equal(planChangesTracker(masterPlan.steps), true);
+
+  // Non-tracker setting plan returns false.
+  const wRelay = applyBoardSettings(cloneBuffers(bBufs), { relay0Time: '9' });
+  const workRelay = projectBoardToCloudState(wRelay, decodeBoard(wRelay));
+  const relayPlan = planCloudSteps(baseOff, workRelay, portalOff, {
+    blankLevel: '1',
+    vocab: CAPTURED_VOCAB,
+  });
+  assert.deepEqual(relayPlan.blockers, []);
+  assert.equal(planChangesTracker(relayPlan.steps), false);
 });
 
 test('BB-9: PORTAL_LABELS.blankSecurityLevel is unset and blocks only steps saving a blank level', () => {
@@ -6914,23 +6785,19 @@ test('BB-9: PORTAL_LABELS.blankSecurityLevel is unset and blocks only steps savi
   assert.equal(allowed.steps[0]?.kind, 'add_resident');
 });
 
-test('AA-10: turning master Tracker on sets both child flags explicitly without hidden expectedBefore and allows newly revealed relay 3..18 controls on other screens', () => {
+test('AA-10: turning Tracker 2 on sends full expectedBefore, relays: [], and rejects disappearing or changed relay boxes on all 4 relay screens', () => {
   const bBufs = applyBoardSettings(makeEmptyBuffers(255), { relay1Time: '0', relay2Time: '0' });
   const base = projectBoardToCloudState(bBufs, decodeBoard(bBufs), {
     tracker: { enabled: false, tracker1: false, tracker2: false },
   });
   const working = projectBoardToCloudState(bBufs, decodeBoard(bBufs), {
-    tracker: { enabled: true, tracker1: true, tracker2: false },
+    tracker: { enabled: true, tracker1: false, tracker2: true },
   });
   const preflight = makeLivePortal({ trackerEnabled: false });
   const preR1 = preflight.relaysConfig.relays.find((r) => r.index === 1);
   const preR2 = preflight.relaysConfig.relays.find((r) => r.index === 2);
   if (preR1) preR1.time = '00';
   if (preR2) preR2.time = '00';
-  // Simulate screens that omit expansion relays 11..18 while Tracker is off.
-  for (const slot of preflight.holdOpen) {
-    for (let r = 11; r <= 18; r++) delete slot.relays[r];
-  }
   const plan = planCloudSteps(base, working, preflight, {
     blankLevel: '1',
     vocab: CAPTURED_VOCAB,
@@ -6942,27 +6809,62 @@ test('AA-10: turning master Tracker on sets both child flags explicitly without 
       s.kind === 'update_relays' && s.options !== undefined,
   );
   assert.ok(tStep);
-  assert.deepEqual(tStep.options, { tracker1Enabled: true, tracker2Enabled: false });
-  assert.equal(tStep.expectedBefore.tracker1Enabled, undefined);
-  assert.equal(tStep.expectedBefore.tracker2Enabled, undefined);
-  assert.equal(tStep.expectedBefore.tracker1Available, undefined);
-  assert.equal(tStep.expectedBefore.tracker2Available, undefined);
+  assert.deepEqual(tStep.options, { tracker2Enabled: true });
+  assert.deepEqual(tStep.relays, []);
+  assert.equal(tStep.expectedBefore.tracker1Enabled, false);
+  assert.equal(tStep.expectedBefore.tracker2Enabled, false);
+  assert.equal(tStep.expectedBefore.tracker1Available, true);
+  assert.equal(tStep.expectedBefore.tracker2Available, true);
 
-  const after = structuredClone(expectedPortalAfter(preflight, plan.steps));
-  for (const slot of after.holdOpen) {
-    for (let r = 11; r <= 18; r++) slot.relays[r] = false;
-  }
+  const expected = expectedPortalAfter(preflight, plan.steps);
   assert.deepEqual(
-    verifyPostApplyIntent(working, after, {
+    verifyPostApplyIntent(working, expected, {
       blankLevel: '1',
       vocab: CAPTURED_VOCAB,
       trackerTarget: working.tracker,
-      expectedPortal: expectedPortalAfter(preflight, plan.steps),
+      expectedPortal: expected,
       preflightPortal: preflight,
       stepPlan: plan.steps,
     }),
     { ok: true, conflicts: [] },
   );
+
+  // Disappearing or changed relay box on each of the 4 relay-bearing screens must fail verification.
+  // RelayElevator holds a row of elevator boxes per relay; the other screens hold one box.
+  const screens: Array<
+    [string, (p: PortalContent) => Record<number, boolean | Record<number, boolean>> | undefined]
+  > = [
+    ['HoldOpen', (p) => p.holdOpen[0]?.relays],
+    ['Security', (p) => p.securityLevels['02:1']?.relays],
+    ['AntiPass', (p) => p.antiPassBack.relaysIn],
+    ['RelayElevator', (p) => p.relayElevator.matrix],
+  ];
+  for (const [label, relaysOf] of screens) {
+    for (const change of ['disappearing', 'changed'] as const) {
+      const drifted = structuredClone(expected);
+      const relays = relaysOf(drifted);
+      const relay5 = relays?.[5];
+      assert.ok(relays && relay5 !== undefined, `${label}: fixture must expose relay 5`);
+      assert.equal(
+        typeof relay5 === 'object' ? relay5[1] : relay5,
+        false,
+        `${label}: relay 5 must start unticked`,
+      );
+      if (change === 'disappearing') delete relays[5];
+      else if (typeof relay5 === 'object') relay5[1] = true;
+      else relays[5] = true;
+      const res = verifyPostApplyIntent(working, drifted, {
+        blankLevel: '1',
+        vocab: CAPTURED_VOCAB,
+        trackerTarget: working.tracker,
+        expectedPortal: expected,
+        preflightPortal: preflight,
+        stepPlan: plan.steps,
+      });
+      assert.equal(res.ok, false, `${label}: ${change} relay 5 must fail verifyPostApplyIntent`);
+      assert.equal(res.reason, 'post_apply_unexpected_change', `${label}: ${change}`);
+    }
+  }
 });
 
 test('AA-11: no-portal preview treats pre-existing expansion relay use as gate-level without Undo', () => {
@@ -7046,8 +6948,7 @@ test('AA-14: compact step-traces.json planner cases match real planCloudSteps ou
   const update = process.env['UPDATE_STEP_TRACES'] === '1';
   const nextCases = compact.cases.map((tc) => {
     if (tc.source !== 'planner') return tc;
-    const specKey = tc.name.replace(/__clears-children$/, '');
-    const spec = PLANNER_TRACE_SPECS.get(specKey);
+    const spec = PLANNER_TRACE_SPECS.get(tc.name);
     assert.ok(spec, `AA-14: missing planner spec for ${tc.name}`);
 
     const expanded = expandTrace(compact, tc);
@@ -7058,9 +6959,6 @@ test('AA-14: compact step-traces.json planner cases match real planCloudSteps ou
       before = merged.portal;
     }
 
-    if (tc.name === 'all-remaining-screens' || tc.name === 'tracker-on-with-4-relay-screens') {
-      before = { ...before, systemInfo: { ...before.systemInfo, antiPassBackEnabled: true } };
-    }
     const { base, working } = buildBoardFromSpec(spec);
     const plan = planCloudSteps(base, working, before, {
       blankLevel: spec.nonMemPlus ? '' : '1',
@@ -7084,17 +6982,9 @@ test('AA-14: compact step-traces.json planner cases match real planCloudSteps ou
       tc.owners,
       `${tc.name}: owners drifted (UPDATE_STEP_TRACES=1 to rewrite)`,
     );
-    const expectedSteps =
-      tc.name === 'all-remaining-screens' || tc.name === 'tracker-on-with-4-relay-screens'
-        ? tc.steps.map((s) =>
-            s.kind === 'update_system_info'
-              ? { ...s, expectedBefore: { ...s.expectedBefore, antiPassBackEnabled: true } }
-              : s,
-          )
-        : tc.steps;
     assert.deepEqual(
       plan.steps,
-      expectedSteps,
+      tc.steps,
       `${tc.name}: steps drifted (UPDATE_STEP_TRACES=1 to rewrite)`,
     );
     return tc;
@@ -9009,5 +8899,624 @@ test('H-3 & B-4: strict 6-row table, APB Active<->Off on capable portal, false-f
       ),
       `expected B-4 refusal naming ${key}, got ${JSON.stringify(blockers)}`,
     );
+  }
+});
+
+test('DK Cloud Tracker refusals, working-only blocker, custom relay names, recovery, and one-send switch-on', () => {
+  const customNames = (p: PortalContent): PortalContent => ({
+    ...p,
+    relaysConfig: {
+      ...p.relaysConfig,
+      relays: p.relaysConfig.relays.map((r) => ({
+        ...r,
+        header: `Custom ${r.index}`,
+        description: `Door ${r.index}`,
+      })),
+    },
+  });
+
+  // 1. Switch-on + relay 0 time change (default and custom relay names), no trailing relays_time.
+  for (const [label, decorate] of [
+    ['default', (p: PortalContent) => p],
+    ['custom', customNames],
+  ] as const) {
+    const bBufs = applyBoardSettings(makeEmptyBuffers(255), { relay0Time: '5', relay2Time: '8' });
+    const wBufs = applyBoardSettings(cloneBuffers(bBufs), { relay0Time: '9', relay2Time: '0' });
+    const base = projectBoardToCloudState(bBufs, decodeBoard(bBufs), {
+      tracker: { enabled: false, tracker1: false, tracker2: false },
+    });
+    const working = projectBoardToCloudState(wBufs, decodeBoard(wBufs), {
+      tracker: { enabled: true, tracker1: false, tracker2: true },
+    });
+    const portal = decorate(makeLivePortal({ trackerEnabled: false }));
+    if (portal.relaysConfig.relays[0]) portal.relaysConfig.relays[0].time = '05';
+    if (portal.relaysConfig.relays[2]) portal.relaysConfig.relays[2].time = '08';
+    const plan = planCloudSteps(base, working, portal, { blankLevel: '1', vocab: CAPTURED_VOCAB });
+    assert.deepEqual(plan.blockers, [], label);
+    assert.deepEqual(
+      plan.steps.map((s) => s.kind),
+      ['update_relays', 'update_system_info', 'update_relays'],
+      label,
+    );
+    const after = assertAndApplySteps(portal, plan.steps);
+    assert.equal(after.relaysConfig.relays.find((r) => r.index === 0)?.time, '09', label);
+    assert.equal(after.relaysConfig.relays.find((r) => r.index === 2)?.time, '00', label);
+    if (label === 'custom') {
+      assert.equal(after.relaysConfig.relays.find((r) => r.index === 0)?.header, 'Custom 0');
+      assert.equal(after.relaysConfig.relays.find((r) => r.index === 2)?.description, 'Door 2');
+    }
+    assert.deepEqual(
+      verifyPostApplyIntent(working, after, {
+        blankLevel: '1',
+        vocab: CAPTURED_VOCAB,
+        preflightPortal: portal,
+        stepPlan: plan.steps,
+      }),
+      { ok: true, conflicts: [] },
+      label,
+    );
+  }
+
+  // 2. Master off with Tracker 1 control absent and a resident edit before it -> 0 writes.
+  {
+    const bBufs = makeEmptyBuffers(255);
+    const wBufs = cloneBuffers(bBufs);
+    writeResidentEntry(wBufs, 0, { code: '001', name: 'ALICE', phone: '5550101' });
+    const base = projectBoardToCloudState(bBufs, decodeBoard(bBufs), {
+      tracker: { enabled: true, tracker1: false, tracker2: true },
+    });
+    const working = projectBoardToCloudState(wBufs, decodeBoard(wBufs), {
+      tracker: { enabled: false, tracker1: false, tracker2: false },
+    });
+    const portal = makeLivePortal({
+      trackerEnabled: true,
+      tracker1Enabled: false,
+      tracker2Enabled: true,
+    });
+    portal.relaysConfig.tracker1Available = false;
+    const plan = planCloudSteps(base, working, portal, { blankLevel: '1', vocab: CAPTURED_VOCAB });
+    assert.deepEqual(plan.steps, []);
+    assert.equal(plan.blockers.length, 1);
+    assert.match(plan.blockers[0]?.message ?? '', /aren't available in DK Cloud/i);
+  }
+
+  // 3. Tracker 1 website {true,true,true}/{true,true,false} -> off (with resident edit) & target Tracker 1 on -> 0 writes.
+  for (const t2 of [true, false]) {
+    const bBufs = makeEmptyBuffers(255);
+    const wBufs = cloneBuffers(bBufs);
+    writeResidentEntry(wBufs, 0, { code: '001', name: 'ALICE', phone: '5550101' });
+    const portal = makeLivePortal({
+      trackerEnabled: true,
+      tracker1Enabled: true,
+      tracker2Enabled: t2,
+    });
+    const base = projectBoardToCloudState(bBufs, decodeBoard(bBufs), {
+      tracker: { enabled: true, tracker1: true, tracker2: t2 },
+    });
+    const working = projectBoardToCloudState(wBufs, decodeBoard(wBufs), {
+      tracker: { enabled: false, tracker1: false, tracker2: false },
+    });
+    const plan = planCloudSteps(base, working, portal, { blankLevel: '1', vocab: CAPTURED_VOCAB });
+    assert.deepEqual(plan.steps, []);
+    assert.equal(
+      plan.blockers.some(
+        (b) =>
+          b.message ===
+          "Tracker 1 is set differently on DoorKing's website. DK Cloud cannot switch it. Correct it there, then send again.",
+      ),
+      true,
+    );
+  }
+  {
+    const bBufs = makeEmptyBuffers(255);
+    const portalOff = makeLivePortal({ trackerEnabled: false });
+    const base = projectBoardToCloudState(bBufs, decodeBoard(bBufs), {
+      tracker: { enabled: false, tracker1: false, tracker2: false },
+    });
+    const working = projectBoardToCloudState(bBufs, decodeBoard(bBufs), {
+      tracker: { enabled: true, tracker1: true, tracker2: false },
+    });
+    const plan = planCloudSteps(base, working, portalOff, {
+      blankLevel: '1',
+      vocab: CAPTURED_VOCAB,
+    });
+    assert.deepEqual(plan.steps, []);
+    assert.equal(
+      plan.blockers[0]?.message,
+      "Tracker 1 is set differently on DoorKing's website. DK Cloud cannot switch it. Correct it there, then send again.",
+    );
+  }
+
+  // 4. {true,false,true} -> {true,false,false} (default & custom names) -> 0 writes.
+  for (const decorate of [(p: PortalContent) => p, customNames]) {
+    const bBufs = makeEmptyBuffers(255);
+    const portal = decorate(
+      makeLivePortal({ trackerEnabled: true, tracker1Enabled: false, tracker2Enabled: true }),
+    );
+    const base = projectBoardToCloudState(bBufs, decodeBoard(bBufs), {
+      tracker: { enabled: true, tracker1: false, tracker2: true },
+    });
+    const working = projectBoardToCloudState(bBufs, decodeBoard(bBufs), {
+      tracker: { enabled: true, tracker1: false, tracker2: false },
+    });
+    const plan = planCloudSteps(base, working, portal, { blankLevel: '1', vocab: CAPTURED_VOCAB });
+    assert.deepEqual(plan.steps, []);
+    assert.equal(
+      plan.blockers[0]?.message,
+      'Turn Tracker off completely in Gate Config, then send again.',
+    );
+  }
+
+  // 5. Custom relay names survive Master off -> Master on -> Tracker 2 on.
+  {
+    const bBufs = applyBoardSettings(makeEmptyBuffers(255), { relay2Time: '0' });
+    const wOffBufs = applyBoardSettings(cloneBuffers(bBufs), { relay2Time: '6' });
+    const pOn = customNames(
+      makeLivePortal({ trackerEnabled: true, tracker1Enabled: false, tracker2Enabled: true }),
+    );
+    if (pOn.relaysConfig.relays[2]) pOn.relaysConfig.relays[2].time = '00';
+    const baseOn = projectBoardToCloudState(bBufs, decodeBoard(bBufs), {
+      tracker: { enabled: true, tracker1: false, tracker2: true },
+    });
+    const workOff = projectBoardToCloudState(wOffBufs, decodeBoard(wOffBufs), {
+      tracker: { enabled: false, tracker1: false, tracker2: false },
+    });
+    const offPlan = planCloudSteps(baseOn, workOff, pOn, {
+      blankLevel: '1',
+      vocab: CAPTURED_VOCAB,
+    });
+    assert.deepEqual(offPlan.blockers, []);
+    const pOff = assertAndApplySteps(pOn, offPlan.steps);
+    assert.equal(pOff.relaysConfig.relays.find((r) => r.index === 2)?.header, 'Custom 2');
+    const onPlan = planCloudSteps(workOff, baseOn, pOff, {
+      blankLevel: '1',
+      vocab: CAPTURED_VOCAB,
+    });
+    assert.deepEqual(onPlan.blockers, []);
+    const relaySteps = [...offPlan.steps, ...onPlan.steps].filter(
+      (s) => s.kind === 'update_relays',
+    );
+    assert.equal(
+      relaySteps.some((s) => s.options?.tracker2Enabled === false),
+      false,
+      'unticking only Tracker 2 would reset the names of relays 3..10',
+    );
+    assert.equal(
+      relaySteps.some((s) => s.relays.some((r) => r.description !== undefined)),
+      false,
+    );
+    // The website kept the names of relays 3..10 while Master was off, so they return with Tracker 2.
+    const pOnExpected = assertAndApplySteps(pOff, onPlan.steps);
+    const pOnAgain = customNames(pOnExpected);
+    assert.equal(pOnAgain.relaysConfig.relays.find((r) => r.index === 10)?.header, 'Custom 10');
+    assert.notEqual(
+      pOnExpected.relaysConfig.relays.find((r) => r.index === 10)?.header,
+      'Custom 10',
+    );
+    assert.deepEqual(
+      verifyPostApplyIntent(baseOn, pOnAgain, {
+        blankLevel: '1',
+        vocab: CAPTURED_VOCAB,
+        trackerTarget: baseOn.tracker,
+        expectedPortal: pOnExpected,
+        preflightPortal: pOff,
+        stepPlan: onPlan.steps,
+      }),
+      { ok: true, conflicts: [] },
+    );
+  }
+
+  // 6. Tracker 2 already on, no saved switch, relay2Time '5' -> 0 writes.
+  {
+    const bBufs = applyBoardSettings(makeEmptyBuffers(255), { relay2Time: '5' });
+    const base = projectBoardToCloudState(bBufs, decodeBoard(bBufs));
+    const working = projectBoardToCloudState(bBufs, decodeBoard(bBufs));
+    const portal = makeLivePortal({
+      trackerEnabled: true,
+      tracker1Enabled: false,
+      tracker2Enabled: true,
+    });
+    const plan = planCloudSteps(base, working, portal, {
+      blankLevel: '1',
+      vocab: CAPTURED_VOCAB,
+      trackerTarget: { enabled: true, tracker1: false, tracker2: true },
+    });
+    assert.deepEqual(plan.steps, []);
+    assert.equal(plan.blockers[0]?.message, 'Turn Tracker 2 on in Gate Config, then send again.');
+  }
+
+  // 7. Working-only expansion relay blocker & stopped switch-off recovery.
+  {
+    const usedBufs = applyBoardSettings(makeEmptyBuffers(255), { holdOpenRelay5: '10000000' });
+    const clearedBufs = applyBoardSettings(makeEmptyBuffers(255), {
+      holdOpenRelay5: '00000000',
+      relay2Time: '6',
+    });
+    const baseUsed = projectBoardToCloudState(usedBufs, decodeBoard(usedBufs), {
+      tracker: { enabled: true, tracker1: false, tracker2: true },
+    });
+    const workCleared = projectBoardToCloudState(clearedBufs, decodeBoard(clearedBufs), {
+      tracker: { enabled: false, tracker1: false, tracker2: false },
+    });
+    const pStart = makeLivePortal({
+      trackerEnabled: true,
+      tracker1Enabled: false,
+      tracker2Enabled: true,
+    });
+    if (pStart.holdOpen[0]) pStart.holdOpen[0].relays[5] = true;
+    // Working still uses relay 5 (with relay2Time='0' so M-3 does not mask it) -> refused for relay 5.
+    const workStillUsedBufs = applyBoardSettings(cloneBuffers(usedBufs), { relay2Time: '0' });
+    const workStillUsed = projectBoardToCloudState(
+      workStillUsedBufs,
+      decodeBoard(workStillUsedBufs),
+      { tracker: { enabled: false, tracker1: false, tracker2: false } },
+    );
+    const stillUsedBlockers = cloudPortalSendBlockers(
+      baseUsed,
+      workStillUsed,
+      makeLivePortal({ trackerEnabled: false }),
+      CAPTURED_VOCAB,
+    );
+    assert.equal(
+      stillUsedBlockers.some((b) => /Tracker 2 relays/i.test(b.message)),
+      true,
+      JSON.stringify(stillUsedBlockers),
+    );
+    // Gate copy uses relay 5, working cleared it -> allowed even when portal is already off!
+    const pOff = makeLivePortal({ trackerEnabled: false });
+    assert.deepEqual(cloudPortalSendBlockers(baseUsed, workCleared, pOff, CAPTURED_VOCAB), []);
+    // Stop after clears, after master off, after time restore -> no conflict and only missing steps.
+    const fullPlan = planCloudSteps(baseUsed, workCleared, pStart, {
+      blankLevel: '1',
+      vocab: CAPTURED_VOCAB,
+    });
+    assert.deepEqual(fullPlan.blockers, []);
+    const clearStep = fullPlan.steps[0];
+    const masterOffStep = fullPlan.steps[1];
+    assert.ok(clearStep && masterOffStep);
+    const pendingAt = (appliedCount: number) => ({
+      snapshot: pStart,
+      stepPlan: fullPlan.steps,
+      evidence: {
+        evidenceComplete: true,
+        applyCompleted: appliedCount === fullPlan.steps.length,
+        appliedSteps: fullPlan.steps.slice(0, appliedCount).map((s) => ({
+          stepId: s.stepId,
+          kind: s.kind,
+          status: 'applied' as const,
+          at: '2027-01-02T00:00:00.000Z',
+        })),
+      },
+    });
+    const afterClear = applyStepToPortal(pStart, clearStep);
+    assert.equal(
+      checkPortalConflicts({
+        base: baseUsed,
+        working: workCleared,
+        portal: afterClear,
+        pendingReplay: pendingAt(1),
+        blankLevel: '1',
+        vocab: CAPTURED_VOCAB,
+      }),
+      null,
+    );
+    const afterClearPlan = planCloudSteps(baseUsed, workCleared, afterClear, {
+      blankLevel: '1',
+      vocab: CAPTURED_VOCAB,
+    });
+    assert.deepEqual(afterClearPlan.blockers, []);
+    assert.equal(afterClearPlan.steps.length, fullPlan.steps.length - 1);
+    const afterMasterOff = applyStepToPortal(afterClear, masterOffStep);
+    assert.equal(
+      checkPortalConflicts({
+        base: baseUsed,
+        working: workCleared,
+        portal: afterMasterOff,
+        pendingReplay: pendingAt(2),
+        blankLevel: '1',
+        vocab: CAPTURED_VOCAB,
+      }),
+      null,
+    );
+    const afterMasterOffPlan = planCloudSteps(baseUsed, workCleared, afterMasterOff, {
+      blankLevel: '1',
+      vocab: CAPTURED_VOCAB,
+    });
+    assert.deepEqual(afterMasterOffPlan.blockers, []);
+    assert.equal(afterMasterOffPlan.steps.length, fullPlan.steps.length - 2);
+    const afterRestore = assertAndApplySteps(pStart, fullPlan.steps);
+    assert.equal(
+      checkPortalConflicts({
+        base: baseUsed,
+        working: workCleared,
+        portal: afterRestore,
+        pendingReplay: pendingAt(fullPlan.steps.length),
+        blankLevel: '1',
+        vocab: CAPTURED_VOCAB,
+      }),
+      null,
+    );
+    const donePlan = planCloudSteps(baseUsed, workCleared, afterRestore, {
+      blankLevel: '1',
+      vocab: CAPTURED_VOCAB,
+    });
+    assert.deepEqual(donePlan.blockers, []);
+    assert.deepEqual(donePlan.steps, []);
+
+    // Tracker switched off by hand on the website with relay 5 still ticked -> one send clears it.
+    const manualOffTickLeft = makeLivePortal({ trackerEnabled: false });
+    const tickedRow = manualOffTickLeft.holdOpen[0];
+    assert.ok(tickedRow);
+    tickedRow.relays[5] = true;
+    assert.equal(
+      checkPortalConflicts({
+        base: baseUsed,
+        working: workCleared,
+        portal: manualOffTickLeft,
+        blankLevel: '1',
+        vocab: CAPTURED_VOCAB,
+      }),
+      null,
+    );
+    const manualOffPlan = planCloudSteps(baseUsed, workCleared, manualOffTickLeft, {
+      blankLevel: '1',
+      vocab: CAPTURED_VOCAB,
+    });
+    assert.deepEqual(manualOffPlan.blockers, []);
+    assert.deepEqual(
+      manualOffPlan.steps.map((s) => s.kind),
+      ['update_hold_open', 'update_relays'],
+    );
+    assert.equal(
+      manualOffPlan.steps.some((s) => s.kind === 'update_relays' && s.options !== undefined),
+      false,
+    );
+    const manualOffAfter = assertAndApplySteps(manualOffTickLeft, manualOffPlan.steps);
+    assert.equal(manualOffAfter.holdOpen[0]?.relays[5], false);
+    assert.deepEqual(
+      verifyPostApplyIntent(workCleared, manualOffAfter, {
+        blankLevel: '1',
+        vocab: CAPTURED_VOCAB,
+      }),
+      { ok: true, conflicts: [] },
+    );
+  }
+
+  // 8. One-send switch-on + relays 3..10. After it was applied, moving the tick to another row is a
+  // website conflict unless the completed send explains the value found there.
+  {
+    const bBufs = makeEmptyBuffers(255);
+    const wBufs = applyBoardSettings(cloneBuffers(bBufs), {
+      relay2Time: '0',
+      holdOpenRelay5: '10000000',
+    });
+    const base = projectBoardToCloudState(bBufs, decodeBoard(bBufs), {
+      tracker: { enabled: false, tracker1: false, tracker2: false },
+    });
+    const working = projectBoardToCloudState(wBufs, decodeBoard(wBufs), {
+      tracker: { enabled: true, tracker1: false, tracker2: true },
+    });
+    const portalOff = makeLivePortal({ trackerEnabled: false });
+    const plan = planCloudSteps(base, working, portalOff, {
+      blankLevel: '1',
+      vocab: CAPTURED_VOCAB,
+    });
+    assert.deepEqual(plan.blockers, []);
+    assert.ok(
+      plan.steps.some((s) => s.kind === 'update_relays' && s.options?.tracker2Enabled === true),
+    );
+    assert.ok(plan.steps.some((s) => s.kind === 'update_hold_open' && s.slot.relays[5] === true));
+    const after = assertAndApplySteps(portalOff, plan.steps);
+    assert.equal(after.relaysConfig.tracker2Enabled, true);
+    assert.equal(after.holdOpen[0]?.relays[5], true);
+
+    const laterBufs = applyBoardSettings(cloneBuffers(wBufs), { holdOpenRelay5: '01000000' });
+    const conflictInput = {
+      base,
+      working: projectBoardToCloudState(laterBufs, decodeBoard(laterBufs), {
+        tracker: working.tracker ?? undefined,
+      }),
+      portal: after,
+      blankLevel: '1',
+      vocab: CAPTURED_VOCAB,
+    };
+    assert.ok(checkPortalConflicts(conflictInput), 'unexplained website value must conflict');
+    assert.equal(
+      checkPortalConflicts({
+        ...conflictInput,
+        pendingReplay: {
+          snapshot: portalOff,
+          stepPlan: plan.steps,
+          evidence: {
+            evidenceComplete: true,
+            applyCompleted: true,
+            appliedSteps: plan.steps.map((s) => ({
+              stepId: s.stepId,
+              kind: s.kind,
+              status: 'applied' as const,
+              at: '2027-01-02T00:00:00.000Z',
+            })),
+          },
+        },
+      }),
+      null,
+    );
+  }
+});
+
+test('DK Cloud midnight-crossing window blocker on Security Levels and Hold Open', () => {
+  const portal = makeLivePortal();
+  const empty = makeEmptyBuffers(255);
+  const base = projectBoardToCloudState(empty, decodeBoard(empty));
+  const NEUTRAL = 'DK Cloud cannot save a time window that crosses midnight.';
+
+  // Refused when written on both Hold Open and Security Levels (22:00 -> 06:00 and 13:00 -> 00:00).
+  for (const [label, edits] of [
+    [
+      'holdOpen 22->06',
+      { holdOpen1Begin: '22:00', holdOpen1End: '06:00', holdOpen1Days: '0111110' },
+    ],
+    [
+      'holdOpen 13->00',
+      { holdOpen1Begin: '13:00', holdOpen1End: '00:00', holdOpen1Days: '0111110' },
+    ],
+    ['sec 22->06', { sec2tz1Begin: '22:00', sec2tz1End: '06:00', sec2tz1Days: '0111110' }],
+    ['sec 13->00', { sec2tz1Begin: '13:00', sec2tz1End: '00:00', sec2tz1Days: '0111110' }],
+  ] as const) {
+    const wBufs = applyBoardSettings(cloneBuffers(empty), edits);
+    const working = projectBoardToCloudState(wBufs, decodeBoard(wBufs));
+    // Without a website read nobody knows whether the row must be written, so nothing is refused.
+    assert.deepEqual(
+      cloudPortalSendBlockers(base, working, null, CAPTURED_VOCAB),
+      [],
+      `${label} without a website read`,
+    );
+
+    const plan = planCloudSteps(base, working, portal, { blankLevel: '1', vocab: CAPTURED_VOCAB });
+    assert.deepEqual(plan.steps, [], label);
+    const planMatch = plan.blockers.find((b) => b.message.includes(NEUTRAL));
+    assert.ok(planMatch, `${label} plan: expected neutral blocker`);
+    assert.equal(
+      /12:00\s*AM/i.test(planMatch.message),
+      false,
+      `${label}: must not suggest 12:00 AM`,
+    );
+  }
+
+  // Allowed: equal times (08:00 -> 08:00) and unset ('' / 00:00 AM).
+  for (const [label, edits] of [
+    [
+      'holdOpen equal',
+      { holdOpen1Begin: '08:00', holdOpen1End: '08:00', holdOpen1Days: '0111110' },
+    ],
+    ['sec equal', { sec2tz1Begin: '08:00', sec2tz1End: '08:00', sec2tz1Days: '0111110' }],
+    [
+      'holdOpen unset begin',
+      { holdOpen1Begin: '', holdOpen1End: '06:00', holdOpen1Days: '0111110' },
+    ],
+    ['sec unset end', { sec2tz1Begin: '22:00', sec2tz1End: '', sec2tz1Days: '0111110' }],
+  ] as const) {
+    const wBufs = applyBoardSettings(cloneBuffers(empty), edits);
+    const working = projectBoardToCloudState(wBufs, decodeBoard(wBufs));
+    const plan = planCloudSteps(base, working, portal, { blankLevel: '1', vocab: CAPTURED_VOCAB });
+    assert.deepEqual(
+      plan.blockers.filter((b) => b.message.includes(NEUTRAL)),
+      [],
+      `${label} plan`,
+    );
+  }
+
+  // Allowed when untouched (already matches portal, not written).
+  const portalMidnight = structuredClone(portal);
+  if (portalMidnight.holdOpen[0]) {
+    portalMidnight.holdOpen[0].beginTime = '10:00 PM';
+    portalMidnight.holdOpen[0].endTime = '06:00 AM';
+    portalMidnight.holdOpen[0].days = {
+      sun: false,
+      mon: true,
+      tue: true,
+      wed: true,
+      thu: true,
+      fri: true,
+      sat: false,
+    };
+  }
+  const untouchedBufs = applyBoardSettings(cloneBuffers(empty), {
+    holdOpen1Begin: '22:00',
+    holdOpen1End: '06:00',
+    holdOpen1Days: '0111110',
+    talkTime: '2:00',
+  });
+  const untouchedWork = projectBoardToCloudState(untouchedBufs, decodeBoard(untouchedBufs));
+  const untouchedPlan = planCloudSteps(base, untouchedWork, portalMidnight, {
+    blankLevel: '1',
+    vocab: CAPTURED_VOCAB,
+  });
+  assert.deepEqual(
+    untouchedPlan.blockers.filter((b) => b.message.includes(NEUTRAL)),
+    [],
+    'untouched midnight row matching portal must not block unrelated send',
+  );
+  assert.ok(
+    untouchedPlan.steps.some((s) => s.kind === 'update_system_info'),
+    'unrelated talkTime write still planned',
+  );
+});
+
+test('DK Cloud refuses missing Tracker control even on unchanged target, and allows Tracker 2 switch-on while Tracker 1 is already on', () => {
+  const empty = makeEmptyBuffers(255);
+  const base = projectBoardToCloudState(empty, decodeBoard(empty));
+
+  // Missing Tracker 1 control with unchanged target {true, false, true} must still refuse (unreadable != off).
+  const portalMissingT1 = makeLivePortal();
+  portalMissingT1.systemInfo.trackerEnabled = true;
+  portalMissingT1.relaysConfig.tracker1Available = false;
+  portalMissingT1.relaysConfig.tracker1Enabled = false;
+  portalMissingT1.relaysConfig.tracker2Available = true;
+  portalMissingT1.relaysConfig.tracker2Enabled = true;
+  const resBufs = cloneBuffers(empty);
+  const workWithRes = projectBoardToCloudState(resBufs, decodeBoard(resBufs), {
+    tracker: { enabled: true, tracker1: false, tracker2: true },
+  });
+  workWithRes.entries['0101'] = {
+    tab: 'resident',
+    directoryCode: '0101',
+    name: 'Missing Ctrl Resident',
+    hidden: false,
+    areaCode: '214',
+    phone: '5550199',
+    entryCode: '1234',
+    securityLevel: '1',
+    elevatorRef: '',
+    floor: '',
+    cards: [],
+  };
+  for (const target of [{ enabled: true, tracker1: false, tracker2: true }, null] as const) {
+    const missingBlockers = cloudPortalSendBlockers(
+      base,
+      workWithRes,
+      portalMissingT1,
+      CAPTURED_VOCAB,
+      target,
+    );
+    assert.ok(
+      missingBlockers.some((b) => /Tracker switches aren't available/i.test(b.message)),
+      `expected missing Tracker controls blocker for target=${JSON.stringify(target)}, got ${JSON.stringify(missingBlockers)}`,
+    );
+  }
+  const missingPlan = planCloudSteps(base, workWithRes, portalMissingT1, {
+    blankLevel: '1',
+    vocab: CAPTURED_VOCAB,
+    trackerTarget: { enabled: true, tracker1: false, tracker2: true },
+  });
+  assert.deepEqual(missingPlan.steps, []);
+  assert.ok(missingPlan.blockers.some((b) => /Tracker switches aren't available/i.test(b.message)));
+
+  // Website already has Tracker 1 on ({true, true, false}) and target turns Tracker 2 on ({true, true, true}):
+  // no T1 blocker, and emitted step sets ONLY tracker2Enabled: true.
+  const portalT1On = makeLivePortal();
+  portalT1On.systemInfo.trackerEnabled = true;
+  portalT1On.relaysConfig.tracker1Available = true;
+  portalT1On.relaysConfig.tracker1Enabled = true;
+  portalT1On.relaysConfig.tracker2Available = true;
+  portalT1On.relaysConfig.tracker2Enabled = false;
+  const t1Base = projectBoardToCloudState(empty, decodeBoard(empty), {
+    tracker: { enabled: true, tracker1: true, tracker2: false },
+  });
+  const t2Bufs = applyBoardSettings(cloneBuffers(empty), { relay2Time: '0' });
+  const t1t2Work = projectBoardToCloudState(t2Bufs, decodeBoard(t2Bufs), {
+    tracker: { enabled: true, tracker1: true, tracker2: true },
+  });
+  const t2Plan = planCloudSteps(t1Base, t1t2Work, portalT1On, {
+    blankLevel: '1',
+    vocab: CAPTURED_VOCAB,
+    trackerTarget: { enabled: true, tracker1: true, tracker2: true },
+  });
+  assert.deepEqual(t2Plan.blockers, []);
+  assert.equal(t2Plan.steps.length, 1);
+  assert.equal(t2Plan.steps[0]?.kind, 'update_relays');
+  if (t2Plan.steps[0]?.kind === 'update_relays') {
+    assert.deepEqual(t2Plan.steps[0].options, { tracker2Enabled: true });
+    assert.deepEqual(t2Plan.steps[0].relays, []);
   }
 });
