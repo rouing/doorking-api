@@ -25,6 +25,8 @@ Schedules execute with the gate's stored encrypted DKS login or direct link cred
 
 Recorded `action` values: `change`, `revert`, `note`, `pull`, `send`, `relay`, `camera`, `access`, `login`, `apikey`, `webhook`, `logo.upload`, `logo.settings`, `logo.delete`, `domain.set`, `domain.verify`, `domain.delete`, `sso.create`, `sso.update`, `sso.delete`, `sso.test`, `sso.apply_all`, `email.update`, `email.delete`, and `bridge`.
 
+Send results can carry `notes[]`: plain-language notes about saved settings that the gate keeps but does not use right now, for example because a parent switch is off. They are stored with the event, also for failed sends and for an earlier send that a later check confirmed (recorded as `pull`).
+
 ### Reverting Changes (`POST /api/gates/{phone}/history/{id}/revert`)
 
 - Working-copy and preference edits (including directory-code digit changes, area-code changes, and previous reverts) are **revertible**. Every revert creates a new `revert` History entry.

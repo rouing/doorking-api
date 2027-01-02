@@ -10,6 +10,7 @@ All resident and vendor endpoints operate on the gate's **working copy**. Shorte
 - **Create / edit / blank / delete:**
   - `POST /api/gates/{phone}/residents` fills a vacant code or inserts a new entry (and can optionally invite/enable Resident Portal access when `email` or `portalEnabled` is provided).
   - `PUT /api/gates/{phone}/residents/{code}` updates only supplied fields.
+  - A gate that uses 10 area codes can hold a phone number with a letter (`A` to `F`) in it. Switching that gate to 255 area codes stops with `409 PHONE_INVALID` until you replace or clear the number, or delete the entry.
   - `DELETE /api/gates/{phone}/residents/{code}` blanks the slot while keeping the directory code vacant.
   - `DELETE /api/gates/{phone}/directory-codes/{code}` removes the code entirely.
   - Adding a phone number does not automatically list a hidden resident; set `hidden: false` (or uncheck **Hide**) to show them.

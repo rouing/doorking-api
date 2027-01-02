@@ -166,6 +166,8 @@ All five binary references agree: Add-Account wizard (`DoorKing32.exe.c:113124`)
 **Only remaining non-static items:**
 
 - **No physical gate capture yet** for Plain 40, 50 Series, 1803PC, or 1818 (static RE complete; hardware smoke-test pending).
+- **Series 30 firmware other than `0x32`:** it is not proven whether such a board ever returns bytes other than `0xFF` in `[0xC00, 0xF80)`. If one does, a direct send stops with `UNSUPPORTED_FIRMWARE_TAIL` before anything is written.
+- **`1834` over DKS SOAP:** sends use `AntiPassBack=N`, because the model has no anti-passback. How DKS handles this value for a `1834` has been checked only with synthetic data.
 - **1812 sends:** the post-send check pull and the board's behaviour on write (`0x0002..0x0005`, `0x17C0`) have not been observed on a physical 1812 board.
 - In `docs/BITMAP-1812.md`: unmapped holes `0x0049–0x010F` (199 B), `0x0239–0x023A` (2 B), `0x0270–0x02D0` (97 B), `0x17D2–0x17D3` (2 B), and `0x17E9–0x17FF` (23 B) are verified untouched (`0xFF` / preserved verbatim); `0x0002–0x0009` IS written by `DKS1812.exe` (`sprintf(buf+2,"  %4d",rand())`, 7–8 B) and preserved verbatim by our encoder; `0x17D4–0x17E8` (21 B, opcode `0x19`) holds `IPAddress`, `GateWayAddress`, `Mask`, `PortNumber` (BE16), `MultipleSystem`, and reverse-order `MAC_Address`.
 - Inside Series 30 (`docs/BITMAP-VALIDATION.md`): 8 queued doc corrections held in `BITMAP-VALIDATION.md` because `docs/BITMAP.md` is frozen by user rule.

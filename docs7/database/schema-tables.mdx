@@ -1,9 +1,9 @@
 ---
 title: 'Schema Tables'
-description: 'Complete domain grouping of all 63 PostgreSQL tables and key uniqueness and foreign-key indexes in api/sql/schema.sql.'
+description: 'Complete domain grouping of all 64 PostgreSQL tables and key uniqueness and foreign-key indexes in api/sql/schema.sql.'
 ---
 
-`api/sql/schema.sql` declares **63 tables** (61 application tables plus `meta` and `schema_migrations`) and **72 foreign-key constraints**.
+`api/sql/schema.sql` declares **64 tables** (62 application tables plus `meta` and `schema_migrations`) and **73 foreign-key constraints**.
 
 ## Accounts, Auth & Multi-Tenancy
 
@@ -34,6 +34,7 @@ description: 'Complete domain grouping of all 63 PostgreSQL tables and key uniqu
 | `oauth_grants`       | Shared Alexa/MCP grants (`client_type`: `'alexa'` / `'mcp'`), hashed refresh tokens, and `grant_data`.    |
 | `oauth_consents`     | Short-lived pending consent records (`10`-minute TTL for both MCP and Alexa).                             |
 | `oauth_auth_codes`   | Single-use PKCE authorization codes (`5`-minute TTL for MCP, `10`-minute TTL for Alexa).                  |
+| `oauth_device_codes` | RFC 8628 MCP device authorization codes (`10`-minute TTL, purged `10` minutes after expiry).              |
 | `alexa_event_grants` | Encrypted Login with Amazon (LWA) Event Gateway tokens (`lwa_access_token_enc`, `lwa_refresh_token_enc`). |
 | `alexa_event_outbox` | Durable proactive Alexa `ChangeReport` delivery outbox with worker lease fencing.                         |
 

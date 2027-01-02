@@ -133,15 +133,17 @@ On Windows PowerShell, call `curl.exe` and pass JSON payloads from files via `-d
 
 ## Utility & Internal Endpoints (Non-OpenAPI)
 
-| Method & Path                           | Access          | Purpose                                                                                          |
-| --------------------------------------- | --------------- | ------------------------------------------------------------------------------------------------ |
-| `GET /help`                             | `public`        | Operator guide rendered from `api/docs/MANUAL.md`                                                |
-| `GET /privacy`                          | `public`        | Privacy policy rendered from `api/docs/PRIVACY.md`                                               |
-| `GET /download`                         | `public`        | Signed Android APK download (`android.apkPath`; `404` when unset)                                |
-| `GET /.well-known/assetlinks.json`      | `public`        | Android Digital Asset Links (`android.packageName` & SHA-256 fingerprints)                       |
-| `GET /api/openapi.json`                 | `public`        | Live OpenAPI 3.1 specification (`docs7/openapi.json`)                                            |
-| `GET /api/docs`, `GET /api/docs/{file}` | `public`        | Self-hosted Swagger UI HTML and local static assets                                              |
-| `GET /internal/caddy/ask?domain=<host>` | Internal only   | O(1) Caddy On-Demand TLS domain verification (`200` allowed, `403` denied; no `X-Forwarded-For`) |
-| `GET /internal/allowed-hosts`           | Internal only   | Allowed host and custom-domain snapshot for `doorking-mcp`                                       |
-| `POST /internal/mcp/verify-token`       | Internal only   | Introspects `dkm_*` and `dkg_*` tokens for `doorking-mcp` (returns `404` externally)             |
-| `POST /api/session/mint-bearer`         | Retired (`404`) | Retired endpoint replaced by native OAuth 2.1 and `X-Client-Auth: bearer`                        |
+| Method & Path                             | Access          | Purpose                                                                                          |
+| ----------------------------------------- | --------------- | ------------------------------------------------------------------------------------------------ |
+| `GET /help`                               | `public`        | Operator guide rendered from `api/docs/MANUAL.md`                                                |
+| `GET /privacy`                            | `public`        | Privacy policy rendered from `api/docs/PRIVACY.md`                                               |
+| `GET /download`                           | `public`        | Signed Android APK download (`android.apkPath`; `404` when unset)                                |
+| `GET /.well-known/assetlinks.json`        | `public`        | Android Digital Asset Links (`android.packageName` & SHA-256 fingerprints)                       |
+| `GET /api/openapi.json`                   | `public`        | Live OpenAPI 3.1 specification (`docs7/openapi.json`)                                            |
+| `GET /api/docs`, `GET /api/docs/{file}`   | `public`        | Self-hosted Swagger UI HTML and local static assets                                              |
+| `GET /internal/caddy/ask?domain=<host>`   | Internal only   | O(1) Caddy On-Demand TLS domain verification (`200` allowed, `403` denied; no `X-Forwarded-For`) |
+| `GET /internal/allowed-hosts`             | Internal only   | Allowed host and custom-domain snapshot for `doorking-mcp`                                       |
+| `POST /internal/mcp/verify-token`         | Internal only   | Introspects `dkm_*` and `dkg_*` tokens for `doorking-mcp` (returns `404` externally)             |
+| `POST /api/session/mint-bearer`           | Retired (`404`) | Retired endpoint replaced by native OAuth 2.1 and `X-Client-Auth: bearer`                        |
+| `POST /oauth/device_authorization`        | `public`        | Starts an RFC 8628 MCP device sign-in (`10`-minute code TTL, `5`-second poll interval)           |
+| `GET /oauth/device`, `POST /oauth/device` | `public`        | Operator page to enter and verify a device code before continuing to OAuth consent               |

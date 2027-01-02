@@ -161,7 +161,7 @@ Under the gate's name at the top of the left-hand sidebar, a status badge shows 
 - **When a DK Cloud send fails:** the job message tells you what to do next:
   - _Changes were made in DK Cloud:_ a gate admin can review and overwrite them (which replaces the portal changes and sets the gate clock); other users should ask a gate admin.
   - _Send did not finish applying:_ a gate admin can send again to finish applying the changes; other users should ask a gate admin.
-  - _Item cannot be sent automatically:_ fix that item in DK Cloud, then send again. There is no overwrite option.
+  - _Item cannot be sent automatically:_ Fix the problem above, then send again. There is no overwrite option.
   - _Outcome unknown:_ it is not known whether the gate received the change. While DoorKing's account lock is still active, sending is refused with the time when you can try again. Once that lock ends, click **Send again** or **Pull residents**: sending always reads the gate fresh first (for both unclear and unverified sends) in the same job, stops cleanly if the change already arrived (without logging a new send), continues only if the gate holds the old data or your current pulled base and your confirmed preview still matches, and stops without writing anything if the gate holds unexpected changes. To recover from unexpected changes, click **Pull residents** to accept the gate's reading as the new base, resolve any conflicts, and click **Send again**. Scheduled sends stay skipped while an unclear outcome is unresolved.
 - **Protecting settings from conflicting saves:** if another user saves gate login, preferences, or settings while you are editing, the server stops your save and keeps the newer values. The page then shows the newer values. Check them and save again. Passwords have to be typed again. This protects every gate, even without DK Cloud.
 
@@ -177,6 +177,8 @@ If you **Pull residents** while you have unsent working-copy changes, the server
 ## 6. Residents and vendors
 
 **Residents** and **Vendors** list every entry in the gate's directory: directory code, name, hidden status, phone, entry code, security level, floor, elevator reference, cards, and notes. (The Web UI vendor form has no phone, hidden toggle, floor, or elevator field.)
+
+A gate that uses 10 area codes can hold a resident phone number with a letter (`A` to `F`) in it. Such a number cannot be kept when you switch the gate to 255 area codes: the change stops with `409 PHONE_INVALID` and names the number. Replace or clear that phone number, or delete the entry, then try again.
 
 ### Browsing, importing, and exporting
 
@@ -676,6 +678,7 @@ Alongside the web app and installable PWA, DoorKing Gate Manager supports native
   - The built-in Model Context Protocol (MCP) server lets you connect AI assistants using **OAuth 2.1 with PKCE**.
   - During the browser consent step, you can sign in with a passkey, password, staff SSO, or Resident Social Login and choose the exact permission level (**Read-only** inspection vs. **Working-copy staging & relays**) and tick the specific **gate relays** the AI assistant is allowed to buzz open. Sessions authenticated via Resident Social Login (`auth_class: 'social_resident'`) are strictly limited to minting `doorking:portal` grants for eligible resident gates.
   - You can audit or **Revoke** any connected AI assistant at any time under **User Settings → Connected AI Clients**.
+  - **Device sign-in (RFC 8628, API):** Clients can also start a device authorization at `POST /oauth/device_authorization` and direct you to `/oauth/device`. On the **Authorize a device** page, check that the code matches what your tool displays before continuing; never enter a code sent by someone else, and remember that the client name shown is unverified and supplied by the requesting client. After continuing, you review the **Unverified client name** warning, permissions, and gate relays on the consent page before approving or denying. Both the device code and the consent step expire after **10 minutes**. Resetting your password or deleting your account cancels open device codes tied to your account; when a gate admin removes your passkeys and biometric keys, open codes lose their passkey confirmation. (This covers the API only; the MCP client's own device sign-in command is added in a later release.)
 
 ## 15. Words used in this guide
 

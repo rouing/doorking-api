@@ -7,7 +7,7 @@ Everything outside physical gate panels and camera media files lives in **Postgr
 
 <Visibility for="agents">
 Critical database invariants for AI agents:
-- Authoritative declarative schema: `api/sql/schema.sql` (`63` tables, `72` foreign-key constraints).
+- Authoritative declarative schema: `api/sql/schema.sql` (`64` tables, `73` foreign-key constraints).
 - Encrypted values use `v1:<iv>:<tag>:<ciphertext>` (AES-256-GCM, random 12-byte IV, keyed by 32-byte `doorking.key`).
 - Pending DoorKing 1812 working-copy secrets are stored encrypted in `gate_working_secrets.ciphertext` (never plaintext in `gate_settings` or `history`).
 - Session tokens, API keys, email tokens, OAuth access tokens, refresh tokens, and authorization codes store SHA-256 hashes only.

@@ -39,6 +39,7 @@ Standalone **1812 Plus** and keypad-only **1812 Classic** panels cannot be progr
 
 - **Series 30 baud rates:** Rev `A`–`L` (`1833`/`1835`/`1837`) and Rev `A`–`K` (`1838`) run at `9600` baud. `19200` baud starts at Rev `M+` (`1833`/`1835`/`1837`) and Rev `L+` (`1838`).
 - **Model `1834` vs `1838` Relay 0:** `1834` sets `supportsRelay0: false` and strips cards, security levels, APB, elevators, and Tracker. DoorKing's own documents conflict on `1838` Relay 0, so the API deliberately keeps Relay 0 visible on `1838`.
+- **Not yet proven on hardware:** whether a Series 30 board with firmware other than `0x32` ever returns bytes other than `0xFF` in `[0xC00, 0xF80)` (a direct send then stops with `UNSUPPORTED_FIRMWARE_TAIL` before anything is written), and how DKS handles `AntiPassBack=N` for a `1834` over SOAP (checked only with synthetic data).
 - **Series 4E `memPlus`:** Setting `memPlus: "N"` caps relays to `3` and disables cards, security levels, elevators, and Tracker. Model `1818` sets `supportsRelay0: false` and rides generic `4E`.
 
 <Warning>

@@ -25,6 +25,8 @@ description: 'Advisory-locked schema migrations, migration history, cascading ga
 | `0009`  | `0009_audit_hardening_foundational`          | Adds `gate_share_invites`, `rate_limit_buckets`, `gate_jobs`, `schedule_runs`, `alexa_event_outbox`, `oauth_clients`, worker lease columns, and closed-enum `CHECK` constraints.         |
 | `0010`  | `0010_purge_legacy_mcp_sessions`             | Purges legacy non-OAuth `sessions.mcp_grant` rows minted prior to native OAuth 2.1.                                                                                                      |
 | `0011`  | `0011_dk_cloud_overlay`                      | Adds `managed_gates.dk_cloud_enabled` and `dk_cloud_entry_system_id` (Series 30 SOAP gates only) plus `gate_cloud_operations`, `gate_cloud_operation_files`, and `gate_cloud_snapshots`. |
+| `0012`  | `0012_recheck_base_ok`                       | Checks stored gate copies marked as not editable again after codec fixes. Changes no tables.                                                                                             |
+| `0013`  | `0013_oauth_device_codes`                    | Adds `oauth_device_codes` for RFC 8628 MCP device authorization and relaxes `oauth_consents` (`redirect_uri`, `code_challenge`, `device_code_hash`, and `oauth_consents_flow_check`).    |
 
 ## Deleting a Gate's Data
 
