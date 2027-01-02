@@ -342,9 +342,10 @@ export function computePrefsRevision(secretKey: Buffer, prefs: GatePrefs): strin
 }
 
 /**
- * Computes an opaque keyed HMAC-SHA-256 revision over the decoded settings `{ key, value }` pairs
- * (including unmasked secrets and Tracker strike times) so unrelated resident, card, code,
- * schedule, holiday, or board-info changes do not invalidate an open settings form.
+ * Computes an opaque keyed HMAC-SHA-256 revision over the given `{ key, value }` pairs: the decoded
+ * settings (including unmasked secrets and Tracker strike times) and the relays the gate offers to
+ * open. Unrelated resident, card, code, schedule, or holiday changes do not invalidate an open
+ * settings form.
  */
 export function computeSettingsRevision(
   secretKey: Buffer,

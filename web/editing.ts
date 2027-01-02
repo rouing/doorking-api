@@ -337,27 +337,25 @@ function createWorkingCopy(deps: ContextModule) {
               : setting,
         )
       : rawSettings;
-  // Covers derived setting values plus Series 30/4E Tracker lock state and intended strike times.
+  // Covers derived setting values, the relays the gate offers to open, and Series 30/4E Tracker lock state and
+  // intended strike times.
   const settingsRevisionFor = (
     systemFamily: SystemFamily,
     triad: boolean,
     derivedSettings: ReadonlyArray<Pick<dk.GateSetting, 'key' | 'value'>>,
     relayMeta: RelayStrikeMeta | null,
+    openableRelays: readonly number[],
   ): string => {
-    const entries =
-      triad && relayMeta
-        ? [
-            ...derivedSettings,
-            {
-              key: '__trackerLock:1',
-              value: `${relayMeta[1].locked ? 1 : 0}:${relayMeta[1].intended}`,
-            },
-            {
-              key: '__trackerLock:2',
-              value: `${relayMeta[2].locked ? 1 : 0}:${relayMeta[2].intended}`,
-            },
-          ]
-        : derivedSettings;
+    const entries = [
+      ...derivedSettings,
+      { key: '__openableRelays', value: openableRelays.join(',') },
+      ...(triad && relayMeta
+        ? ([1, 2] as const).map((relay) => ({
+            key: `__trackerLock:${relay}`,
+            value: `${relayMeta[relay].locked ? 1 : 0}:${relayMeta[relay].intended}`,
+          }))
+        : []),
+    ];
     return computeSettingsRevision(store.key, systemFamily, entries);
   };
   /**
@@ -435,6 +433,11 @@ function createWorkingCopy(deps: ContextModule) {
             gate: baseSettings[i]?.value ?? '',
           };
     });
+    const openableRelays = adapter.relays.openableRelays(
+      { [settingsFile]: file.base },
+      prefs,
+      caps,
+    );
     return [
       200,
       {
@@ -445,7 +448,14 @@ function createWorkingCopy(deps: ContextModule) {
         notes: dk.collectSettingDormancyNotes(dormancyCtx),
         systemFamily,
         boardInfo: attachBoardNotices(boardInfo, systemFamily),
-        revision: settingsRevisionFor(systemFamily, triad, derivedForRev, relayMeta),
+        openableRelays,
+        revision: settingsRevisionFor(
+          systemFamily,
+          triad,
+          derivedForRev,
+          relayMeta,
+          openableRelays,
+        ),
       },
     ];
   }
@@ -493,7 +503,13 @@ function createWorkingCopy(deps: ContextModule) {
     const derivedSettings = derivedSettingsOf(rawSettings, triad, relayMeta);
     checkExpectedRevision(
       opts?.expectedRevision,
-      settingsRevisionFor(liveGate.systemFamily, triad, derivedSettings, relayMeta),
+      settingsRevisionFor(
+        liveGate.systemFamily,
+        triad,
+        derivedSettings,
+        relayMeta,
+        adapter.relays.openableRelays({ [settingsFile]: file.base }, prefs, caps),
+      ),
     );
     const rawChanges: Body = { ...changes };
     const explicitRelays: (1 | 2)[] = [];
@@ -611,6 +627,7 @@ function createWorkingCopy(deps: ContextModule) {
           triad,
           nextDerivedSettings,
           nextRelayMeta,
+          adapter.relays.openableRelays({ [settingsFile]: file.base }, nextPrefs, caps),
         ),
       },
     ];

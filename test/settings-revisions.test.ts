@@ -453,6 +453,20 @@ test('prefs and settings (Series 30 + 1812): revision checks, concurrency, and T
     const setAfterTracker = await srv.call('GET', `${G30}/settings`);
     assert.notEqual(setAfterTracker.body.revision, setRevBeforeTracker);
 
+    // The relay list comes with the revision: a page opened with Tracker 1 on cannot save after it is off.
+    assert.deepEqual(setAfterTracker.body.openableRelays, [0, 2, 11, 12, 13, 14, 15, 16, 17, 18]);
+    const trackerOff = await srv.call('PUT', `${G30}/prefs`, { tracker: { enabled: false } });
+    assert.equal(trackerOff.status, 200, trackerOff.raw);
+    const setTrackerOff = await srv.call('GET', `${G30}/settings`);
+    assert.deepEqual(setTrackerOff.body.openableRelays, [0, 1, 2]);
+    assert.notEqual(setTrackerOff.body.revision, setAfterTracker.body.revision);
+    const staleRelays = await srv.call('PUT', `${G30}/settings`, {
+      expectedRevision: setAfterTracker.body.revision,
+      holdOpenRelay11: '10000000',
+    });
+    assert.equal(staleRelays.status, 409, staleRelays.raw);
+    assert.equal(staleRelays.body.code, 'SETTINGS_CHANGED');
+
     // Series 1812 settings: revision, resident edit leaves it unchanged, current accepted, stale refused.
     const s1812 = await srv.call('GET', `${G1812}/settings`);
     assert.equal(s1812.status, 200, s1812.raw);

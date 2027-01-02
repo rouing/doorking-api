@@ -547,6 +547,26 @@ test('cross-family parity: GateInfo.openableRelays reflects board profiles, Trac
     assert.deepEqual(byPhone.get('5554001'), [1, 2]); // 1834 removes relay 0
     assert.deepEqual(byPhone.get('5554002'), [1, 2]); // 1818 removes relay 0
     assert.deepEqual(byPhone.get('5554003'), [0, 1, 2]); // 1812 built-in 2 + expansionCount 1 = 3 relays (0..2)
+
+    for (const [phone, relays] of byPhone) {
+      const settings = await call('GET', `/api/gates/${phone}/settings`);
+      assert.equal(settings.status, 200, phone);
+      assert.deepEqual(settings.body.openableRelays, relays, phone);
+    }
+
+    // A board profile change can alter only the relay list; the settings revision must still change.
+    const before = await call('GET', '/api/gates/5554002/settings');
+    await dk.setGateBoardProfile(store, '5554002', {
+      boardModel: '1815',
+      boardRevision: null,
+      memPlus: null,
+    });
+    const after = await call('GET', '/api/gates/5554002/settings');
+    const valuesOf = (fields: unknown) =>
+      (fields as { key: string; value: string }[]).map(({ key, value }) => [key, value]);
+    assert.deepEqual(valuesOf(after.body.fields), valuesOf(before.body.fields));
+    assert.deepEqual(after.body.openableRelays, [0, 1, 2]);
+    assert.notEqual(after.body.revision, before.body.revision);
   }));
 
 test('cross-family parity: bulk setSecurityLevel allows clears on 1834 and MemPLUS-Off 4E while refusing series1812', () =>
