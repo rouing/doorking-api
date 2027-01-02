@@ -11,7 +11,7 @@ The authoritative machine-readable contract is OpenAPI 3.1 (`api/docs7/openapi.j
 Critical API conventions for AI agents:
 - Use your own instance's `/api/docs` for live calls; Docs7 displays `https://gate.example.com` via `overlays/docs7-server.yaml` with `playground.display: "simple"` and `proxy: false`.
 - DoorKing enforces strict same-origin checks (`403 Forbidden origin` on non-GET cross-origin requests outside MCP public CORS paths and Apple social callback `POST /api/social/{id}/callback` with `Origin: null` or `https://appleid.apple.com`).
-- Default request body format is `Content-Type: application/json` (`10,000`-byte limit unless overridden). Exceptions: `application/x-www-form-urlencoded` on Alexa and MCP token/revoke/approve routes and `POST /api/social/{id}/callback`; `application/octet-stream` on bridge OTA release uploads; 32 KB limit on MCP dynamic registration (`/register`, `/oauth/register`).
+- Default request body format is `Content-Type: application/json` (`10,000`-byte limit unless overridden). Exceptions: `application/x-www-form-urlencoded` on Alexa and MCP token/revoke/approve routes, `POST /oauth/device_authorization`, `POST /oauth/device`, and `POST /api/social/{id}/callback`; `application/octet-stream` on bridge OTA release uploads; 32 KB limit on MCP dynamic registration (`/register`, `/oauth/register`).
 - REST error responses return `{ "error": string, "code"?: "UPPER_SNAKE_CASE" }`.
 - When an `Authorization` header is present, the cookie session (`sid`) is ignored.
 - Non-OpenAPI server utility routes: `GET /help`, `GET /privacy`, `GET /download`, `GET /.well-known/assetlinks.json`, `GET /api/openapi.json`, `GET /api/docs`, `GET /internal/caddy/ask`, `GET /internal/allowed-hosts`, and `POST /internal/mcp/verify-token`.
@@ -33,10 +33,10 @@ Critical API conventions for AI agents:
 
 By default, `POST` and `PUT` require `Content-Type: application/json` (`415` otherwise) with a JSON object body and a **10,000-byte** limit (`413 Request body too large`). Content-type, CORS, and Origin exceptions enforced in `web/requests.ts`:
 
-- **Form-encoded (`application/x-www-form-urlencoded`):** Required on Alexa OAuth routes (`/api/oauth/alexa/approve`, `/api/oauth/alexa/token`, `/api/oauth/alexa/revoke`) and MCP OAuth routes (`/token`, `/oauth/token`, `/revoke`, `/oauth/revoke`, `/oauth/approve`).
+- **Form-encoded (`application/x-www-form-urlencoded`):** Required on Alexa OAuth routes (`/api/oauth/alexa/approve`, `/api/oauth/alexa/token`, `/api/oauth/alexa/revoke`) and MCP OAuth routes (`/token`, `/oauth/token`, `/revoke`, `/oauth/revoke`, `/oauth/approve`, `/oauth/device_authorization`, `/oauth/device`).
 - **Apple social callback (`POST /api/social/{id}/callback`):** Accepts `application/x-www-form-urlencoded` alongside JSON and allows `Origin: null` or `https://appleid.apple.com`.
 - **Binary upload (`application/octet-stream`):** Accepted alongside JSON on `POST /api/admin/bridge-ota/releases` and `POST /api/gates/{phone}/bridges/ota/releases`.
-- **MCP public CORS (`Access-Control-Allow-Origin: *`):** Enabled on `/.well-known/oauth-authorization-server`, `/register`, `/oauth/register`, `/token`, `/oauth/token`, `/revoke`, and `/oauth/revoke`.
+- **MCP public CORS (`Access-Control-Allow-Origin: *`):** Enabled on `/.well-known/oauth-authorization-server`, `/register`, `/oauth/register`, `/token`, `/oauth/token`, `/revoke`, `/oauth/revoke`, and `/oauth/device_authorization`. The code page `/oauth/device` is not included: it works only from the same origin.
 
 Route-specific body limits:
 
@@ -133,17 +133,15 @@ On Windows PowerShell, call `curl.exe` and pass JSON payloads from files via `-d
 
 ## Utility & Internal Endpoints (Non-OpenAPI)
 
-| Method & Path                             | Access          | Purpose                                                                                          |
-| ----------------------------------------- | --------------- | ------------------------------------------------------------------------------------------------ |
-| `GET /help`                               | `public`        | Operator guide rendered from `api/docs/MANUAL.md`                                                |
-| `GET /privacy`                            | `public`        | Privacy policy rendered from `api/docs/PRIVACY.md`                                               |
-| `GET /download`                           | `public`        | Signed Android APK download (`android.apkPath`; `404` when unset)                                |
-| `GET /.well-known/assetlinks.json`        | `public`        | Android Digital Asset Links (`android.packageName` & SHA-256 fingerprints)                       |
-| `GET /api/openapi.json`                   | `public`        | Live OpenAPI 3.1 specification (`docs7/openapi.json`)                                            |
-| `GET /api/docs`, `GET /api/docs/{file}`   | `public`        | Self-hosted Swagger UI HTML and local static assets                                              |
-| `GET /internal/caddy/ask?domain=<host>`   | Internal only   | O(1) Caddy On-Demand TLS domain verification (`200` allowed, `403` denied; no `X-Forwarded-For`) |
-| `GET /internal/allowed-hosts`             | Internal only   | Allowed host and custom-domain snapshot for `doorking-mcp`                                       |
-| `POST /internal/mcp/verify-token`         | Internal only   | Introspects `dkm_*` and `dkg_*` tokens for `doorking-mcp` (returns `404` externally)             |
-| `POST /api/session/mint-bearer`           | Retired (`404`) | Retired endpoint replaced by native OAuth 2.1 and `X-Client-Auth: bearer`                        |
-| `POST /oauth/device_authorization`        | `public`        | Starts an RFC 8628 MCP device sign-in (`10`-minute code TTL, `5`-second poll interval)           |
-| `GET /oauth/device`, `POST /oauth/device` | `public`        | Operator page to enter and verify a device code before continuing to OAuth consent               |
+| Method & Path                           | Access          | Purpose                                                                                          |
+| --------------------------------------- | --------------- | ------------------------------------------------------------------------------------------------ |
+| `GET /help`                             | `public`        | Operator guide rendered from `api/docs/MANUAL.md`                                                |
+| `GET /privacy`                          | `public`        | Privacy policy rendered from `api/docs/PRIVACY.md`                                               |
+| `GET /download`                         | `public`        | Signed Android APK download (`android.apkPath`; `404` when unset)                                |
+| `GET /.well-known/assetlinks.json`      | `public`        | Android Digital Asset Links (`android.packageName` & SHA-256 fingerprints)                       |
+| `GET /api/openapi.json`                 | `public`        | Live OpenAPI 3.1 specification (`docs7/openapi.json`)                                            |
+| `GET /api/docs`, `GET /api/docs/{file}` | `public`        | Self-hosted Swagger UI HTML and local static assets                                              |
+| `GET /internal/caddy/ask?domain=<host>` | Internal only   | O(1) Caddy On-Demand TLS domain verification (`200` allowed, `403` denied; no `X-Forwarded-For`) |
+| `GET /internal/allowed-hosts`           | Internal only   | Allowed host and custom-domain snapshot for `doorking-mcp`                                       |
+| `POST /internal/mcp/verify-token`       | Internal only   | Introspects `dkm_*` and `dkg_*` tokens for `doorking-mcp` (returns `404` externally)             |
+| `POST /api/session/mint-bearer`         | Retired (`404`) | Retired endpoint replaced by native OAuth 2.1 and `X-Client-Auth: bearer`                        |
