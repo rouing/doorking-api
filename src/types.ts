@@ -47,6 +47,7 @@ export {
   type GateSettingOption,
   type Job,
   type JobErrorCode,
+  type JobSendResult,
   type LiveRelaysReason,
   type LogoMode,
   type LogoSlot,

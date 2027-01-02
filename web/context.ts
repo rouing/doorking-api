@@ -16,6 +16,7 @@ import type {
   GatePrefs,
   GateRole,
   JobErrorCode,
+  JobSendResult,
 } from '../src/types.ts';
 import { logger, logMessages } from '../src/logging.ts';
 import { assert1812WritesEnabled, WRITES_1812_DISABLED_MESSAGE } from '../src/gate-pull.ts';
@@ -171,10 +172,6 @@ export interface LocalSyncLease {
   };
   cutoff?: Date;
 }
-/** Outcome classification for a DK Cloud send job (`what: 'send'`). Absent for non-cloud sends or failures after portal writes began. */
-export type SendResult =
-  'sent' | 'earlierSendArrived' | 'earlierSendArrivedChangesLeft' | 'stoppedBeforeSend';
-
 export interface JobState {
   id?: string;
   state: 'idle' | 'running' | 'done' | 'failed';
@@ -193,7 +190,7 @@ export interface JobState {
   conflicts?: CloudConflictItem[];
   adminConflicts?: CloudConflictItem[];
   adding?: boolean;
-  sendResult?: SendResult;
+  sendResult?: JobSendResult;
   localSync?: boolean;
   lease?: LocalSyncLease;
 }
@@ -204,7 +201,7 @@ export interface JobInfo {
   details?: RecordChange[];
   adding?: boolean;
   residentSelfService?: boolean;
-  initialSendResult?: SendResult;
+  initialSendResult?: JobSendResult;
   jobOrigin?: 'web' | 'api_key' | 'mcp' | 'schedule';
 }
 export interface PullSteps {
@@ -284,7 +281,7 @@ export interface JobEventPayload {
   accountFenceUntil?: string;
   conflicts?: CloudConflictItem[];
   adding?: boolean;
-  sendResult?: SendResult;
+  sendResult?: JobSendResult;
   busyElsewhere?: boolean;
   localSync?: boolean;
   linkOffline?: true;
