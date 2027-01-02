@@ -20,7 +20,7 @@
     "@fastify/cookie": "^11.1.5",
     "@fastify/helmet": "^13.2.0",
     "@fastify/static": "^10.1.12",
-    "@inquirer/password": "^5.3.1",
+    "@inquirer/password": "^7.0.3",
     "@logtape/file": "^2.4.2",
     "@logtape/logtape": "^2.4.2",
     "@logtape/redaction": "^2.4.2",
