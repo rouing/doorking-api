@@ -7,7 +7,7 @@
 import crypto from 'node:crypto';
 import { setTimeout as sleepDelay } from 'node:timers/promises';
 import { isAlexaEnabled, isAlexaEventsConfigured, type ServerConfig } from './config.ts';
-import { all, decrypt, encrypt, one, phoneDigits, run, type Store } from './db.ts';
+import { all, decrypt, encrypt, one, phoneDigits, run, transaction, type Store } from './db.ts';
 import { httpError } from './errors.ts';
 import { sanitizeMcpGrant, type SessionAuthClass } from './users.ts';
 
@@ -273,17 +273,24 @@ export async function enqueueAlexaEventsForRelayChange(
   },
 ): Promise<number> {
   const phoneKey = phoneDigits(input.phone);
-  return run(
-    store,
-    `INSERT INTO alexa_event_outbox (grant_id, phone, relay, payload)
-     SELECT g.grant_id, $1, $2, $3::jsonb
-     FROM alexa_event_grants g
-     JOIN oauth_grants og ON og.id = g.grant_id
-     WHERE og.client_type = 'alexa'
-       AND og.expires_at > now()
-       AND COALESCE(og.grant_data->'relays'->$1, '[]'::jsonb) @> to_jsonb($2::integer)`,
-    [phoneKey, input.relay, JSON.stringify(input.payload)],
-  );
+  return transaction(store, async (tx) => {
+    const gate = await one(tx, 'SELECT 1 AS x FROM managed_gates WHERE phone = $1 FOR KEY SHARE', [
+      phoneKey,
+    ]);
+    if (!gate) return 0;
+    return run(
+      tx,
+      `INSERT INTO alexa_event_outbox (grant_id, phone, relay, payload)
+       SELECT g.grant_id, $1, $2, $3::jsonb
+       FROM alexa_event_grants g
+       JOIN oauth_grants og ON og.id = g.grant_id
+       WHERE og.client_type = 'alexa'
+         AND og.expires_at > now()
+         AND COALESCE(og.grant_data->'relays'->$1, '[]'::jsonb) @> to_jsonb($2::integer)
+       FOR KEY SHARE OF og SKIP LOCKED`,
+      [phoneKey, input.relay, JSON.stringify(input.payload)],
+    );
+  });
 }
 
 /**

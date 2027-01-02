@@ -746,7 +746,7 @@ test(
 // 4. Migration 0009 Full Matrix (A3-05, A3-06, A4-06)
 
 test(
-  'greenfield openStore seeds schema_migrations versions 1..12',
+  'greenfield openStore seeds schema_migrations versions 1..13',
   withDir(async (dir) => {
     const keyFile = makeKeyFile(dir);
     const schema = `t_${crypto.randomBytes(6).toString('hex')}`;
@@ -758,12 +758,13 @@ test(
       );
       assert.deepEqual(
         rows.map((r) => r.version),
-        [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
+        [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13],
       );
       assert.equal(rows[8]?.name, '0009_audit_hardening_foundational');
       assert.equal(rows[9]?.name, '0010_purge_legacy_mcp_sessions');
       assert.equal(rows[10]?.name, '0011_dk_cloud_overlay');
       assert.equal(rows[11]?.name, '0012_recheck_base_ok');
+      assert.equal(rows[12]?.name, '0013_oauth_device_codes');
     } finally {
       await dropStore(store);
     }

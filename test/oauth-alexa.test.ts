@@ -11,6 +11,10 @@ import { deriveAlexaEndpointId } from '../src/alexa-endpoints.ts';
 import {
   ALEXA_ACCESS_TOKEN_PREFIX,
   ALEXA_REFRESH_TOKEN_PREFIX,
+  bindOAuthConsentSession,
+  consumeOAuthConsentAndIssueCode,
+  createOAuthConsent,
+  exchangeAlexaAuthCode,
   hashOAuthToken,
   sweepAlexaOAuth,
 } from '../src/oauth-alexa.ts';
@@ -1068,6 +1072,7 @@ test(
       '/.well-known/oauth-authorization-server': true,
       '/register': true,
       '/oauth/register': true,
+      '/oauth/device_authorization': true,
       '/authorize': true,
       '/oauth/authorize': true,
       '/token': true,
@@ -1089,7 +1094,8 @@ test(
       const isFormPost =
         r.method === 'POST' &&
         (/^\/api\/social\/[^/]+\/callback$/.test(concretePath) ||
-          concretePath === '/oauth/approve');
+          concretePath === '/oauth/approve' ||
+          concretePath === '/oauth/device');
       const isBinaryPost = r.method === 'POST' && concretePath === '/api/admin/bridge-ota/releases';
       const bodyHeaders: Record<string, string> =
         r.method === 'POST' || r.method === 'PUT'
@@ -1145,6 +1151,23 @@ test(
           'ALEXA_SCOPE_REQUIRED',
           `cookie ${r.method} ${r.pattern}`,
         );
+        continue;
+      }
+
+      if (r.pattern === '/oauth/device') {
+        // Pre-sign-in device pages reject Authorization (403 HTML); GET rejects Alexa cookies via ALEXA_SCOPE_REQUIRED
+        // while POST ignores sid altogether (isMcpOAuthPublicPost) and fails closed on missing consent cookie (400 HTML).
+        assert.equal(bearerRes.status, 403, `bearer ${r.method} ${r.pattern}: ${bearerRes.text}`);
+        if (r.method === 'GET') {
+          assert.equal(cookieRes.status, 403, `cookie ${r.method} ${r.pattern}: ${cookieRes.text}`);
+          assert.equal(
+            cookieRes.json.code,
+            'ALEXA_SCOPE_REQUIRED',
+            `cookie ${r.method} ${r.pattern}`,
+          );
+        } else {
+          assert.equal(cookieRes.status, 400, `cookie ${r.method} ${r.pattern}: ${cookieRes.text}`);
+        }
         continue;
       }
 
@@ -2875,6 +2898,135 @@ test('W2A2-11: claimAlexaEventOutbox serializes same (grant, phone, relay) acros
     assert.deepEqual(sentStates, ['LOCKED', 'UNLOCKED', 'LOCKED']);
   } finally {
     await waitForAppIdle(modules);
+    await dropStore(store);
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('Alexa approval after MFA clear stores strong_at NULL, approval with deleted session fails, and enqueue for deleted gate returns 0', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dk-alexa-recheck-'));
+  const store = await testStore(dir);
+  try {
+    await dk.createUser(store, {
+      username: 'owner',
+      ['pass' + 'word']: PW,
+      createdBy: 'test',
+      mustChangePassword: false,
+    });
+    await seedResidentGate(store, 'alice');
+    const rawSid = await dk.createSession(store, 'alice');
+    const sHash = hashOAuthToken(rawSid);
+    await dk.run(store, 'UPDATE sessions SET strong_at = now() WHERE token_hash = $1', [sHash]);
+    const bh = crypto.randomBytes(32).toString('hex');
+    const pkce = makePkce();
+    const consent = await createOAuthConsent(store, {
+      browserHash: bh,
+      clientId: ALEXA_CLIENT_ID,
+      redirectUri: ALEXA_REDIRECT_URI,
+      state: 'mfa-recheck',
+      scope: 'doorking:portal',
+      codeChallenge: pkce.challenge,
+    });
+    assert.equal(
+      await bindOAuthConsentSession(store, {
+        consentId: consent.id,
+        browserHash: bh,
+        username: 'alice',
+        sessionHash: sHash,
+      }),
+      true,
+    );
+
+    // Clear MFA before consent consumption -> issued code and grant have strong_at = NULL.
+    await dk.clearUserMfa(store, 'alice');
+    const issued = await consumeOAuthConsentAndIssueCode(store, {
+      consentId: consent.id,
+      browserHash: bh,
+      username: 'alice',
+      sessionHash: sHash,
+      authClass: 'full',
+      stepUpMs: 180 * 60_000,
+      grantData: {
+        clientName: 'Amazon Alexa',
+        scopes: ['doorking:portal'],
+        relays: { [GATE_A.phoneNumber]: [0] },
+        allowActivity: false,
+      },
+    });
+    assert.ok(issued);
+    const codeRow = await dk.one<{ strong_at: unknown }>(
+      store,
+      'SELECT strong_at FROM oauth_auth_codes WHERE code_hash = $1',
+      [hashOAuthToken(issued.code)],
+    );
+    assert.equal(codeRow?.strong_at, null);
+
+    const ex = await exchangeAlexaAuthCode(store, {
+      code: issued.code,
+      clientId: ALEXA_CLIENT_ID,
+      redirectUri: ALEXA_REDIRECT_URI,
+      codeVerifier: pkce.verifier,
+    });
+    assert.equal(ex.ok, true);
+    if (!ex.ok) return;
+    const grant = await dk.one<{ id: string; strong_at: unknown }>(
+      store,
+      'SELECT id, strong_at FROM oauth_grants WHERE refresh_token_hash = $1',
+      [hashOAuthToken(ex.token.refreshToken)],
+    );
+    assert.ok(grant);
+    assert.equal(grant.strong_at, null);
+    await dk.run(
+      store,
+      `INSERT INTO alexa_event_grants (grant_id, region, lwa_access_token_enc, lwa_refresh_token_enc, lwa_expires_at)
+       VALUES ($1, 'na', 'enc-a', 'enc-r', now() + INTERVAL '1 hour')`,
+      [grant.id],
+    );
+
+    // Deleting the bound session makes approval fail while leaving consent intact.
+    const c2 = await createOAuthConsent(store, {
+      browserHash: bh,
+      clientId: ALEXA_CLIENT_ID,
+      redirectUri: ALEXA_REDIRECT_URI,
+      state: 'deleted-session',
+      scope: 'doorking:portal',
+      codeChallenge: makePkce().challenge,
+    });
+    await bindOAuthConsentSession(store, {
+      consentId: c2.id,
+      browserHash: bh,
+      username: 'alice',
+      sessionHash: sHash,
+    });
+    await dk.run(store, 'DELETE FROM sessions WHERE token_hash = $1', [sHash]);
+    assert.equal(
+      await consumeOAuthConsentAndIssueCode(store, {
+        consentId: c2.id,
+        browserHash: bh,
+        username: 'alice',
+        sessionHash: sHash,
+        authClass: 'full',
+        stepUpMs: 180 * 60_000,
+        grantData: {
+          clientName: 'Amazon Alexa',
+          scopes: ['doorking:portal'],
+          relays: { [GATE_A.phoneNumber]: [0] },
+          allowActivity: false,
+        },
+      }),
+      null,
+    );
+    assert.ok(await dk.one(store, 'SELECT 1 FROM oauth_consents WHERE id = $1', [c2.id]));
+
+    // Enqueue for a deleted gate that the grant still lists returns 0.
+    await dk.run(store, 'DELETE FROM managed_gates WHERE phone = $1', [GATE_A.phoneNumber]);
+    const enqueued = await dk.enqueueAlexaEventsForRelayChange(store, {
+      phone: GATE_A.phoneNumber,
+      relay: 0,
+      payload: { lockState: 'LOCKED' },
+    });
+    assert.equal(enqueued, 0);
+  } finally {
     await dropStore(store);
     fs.rmSync(dir, { recursive: true, force: true });
   }

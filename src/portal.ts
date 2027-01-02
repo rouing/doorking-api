@@ -431,10 +431,12 @@ async function revokeOldResident(
       "DELETE FROM gate_access WHERE phone = $1 AND username = $2 AND role = 'resident'",
       [phoneKey, name],
     );
-    await run(tx, 'UPDATE sessions SET gate = NULL WHERE username = $1 AND gate = $2', [
-      name,
-      phoneKey,
-    ]);
+    if (!willWipe) {
+      await run(tx, 'UPDATE sessions SET gate = NULL WHERE username = $1 AND gate = $2', [
+        name,
+        phoneKey,
+      ]);
+    }
   }
   if (willWipe) {
     await deleteUserCompletely(tx, name);

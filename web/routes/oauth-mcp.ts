@@ -13,9 +13,13 @@ import { logger } from '../../src/logging.ts';
 import {
   MCP_ACCESS_TOKEN_PREFIX,
   MCP_CONSENT_TTL_MS,
+  MCP_DEVICE_GRANT_TYPE,
   bindMcpConsentSession,
   consumeMcpConsentAndIssueCode,
   createMcpConsent,
+  createMcpDeviceAuthorization,
+  createMcpDeviceConsent,
+  decideMcpDeviceConsent,
   deleteMcpConsent,
   exchangeMcpAuthCode,
   findMcpConsent,
@@ -23,12 +27,16 @@ import {
   hashOAuthToken,
   isValidCodeChallenge,
   mcpResourcesMatch,
+  normalizeUserCode,
+  pollMcpDeviceCode,
   redirectUriMatches,
   refreshMcpGrant,
   registerOAuthClient,
   revokeMcpToken,
   timingSafeEqualString,
   verifyMcpAccessToken,
+  type McpApprovalError,
+  type McpStepUpLevel,
 } from '../../src/oauth-mcp.ts';
 import { requestHost } from '../auth.ts';
 import type { Session } from '../context.ts';
@@ -37,6 +45,8 @@ import { route, type Route } from '../routing.ts';
 import {
   mcpOAuthCsp,
   renderMcpConsentPage,
+  renderMcpDeviceCodePage,
+  renderMcpDeviceResultPage,
   renderMcpErrorPage,
   renderMcpSameSiteHop,
   renderMcpSignInPage,
@@ -69,7 +79,7 @@ const SCOPE_META: Record<McpScope, { label: string; description: string; require
   'doorking:stage': {
     label: 'Stage changes',
     description:
-      'Pull gates and stage directory or settings edits in the working copy. Requires Read gate data.',
+      'Pull gates, stage directory or settings edits in the working copy, and save gate preferences immediately on the server (PUT /prefs, not undone by working-copy discard, including Tracker switches). Requires Read gate data.',
     requires: 'doorking:read',
   },
   'doorking:physical': {
@@ -175,6 +185,7 @@ export function oauthMcpRoutes(modules: Modules): Route[] {
     prefsOf,
     store,
     SIGN_IN_WINDOW_MS,
+    STEP_UP_MS,
   } = modules.context;
   const {
     clientIp,
@@ -189,11 +200,11 @@ export function oauthMcpRoutes(modules: Modules): Route[] {
   } = modules.auth;
 
   const windowSec = Math.max(1, Math.ceil(SIGN_IN_WINDOW_MS / 1000));
-  const limiter = (prefix: string, points: number) =>
+  const limiter = (prefix: string, points: number, durationSec = windowSec) =>
     dk.createPgRateLimiter(store.pool, {
       keyPrefix: prefix,
       points,
-      duration: windowSec,
+      duration: durationSec,
       failClosed: true,
       schemaName: store.schema,
     });
@@ -203,11 +214,17 @@ export function oauthMcpRoutes(modules: Modules): Route[] {
   const tokenLimiter = limiter('mcp_oauth_token', 60);
   const revokeLimiter = limiter('mcp_oauth_revoke', 60);
   const approveLimiter = limiter('mcp_oauth_approve', 30);
+  const deviceAuthLimiter = limiter('mcp_oauth_device_auth', 20);
+  const deviceVerifyLimiter = limiter('mcp_oauth_device_verify', 20);
+  const devicePollLimiter = limiter('mcp_oauth_device_poll', 240, 15 * 60);
 
   const ipKey = (req: FastifyRequest): string => dk.normalizeRateLimitIp(clientIp(req));
 
   const mcpOriginFor = (req: FastifyRequest): string | null =>
     originForAllowedHost(requestHost(req));
+
+  const hasExactOrigin = (req: FastifyRequest, origin: string | null): boolean =>
+    typeof req.headers.origin === 'string' && origin !== null && req.headers.origin === origin;
 
   const consentCookieOpts = (req: FastifyRequest): CookieSerializeOptions => ({
     httpOnly: true,
@@ -224,6 +241,12 @@ export function oauthMcpRoutes(modules: Modules): Route[] {
       .update(`${consentId}:${browserHash}:${sessionHash}`)
       .digest('hex');
   };
+
+  const deviceCsrfTokenFor = (browserHash: string): string =>
+    crypto
+      .createHmac('sha256', store.key)
+      .update(`mcp-oauth-device-csrf:${browserHash}`)
+      .digest('hex');
 
   async function loadConsentOptions(
     session: Session,
@@ -441,6 +464,14 @@ export function oauthMcpRoutes(modules: Modules): Route[] {
     if (!client || client.registeredOrigin !== origin.toLowerCase()) {
       return sendHtml(reply, 400, renderMcpErrorPage('Unknown OAuth client.'), nonce);
     }
+    if (!client.grantTypes.includes('authorization_code')) {
+      return sendHtml(
+        reply,
+        400,
+        renderMcpErrorPage('This client is not authorized for the authorization_code grant.'),
+        nonce,
+      );
+    }
     if (!redirectUri || !client.redirectUris.some((reg) => redirectUriMatches(redirectUri, reg))) {
       return sendHtml(
         reply,
@@ -521,14 +552,15 @@ export function oauthMcpRoutes(modules: Modules): Route[] {
     reply: FastifyReply;
   }) => {
     setNoStoreHeaders(reply);
-    if (!(await tokenLimiter.consume(ipKey(req))).allowed) {
+    const grantType = formText(body.grant_type);
+    const activeLimiter = grantType === MCP_DEVICE_GRANT_TYPE ? devicePollLimiter : tokenLimiter;
+    if (!(await activeLimiter.consume(ipKey(req))).allowed) {
       return reply.code(429).send({
         error: 'temporarily_unavailable',
         error_description: 'Too many token requests. Try again later.',
       });
     }
 
-    const grantType = formText(body.grant_type);
     const clientId = formText(body.client_id);
     const resource = formText(body.resource) || undefined;
     if (!clientId) {
@@ -617,9 +649,57 @@ export function oauthMcpRoutes(modules: Modules): Route[] {
       }
     }
 
+    if (grantType === MCP_DEVICE_GRANT_TYPE) {
+      const origin = mcpOriginFor(req);
+      if (!origin) {
+        return reply.code(400).send({
+          error: 'invalid_request',
+          error_description: 'Forbidden host.',
+        });
+      }
+      const deviceCode = formText(body.device_code);
+      if (!deviceCode) {
+        return reply.code(400).send({
+          error: 'invalid_request',
+          error_description: 'device_code is required.',
+        });
+      }
+      try {
+        const result = await pollMcpDeviceCode(store, { deviceCode, clientId, origin, resource });
+        if (!result.ok) {
+          const descriptions: Record<typeof result.error, string> = {
+            invalid_grant: 'Invalid or unknown device code.',
+            invalid_target: 'Resource does not match the authorized target.',
+            expired_token: 'Device code has expired.',
+            access_denied: 'The authorization request was denied.',
+            slow_down: 'Polling too frequently. Slow down.',
+            authorization_pending: 'The authorization request is still pending.',
+          };
+          return reply.code(400).send({
+            error: result.error,
+            error_description: descriptions[result.error],
+          });
+        }
+        return reply.code(200).send({
+          access_token: result.token.accessToken,
+          token_type: 'Bearer',
+          expires_in: result.token.expiresIn,
+          refresh_token: result.token.refreshToken,
+          scope: result.token.scope,
+        });
+      } catch (err) {
+        logger('session').error`MCP device token poll failed: ${(err as Error).message}`;
+        return reply.code(500).send({
+          error: 'server_error',
+          error_description: 'Temporary server error. Please retry.',
+        });
+      }
+    }
+
     return reply.code(400).send({
       error: 'unsupported_grant_type',
-      error_description: 'Supported grant types are authorization_code and refresh_token.',
+      error_description:
+        'Supported grant types are authorization_code, refresh_token, and urn:ietf:params:oauth:grant-type:device_code.',
     });
   };
 
@@ -672,11 +752,12 @@ export function oauthMcpRoutes(modules: Modules): Route[] {
       return reply.code(200).send({
         issuer: origin,
         authorization_endpoint: `${origin}/authorize`,
+        device_authorization_endpoint: `${origin}/oauth/device_authorization`,
         token_endpoint: `${origin}/token`,
         registration_endpoint: `${origin}/register`,
         revocation_endpoint: `${origin}/revoke`,
         response_types_supported: ['code'],
-        grant_types_supported: ['authorization_code', 'refresh_token'],
+        grant_types_supported: ['authorization_code', 'refresh_token', MCP_DEVICE_GRANT_TYPE],
         code_challenge_methods_supported: ['S256'],
         token_endpoint_auth_methods_supported: ['none'],
         revocation_endpoint_auth_methods_supported: ['none'],
@@ -688,6 +769,190 @@ export function oauthMcpRoutes(modules: Modules): Route[] {
     route('POST', '/oauth/register', 'public', handleRegister),
     route('GET', '/authorize', 'public', handleAuthorize),
     route('GET', '/oauth/authorize', 'public', handleAuthorize),
+
+    route('POST', '/oauth/device_authorization', 'public', async ({ body, req, reply }) => {
+      setNoStoreHeaders(reply);
+      if (!(await deviceAuthLimiter.consume(ipKey(req))).allowed) {
+        return reply.code(429).send({
+          error: 'temporarily_unavailable',
+          error_description: 'Too many device authorization attempts. Try again later.',
+        });
+      }
+      const origin = mcpOriginFor(req);
+      if (!origin) {
+        return reply.code(400).send({
+          error: 'invalid_request',
+          error_description: 'Forbidden host.',
+        });
+      }
+      const clientId = formText(body.client_id);
+      const scopeRaw = formText(body.scope);
+      const resourceRaw = formText(body.resource);
+      if (!clientId) {
+        return reply.code(400).send({
+          error: 'invalid_request',
+          error_description: 'client_id is required.',
+        });
+      }
+      const expectedResource = `${origin}/mcp`;
+      if (
+        resourceRaw &&
+        (resourceRaw.includes('#') || !mcpResourcesMatch(resourceRaw, expectedResource))
+      ) {
+        return reply.code(400).send({
+          error: 'invalid_target',
+          error_description: 'The requested resource URI does not match this server.',
+        });
+      }
+      const scopes = parseRequestedScopes(scopeRaw);
+      if (!scopes) {
+        return reply.code(400).send({
+          error: 'invalid_scope',
+          error_description: 'No supported DoorKing scope was requested.',
+        });
+      }
+      try {
+        const result = await createMcpDeviceAuthorization(store, {
+          clientId,
+          scope: scopes.join(' '),
+          resource: expectedResource,
+          origin,
+        });
+        if (!result.ok) {
+          return reply.code(400).send({
+            error: result.error,
+            error_description:
+              result.error === 'invalid_client'
+                ? 'Unknown OAuth client.'
+                : 'This client is not authorized for the device authorization grant.',
+          });
+        }
+        return reply.code(200).send({
+          device_code: result.deviceCode,
+          user_code: result.userCode,
+          verification_uri: `${origin}/oauth/device`,
+          verification_uri_complete: `${origin}/oauth/device?user_code=${encodeURIComponent(result.userCode)}`,
+          expires_in: result.expiresIn,
+          interval: result.interval,
+        });
+      } catch (err) {
+        logger('session').error`MCP device authorization failed: ${(err as Error).message}`;
+        return reply.code(500).send({
+          error: 'server_error',
+          error_description: 'Temporary server error. Please retry.',
+        });
+      }
+    }),
+
+    route('GET', '/oauth/device', 'public', async ({ req, reply }) => {
+      const nonce = crypto.randomBytes(16).toString('base64');
+      if (req.headers.authorization !== undefined) {
+        return sendHtml(
+          reply,
+          403,
+          renderMcpErrorPage('Authorization headers are not allowed on device pages.'),
+          nonce,
+        );
+      }
+      const origin = mcpOriginFor(req);
+      if (!origin) {
+        return sendHtml(reply, 400, renderMcpErrorPage('Forbidden host.'), nonce);
+      }
+      const query = parseUniqueQuery(req.url);
+      if (!query) {
+        return sendHtml(
+          reply,
+          400,
+          renderMcpErrorPage('Duplicate query parameters are not allowed.'),
+          nonce,
+        );
+      }
+      const existingCookie = req.cookies?.[CONSENT_COOKIE_NAME];
+      const browserSecret =
+        existingCookie && CONSENT_COOKIE_RE.test(existingCookie)
+          ? existingCookie
+          : crypto.randomBytes(32).toString('hex');
+      reply.setCookie(CONSENT_COOKIE_NAME, browserSecret, consentCookieOpts(req));
+      const csrfToken = deviceCsrfTokenFor(hashOAuthToken(browserSecret));
+      const rawCode = query.get('user_code') ?? '';
+      const normalized = rawCode ? normalizeUserCode(rawCode) : null;
+      const prefill = normalized ? `${normalized.slice(0, 4)}-${normalized.slice(4)}` : '';
+      return sendHtml(
+        reply,
+        200,
+        renderMcpDeviceCodePage({
+          csrfToken,
+          siteName: defaults.siteName,
+          userCode: prefill,
+        }),
+        nonce,
+      );
+    }),
+
+    route('POST', '/oauth/device', 'public', async ({ body, req, reply }) => {
+      const nonce = crypto.randomBytes(16).toString('base64');
+      setNoStoreHeaders(reply);
+      if (!(await deviceVerifyLimiter.consume(ipKey(req))).allowed) {
+        return sendHtml(
+          reply,
+          429,
+          renderMcpErrorPage('Too many verification attempts. Please try again shortly.'),
+          nonce,
+        );
+      }
+      if (req.headers.authorization !== undefined) {
+        return sendHtml(
+          reply,
+          403,
+          renderMcpErrorPage('Authorization headers are not allowed on device submissions.'),
+          nonce,
+        );
+      }
+      const origin = mcpOriginFor(req);
+      if (!hasExactOrigin(req, origin) || !origin) {
+        return sendHtml(reply, 403, renderMcpErrorPage('Invalid or missing Origin header.'), nonce);
+      }
+      const browserSecret = req.cookies?.[CONSENT_COOKIE_NAME] ?? '';
+      if (!CONSENT_COOKIE_RE.test(browserSecret)) {
+        return sendHtml(
+          reply,
+          400,
+          renderMcpErrorPage('Authorization cookie missing or expired.'),
+          nonce,
+        );
+      }
+      const browserHash = hashOAuthToken(browserSecret);
+      const expectedCsrf = deviceCsrfTokenFor(browserHash);
+      const csrf = formText(body.csrf);
+      if (!csrf || !timingSafeEqualString(csrf, expectedCsrf)) {
+        return sendHtml(
+          reply,
+          403,
+          renderMcpErrorPage('Security check failed. Reload the page and try again.'),
+          nonce,
+        );
+      }
+      const normalized = normalizeUserCode(formText(body.user_code));
+      const invalidCodePage = () =>
+        sendHtml(
+          reply,
+          400,
+          renderMcpDeviceCodePage({
+            csrfToken: expectedCsrf,
+            siteName: defaults.siteName,
+            error: 'Invalid or expired device code.',
+          }),
+          nonce,
+        );
+      if (!normalized) return invalidCodePage();
+      const consent = await createMcpDeviceConsent(store, {
+        userCode: normalized,
+        origin,
+        browserHash,
+      });
+      if (!consent) return invalidCodePage();
+      return reply.redirect(`/oauth/consent/${consent.id}`, 302);
+    }),
 
     route('GET', '/oauth/consent/:id', 'public', async ({ session, params, req, reply }) => {
       const nonce = crypto.randomBytes(16).toString('base64');
@@ -822,8 +1087,9 @@ export function oauthMcpRoutes(modules: Modules): Route[] {
           nonce,
         );
       }
-      if (!req.headers.origin) {
-        return sendHtml(reply, 403, renderMcpErrorPage('Missing Origin header.'), nonce);
+      const origin = mcpOriginFor(req);
+      if (!hasExactOrigin(req, origin) || !origin) {
+        return sendHtml(reply, 403, renderMcpErrorPage('Invalid or missing Origin header.'), nonce);
       }
 
       const consentId = formText(body.consentId).trim().toLowerCase();
@@ -841,7 +1107,6 @@ export function oauthMcpRoutes(modules: Modules): Route[] {
           nonce,
         );
       }
-      const origin = mcpOriginFor(req);
       const browserHash = hashOAuthToken(browserSecret);
       const consent = await findMcpConsent(store, consentId);
       if (
@@ -882,6 +1147,32 @@ export function oauthMcpRoutes(modules: Modules): Route[] {
       }
 
       if (decision === 'deny') {
+        if (consent.deviceCodeHash !== null) {
+          const decided = await decideMcpDeviceConsent(store, {
+            consentId,
+            browserHash,
+            username: session.user,
+            sessionHash: session.tokenHash,
+            decision: { approve: false },
+          });
+          if (!decided.ok) {
+            return sendHtml(
+              reply,
+              400,
+              renderMcpErrorPage('This authorization request was already used or expired.'),
+              nonce,
+            );
+          }
+          return sendHtml(
+            reply,
+            200,
+            renderMcpDeviceResultPage({
+              approved: false,
+              siteName: defaults.siteName,
+            }),
+            nonce,
+          );
+        }
         const deleted = await deleteMcpConsent(store, consentId, browserHash);
         if (!deleted) {
           return sendHtml(
@@ -945,7 +1236,12 @@ export function oauthMcpRoutes(modules: Modules): Route[] {
       const approvesElevated =
         selectedScopes.includes('doorking:stage') || selectedScopes.includes('doorking:physical');
 
-      const reRenderError = (status: number, error: string, errorCode?: string) =>
+      const reRenderError = (
+        status: number,
+        error: string,
+        errorCode?: string,
+        stepUpOverride?: McpStepUpMode,
+      ) =>
         sendHtml(
           reply,
           status,
@@ -965,12 +1261,37 @@ export function oauthMcpRoutes(modules: Modules): Route[] {
             ),
             gates: options.gates,
             allowActivity,
-            stepUpMode: computeStepUpMode(session, options, selectedScopes),
+            stepUpMode: stepUpOverride ?? computeStepUpMode(session, options, selectedScopes),
             error,
             errorCode,
           }),
           nonce,
         );
+
+      const renderApprovalError = (error: McpApprovalError) => {
+        if (error === 'STRONG_AUTH_REQUIRED') {
+          return reRenderError(
+            403,
+            'Strong authentication (passkey or MFA SSO) is required before approving stage or physical control.',
+            'STRONG_AUTH_REQUIRED',
+            'strong',
+          );
+        }
+        if (error === 'STEP_UP_REQUIRED') {
+          return reRenderError(
+            403,
+            "Confirm it's you (passkey or password) before approving stage or physical control.",
+            'STEP_UP_REQUIRED',
+            'standard',
+          );
+        }
+        return sendHtml(
+          reply,
+          400,
+          renderMcpErrorPage('This authorization request was already used or expired.'),
+          nonce,
+        );
+      };
 
       for (const s of selectedScopes) {
         const reqScope = SCOPE_META[s].requires;
@@ -1002,18 +1323,10 @@ export function oauthMcpRoutes(modules: Modules): Route[] {
 
       if (approvesElevated) {
         if (options.hasStrongAdminGate && !strongActive) {
-          return reRenderError(
-            403,
-            'Strong authentication (passkey or MFA SSO) is required before approving stage or physical control.',
-            'STRONG_AUTH_REQUIRED',
-          );
+          return renderApprovalError('STRONG_AUTH_REQUIRED');
         }
         if (!options.hasStrongAdminGate && !stepUpActive) {
-          return reRenderError(
-            403,
-            "Confirm it's you (passkey or password) before approving stage or physical control.",
-            'STEP_UP_REQUIRED',
-          );
+          return renderApprovalError('STEP_UP_REQUIRED');
         }
       }
 
@@ -1025,32 +1338,57 @@ export function oauthMcpRoutes(modules: Modules): Route[] {
         return reRenderError(400, 'Select at least one entrance or allow activity history.');
       }
 
+      const requiredStepUp: McpStepUpLevel = !approvesElevated
+        ? 'none'
+        : options.hasStrongAdminGate
+          ? 'strong'
+          : 'any';
+      const grantData = {
+        clientName: client.clientName,
+        scopes: selectedScopes,
+        relays: grantedRelays,
+        allowActivity,
+        origin,
+      };
+
+      if (consent.deviceCodeHash !== null) {
+        const decided = await decideMcpDeviceConsent(store, {
+          consentId,
+          browserHash,
+          username: session.user,
+          sessionHash: session.tokenHash,
+          decision: {
+            approve: true,
+            authClass: session.authClass,
+            grantData,
+            requiredStepUp,
+            stepUpMs: STEP_UP_MS,
+          },
+        });
+        if (!decided.ok) return renderApprovalError(decided.error);
+        return sendHtml(
+          reply,
+          200,
+          renderMcpDeviceResultPage({
+            approved: true,
+            clientName: client.clientName,
+            siteName: defaults.siteName,
+          }),
+          nonce,
+        );
+      }
+
       const issued = await consumeMcpConsentAndIssueCode(store, {
         consentId,
         browserHash,
         username: session.user,
         sessionHash: session.tokenHash,
         authClass: session.authClass,
-        strongAt:
-          strongActive && session.strongAt !== null
-            ? new Date(session.strongAt).toISOString()
-            : null,
-        grantData: {
-          clientName: client.clientName,
-          scopes: selectedScopes,
-          relays: grantedRelays,
-          allowActivity,
-          origin,
-        },
+        grantData,
+        requiredStepUp,
+        stepUpMs: STEP_UP_MS,
       });
-      if (!issued) {
-        return sendHtml(
-          reply,
-          400,
-          renderMcpErrorPage('This authorization request was already used or expired.'),
-          nonce,
-        );
-      }
+      if (!issued.ok) return renderApprovalError(issued.error);
 
       const target = new URL(issued.redirectUri);
       target.searchParams.set('code', issued.code);

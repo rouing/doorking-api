@@ -630,6 +630,71 @@ export async function uniqueUsernameForEmail(store: Store, email: string): Promi
 }
 
 /**
+ * Acquires the global OAuth owner lock (`FOR NO KEY UPDATE`) on `users(username)` inside an active transaction.
+ * Returns `false` when the user row does not exist.
+ */
+export async function lockOAuthOwner(tx: Store, username: string): Promise<boolean> {
+  const name = userKey(username);
+  if (!name) return false;
+  return Boolean(
+    await one(tx, 'SELECT 1 FROM users WHERE username = $1 FOR NO KEY UPDATE', [name]),
+  );
+}
+
+/**
+ * Re-reads bound session step-up proof under the owner lock. Call after `lockOAuthOwner`.
+ * Returns `null` when the session is missing or expired (`expires_at IS NULL` counts as unexpired).
+ */
+export async function readSessionStepUp(
+  tx: Store,
+  params: {
+    username: string;
+    sessionHash: string;
+    authClass: SessionAuthClass;
+    stepUpMs: number;
+    nowMs: number;
+  },
+): Promise<{ strongAt: string | null; stepUpFresh: boolean } | null> {
+  const sessionRow = await one<{
+    strong_at: string | Date | null;
+    password_step_up_until: string | Date | null;
+    expires_at: string | Date | null;
+  }>(
+    tx,
+    'SELECT strong_at, password_step_up_until, expires_at FROM sessions WHERE token_hash = $1 AND username = $2',
+    [params.sessionHash, params.username],
+  );
+  if (!sessionRow) return null;
+  if (sessionRow.expires_at !== null && new Date(sessionRow.expires_at).getTime() <= params.nowMs) {
+    return null;
+  }
+  const rawStrongMs = sessionRow.strong_at ? new Date(sessionRow.strong_at).getTime() : null;
+  const strongFresh = rawStrongMs !== null && rawStrongMs + params.stepUpMs > params.nowMs;
+  const strongAt =
+    params.authClass === 'social_resident' || !strongFresh || rawStrongMs === null
+      ? null
+      : new Date(rawStrongMs).toISOString();
+  const rawPwUntilMs = sessionRow.password_step_up_until
+    ? new Date(sessionRow.password_step_up_until).getTime()
+    : null;
+  const stepUpFresh = strongAt !== null || (rawPwUntilMs !== null && rawPwUntilMs > params.nowMs);
+  return { strongAt, stepUpFresh };
+}
+
+/**
+ * Deletes a user's OAuth rows in global lock order: grants → auth codes → device codes → consents.
+ * Leaves anonymous pending device authorizations untouched.
+ */
+export async function wipeUserOAuth(tx: Store, username: string): Promise<void> {
+  const name = userKey(username);
+  if (!name) return;
+  await run(tx, 'DELETE FROM oauth_grants WHERE username = $1', [name]);
+  await run(tx, 'DELETE FROM oauth_auth_codes WHERE username = $1', [name]);
+  await run(tx, 'DELETE FROM oauth_device_codes WHERE username = $1', [name]);
+  await run(tx, 'DELETE FROM oauth_consents WHERE username = $1', [name]);
+}
+
+/**
  * Permanently wipes a user account along with all sessions, passkeys, push subscriptions, email tokens,
  * SSO identities, and resident requests (used when revoking a resident-only account with no remaining access).
  *
@@ -653,7 +718,8 @@ export async function deleteUserCompletely(store: Store, username: string): Prom
        WHERE status = 'pending' AND invited_by_user = $1`,
       [name],
     );
-    // Child tables cascade via ON DELETE CASCADE on users(username).
+    await wipeUserOAuth(tx, name);
+    // Remaining child tables cascade via ON DELETE CASCADE on users(username).
     await run(tx, 'DELETE FROM users WHERE username = $1', [name]);
   });
 }
@@ -841,23 +907,20 @@ export async function setPassword(
   const name = userKey(username);
   const hash = await hashPassword(checkPassword(password));
   await transaction(store, async (tx) => {
-    if (
-      !(await run(
-        tx,
-        `UPDATE users SET password_hash = $2, must_change = $3${byEmail ? ', reset_at = now()' : ''} WHERE username = $1`,
-        [name, hash, mustChange],
-      ))
-    ) {
+    if (!(await lockOAuthOwner(tx, name))) {
       throw httpError(`No user "${name}"`, 404);
     }
+    await run(
+      tx,
+      `UPDATE users SET password_hash = $2, must_change = $3${byEmail ? ', reset_at = now()' : ''} WHERE username = $1`,
+      [name, hash, mustChange],
+    );
+    // Always wipe delegated OAuth rows before sessions (even when keepSession is passed).
+    await wipeUserOAuth(tx, name);
     await run(tx, 'DELETE FROM sessions WHERE username = $1 AND token_hash <> $2', [
       name,
       keepSession,
     ]);
-    // Always wipe delegated OAuth consents, codes, and grants (even when keepSession is passed).
-    await run(tx, 'DELETE FROM oauth_consents WHERE username = $1', [name]);
-    await run(tx, 'DELETE FROM oauth_auth_codes WHERE username = $1', [name]);
-    await run(tx, 'DELETE FROM oauth_grants WHERE username = $1', [name]);
     await run(tx, "DELETE FROM email_tokens WHERE username = $1 AND kind = 'reset'", [name]); // older reset links stop working
   });
 }
@@ -1069,6 +1132,9 @@ export async function forcePasswordReset(
   if (hasTemp) {
     checkPassword(tempPassword);
     return transaction(store, async (tx) => {
+      if (!(await lockOAuthOwner(tx, name))) {
+        throw httpError(`No user "${name}"`, 404);
+      }
       const before = Number(
         (
           await one<{ n: number }>(
@@ -1083,16 +1149,23 @@ export async function forcePasswordReset(
     });
   }
   return transaction(store, async (tx) => {
-    const updated = await run(
-      tx,
-      'UPDATE users SET must_change = true, reset_at = now() WHERE username = $1',
-      [name],
+    if (!(await lockOAuthOwner(tx, name))) {
+      throw httpError(`No user "${name}"`, 404);
+    }
+    await run(tx, 'UPDATE users SET must_change = true, reset_at = now() WHERE username = $1', [
+      name,
+    ]);
+    const sessionsRevoked = Number(
+      (
+        await one<{ n: number }>(
+          tx,
+          'SELECT COUNT(*)::int AS n FROM sessions WHERE username = $1',
+          [name],
+        )
+      )?.n || 0,
     );
-    if (!updated) throw httpError(`No user "${name}"`, 404);
-    const sessionsRevoked = await run(tx, 'DELETE FROM sessions WHERE username = $1', [name]);
-    await run(tx, 'DELETE FROM oauth_consents WHERE username = $1', [name]);
-    await run(tx, 'DELETE FROM oauth_auth_codes WHERE username = $1', [name]);
-    await run(tx, 'DELETE FROM oauth_grants WHERE username = $1', [name]);
+    await wipeUserOAuth(tx, name);
+    await run(tx, 'DELETE FROM sessions WHERE username = $1', [name]);
     return { sessionsRevoked };
   });
 }
@@ -1106,24 +1179,18 @@ export async function clearUserMfa(
 ): Promise<{ passkeysRemoved: number; biometricKeysRemoved: number }> {
   const name = userKey(username);
   return transaction(store, async (tx) => {
-    if (!(await one(tx, 'SELECT 1 AS x FROM users WHERE username = $1', [name]))) {
+    if (!(await lockOAuthOwner(tx, name))) {
       throw httpError(`No user "${name}"`, 404);
     }
+    // Clear every grant without a strong_at filter so all grants lock before their sessions.
+    await run(tx, 'UPDATE oauth_grants SET strong_at = NULL WHERE username = $1', [name]);
+    await run(tx, 'UPDATE oauth_auth_codes SET strong_at = NULL WHERE username = $1', [name]);
+    await run(tx, 'UPDATE oauth_device_codes SET strong_at = NULL WHERE username = $1', [name]);
+    await run(tx, 'UPDATE sessions SET strong_at = NULL WHERE username = $1', [name]);
     const passkeysRemoved = await run(tx, 'DELETE FROM passkeys WHERE username = $1', [name]);
     const biometricKeysRemoved = await run(tx, 'DELETE FROM biometric_keys WHERE username = $1', [
       name,
     ]);
-    await run(tx, 'UPDATE sessions SET strong_at = NULL WHERE username = $1', [name]);
-    await run(
-      tx,
-      'UPDATE oauth_grants SET strong_at = NULL WHERE username = $1 AND strong_at IS NOT NULL',
-      [name],
-    );
-    await run(
-      tx,
-      'UPDATE oauth_auth_codes SET strong_at = NULL WHERE username = $1 AND strong_at IS NOT NULL',
-      [name],
-    );
     return { passkeysRemoved, biometricKeysRemoved };
   });
 }
@@ -1729,11 +1796,15 @@ export async function sweepSessions(
     await all<{ username: string; oauth_grant_id: string | null }>(
       store,
       `DELETE FROM sessions
-      WHERE (expires_at IS NULL AND (
-              (client NOT IN ('native', 'wear') AND (last_seen < $1 OR created_at < $2))
-           OR (client IN ('native', 'wear') AND (last_seen < $3 OR created_at < $4))))
-         OR (expires_at IS NOT NULL AND expires_at < $5)
-     RETURNING username, oauth_grant_id`,
+      WHERE token_hash IN (
+        SELECT token_hash FROM sessions
+        WHERE (expires_at IS NULL AND (
+                (client NOT IN ('native', 'wear') AND (last_seen < $1 OR created_at < $2))
+             OR (client IN ('native', 'wear') AND (last_seen < $3 OR created_at < $4))))
+           OR (expires_at IS NOT NULL AND expires_at < $5)
+        FOR UPDATE SKIP LOCKED
+      )
+      RETURNING username, oauth_grant_id`,
       [webIdle, webOldest, nativeIdle, nativeOldest, expiredGraceCutoff],
     )
   )

@@ -17433,11 +17433,11 @@
     "/register": {
       "post": {
         "tags": ["MCP OAuth"],
-        "summary": "Register a public PKCE-only MCP OAuth client (RFC 7591)",
+        "summary": "Register a public MCP OAuth client (RFC 7591)",
         "operationId": "postRegister",
         "x-auth": "public",
         "security": [],
-        "description": "Alias of `POST /oauth/register`. Registers a public PKCE-only MCP OAuth client (`token_endpoint_auth_method: \"none\"`).",
+        "description": "Alias of `POST /oauth/register`. Registers a public MCP OAuth client (`token_endpoint_auth_method: \"none\"`) supporting PKCE `authorization_code`, RFC 8628 `device_code`, or both.",
         "requestBody": {
           "required": true,
           "content": {
@@ -17505,11 +17505,11 @@
     "/oauth/register": {
       "post": {
         "tags": ["MCP OAuth"],
-        "summary": "Register a public PKCE-only MCP OAuth client (RFC 7591)",
+        "summary": "Register a public MCP OAuth client (RFC 7591)",
         "operationId": "postOauthRegister",
         "x-auth": "public",
         "security": [],
-        "description": "Registers a public PKCE-only MCP OAuth client (`token_endpoint_auth_method: \"none\"`).",
+        "description": "Registers a public MCP OAuth client (`token_endpoint_auth_method: \"none\"`) supporting PKCE `authorization_code`, RFC 8628 `device_code`, or both.",
         "requestBody": {
           "required": true,
           "content": {
@@ -17710,6 +17710,230 @@
         }
       }
     },
+    "/oauth/device_authorization": {
+      "post": {
+        "tags": ["MCP OAuth"],
+        "summary": "Start RFC 8628 device authorization flow",
+        "operationId": "postOauthDeviceAuthorization",
+        "x-auth": "public",
+        "security": [],
+        "description": "Public CORS-enabled endpoint that issues a short-lived `device_code` and human-typeable `user_code` (`XXXX-XXXX`) for a client registered with `urn:ietf:params:oauth:grant-type:device_code`. Optional RFC 8707 `resource` must contain no `#` fragment and must match `{origin}/mcp`.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "$ref": "#/components/schemas/OAuthDeviceAuthorizationRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Issued device code, user code, verification URIs, expiration, and polling interval.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OAuthDeviceAuthorizationResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "OAuth error (`invalid_request`, `invalid_client`, `invalid_scope`, `invalid_target`, or `unauthorized_client`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OAuthError"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Request body exceeds the 16 KiB form limit.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "Content-Type must be `application/x-www-form-urlencoded`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many device authorization attempts (`temporarily_unavailable`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OAuthError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Temporary server error (`server_error`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OAuthError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/oauth/device": {
+      "get": {
+        "tags": ["MCP OAuth"],
+        "summary": "Render RFC 8628 device user-code entry page",
+        "operationId": "getOauthDevice",
+        "x-auth": "public",
+        "security": [],
+        "description": "Renders a self-contained CSP-nonced HTML form for entering a device `user_code`. Sets or reuses the HttpOnly `dk_mcp_consent` cookie and optionally pre-fills `user_code`, but never auto-submits or creates a consent record on `GET`.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/oauthUserCode"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "HTML device code entry page.",
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Forbidden host or duplicate query parameters.",
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Authorization header rejected (HTML) or delegated token refused (JSON).",
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": ["MCP OAuth"],
+        "summary": "Verify RFC 8628 user code and start consent",
+        "operationId": "postOauthDevice",
+        "x-auth": "public",
+        "security": [],
+        "description": "Validates exact `Origin === requestOrigin`, the HttpOnly `dk_mcp_consent` cookie, CSRF token, and normalized `user_code`. On match with an unexpired pending device code for this origin, creates a device-linked consent record and redirects to `/oauth/consent/{id}`.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "$ref": "#/components/schemas/OAuthDeviceVerifyRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "302": {
+            "description": "Redirect to `/oauth/consent/{id}` to sign in and review permissions.",
+            "headers": {
+              "Location": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid/expired user code or missing browser cookie (HTML), or duplicate form parameter (JSON).",
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing/mismatched `Origin`, Authorization header present, or invalid CSRF token.",
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Request body exceeds the 16 KiB form limit.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "Content-Type must be `application/x-www-form-urlencoded`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many verification attempts.",
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/oauth/consent/{id}": {
       "get": {
         "tags": ["MCP OAuth"],
@@ -17781,7 +18005,7 @@
             "sessionCookie": []
           }
         ],
-        "description": "Validates the `Origin` header, bound cookie session, browser cookie, CSRF token, elevated-approval confirmation proof (`STEP_UP_REQUIRED` for passkey or password step-up on ordinary gates, `STRONG_AUTH_REQUIRED` for passkey or MFA SSO step-up on `requireStrongAdmin` gates), and selected scopes/relays intersected against the caller's permissions. Redirects to the registered redirect URI with `code` and `state` on approval, or `error=access_denied` on denial.",
+        "description": "Validates exact `Origin === requestOrigin`, bound cookie session, browser cookie, CSRF token, elevated-approval confirmation proof (`STEP_UP_REQUIRED` for passkey or password step-up on ordinary gates, `STRONG_AUTH_REQUIRED` for passkey or MFA SSO step-up on `requireStrongAdmin` gates), and selected scopes/relays intersected against the caller's permissions. For authorization-code consents, redirects to the registered redirect URI with `code` and `state` (or `error=access_denied`). For device-authorization consents, updates the device code status and returns an HTML completion page (`200`).",
         "requestBody": {
           "required": true,
           "content": {
@@ -17793,6 +18017,16 @@
           }
         },
         "responses": {
+          "200": {
+            "description": "HTML completion page for an approved or denied device authorization request.",
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
           "302": {
             "description": "Redirect to the registered client redirect URI with `code`/`state` or `error=access_denied`.",
             "headers": {
@@ -17870,11 +18104,11 @@
     "/token": {
       "post": {
         "tags": ["MCP OAuth"],
-        "summary": "Exchange authorization code or refresh token for MCP access tokens",
+        "summary": "Exchange authorization code, device code, or refresh token for MCP access tokens",
         "operationId": "postToken",
         "x-auth": "public",
         "security": [],
-        "description": "Alias of `POST /oauth/token`. Supports `authorization_code` (mandatory PKCE S256; replay revokes the grant) and `refresh_token` (rotating refresh tokens) with optional RFC 8707 `resource` binding.",
+        "description": "Alias of `POST /oauth/token`. Supports `authorization_code` (mandatory PKCE S256; replay revokes the grant), `refresh_token` (rotating refresh tokens), and `urn:ietf:params:oauth:grant-type:device_code` (RFC 8628 polling; replay revokes the grant) with optional RFC 8707 `resource` binding.",
         "requestBody": {
           "required": true,
           "content": {
@@ -17897,7 +18131,7 @@
             }
           },
           "400": {
-            "description": "OAuth error (`invalid_request`, `invalid_grant`, `invalid_target`, or `unsupported_grant_type`).",
+            "description": "OAuth error (`invalid_request`, `invalid_grant`, `invalid_target`, `authorization_pending`, `slow_down`, `access_denied`, `expired_token`, or `unsupported_grant_type`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -17952,11 +18186,11 @@
     "/oauth/token": {
       "post": {
         "tags": ["MCP OAuth"],
-        "summary": "Exchange authorization code or refresh token for MCP access tokens",
+        "summary": "Exchange authorization code, device code, or refresh token for MCP access tokens",
         "operationId": "postOauthToken",
         "x-auth": "public",
         "security": [],
-        "description": "Supports `authorization_code` (mandatory PKCE S256; replay revokes the grant) and `refresh_token` (rotating refresh tokens) with optional RFC 8707 `resource` binding.",
+        "description": "Supports `authorization_code` (mandatory PKCE S256; replay revokes the grant), `refresh_token` (rotating refresh tokens), and `urn:ietf:params:oauth:grant-type:device_code` (RFC 8628 polling; replay revokes the grant) with optional RFC 8707 `resource` binding.",
         "requestBody": {
           "required": true,
           "content": {
@@ -17979,7 +18213,7 @@
             }
           },
           "400": {
-            "description": "OAuth error (`invalid_request`, `invalid_grant`, `invalid_target`, or `unsupported_grant_type`).",
+            "description": "OAuth error (`invalid_request`, `invalid_grant`, `invalid_target`, `authorization_pending`, `slow_down`, `access_denied`, `expired_token`, or `unsupported_grant_type`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -18936,6 +19170,15 @@
           "type": "string",
           "format": "uri"
         }
+      },
+      "oauthUserCode": {
+        "name": "user_code",
+        "in": "query",
+        "required": false,
+        "schema": {
+          "type": "string"
+        },
+        "description": "Optional user code to pre-fill in the form (never auto-submitted)."
       },
       "oauthConsentId": {
         "name": "id",
@@ -25799,7 +26042,8 @@
         "type": "object",
         "properties": {
           "siteName": {
-            "type": "string"
+            "type": "string",
+            "maxLength": 40
           },
           "memorySize": {
             "enum": ["1000", "2000", "3000"]
@@ -26041,6 +26285,7 @@
         "required": [
           "issuer",
           "authorization_endpoint",
+          "device_authorization_endpoint",
           "token_endpoint",
           "registration_endpoint",
           "revocation_endpoint",
@@ -26057,6 +26302,10 @@
             "format": "uri"
           },
           "authorization_endpoint": {
+            "type": "string",
+            "format": "uri"
+          },
+          "device_authorization_endpoint": {
             "type": "string",
             "format": "uri"
           },
@@ -26083,7 +26332,11 @@
             "type": "array",
             "items": {
               "type": "string",
-              "enum": ["authorization_code", "refresh_token"]
+              "enum": [
+                "authorization_code",
+                "refresh_token",
+                "urn:ietf:params:oauth:grant-type:device_code"
+              ]
             }
           },
           "code_challenge_methods_supported": {
@@ -26119,11 +26372,9 @@
       "OAuthClientRegistrationRequest": {
         "type": "object",
         "additionalProperties": true,
-        "required": ["redirect_uris"],
         "properties": {
           "redirect_uris": {
             "type": "array",
-            "minItems": 1,
             "maxItems": 10,
             "items": {
               "type": "string",
@@ -26145,12 +26396,15 @@
             "minItems": 1,
             "items": {
               "type": "string",
-              "enum": ["authorization_code", "refresh_token"]
+              "enum": [
+                "authorization_code",
+                "refresh_token",
+                "urn:ietf:params:oauth:grant-type:device_code"
+              ]
             }
           },
           "response_types": {
             "type": "array",
-            "minItems": 1,
             "items": {
               "type": "string",
               "enum": ["code"]
@@ -26160,7 +26414,50 @@
             "type": "string",
             "maxLength": 256
           }
-        }
+        },
+        "allOf": [
+          {
+            "if": {
+              "required": ["grant_types"],
+              "properties": {
+                "grant_types": {
+                  "not": {
+                    "contains": {
+                      "const": "authorization_code"
+                    }
+                  }
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "grant_types": {
+                  "contains": {
+                    "const": "urn:ietf:params:oauth:grant-type:device_code"
+                  }
+                },
+                "redirect_uris": {
+                  "maxItems": 0
+                },
+                "response_types": {
+                  "maxItems": 0
+                }
+              }
+            },
+            "else": {
+              "required": ["redirect_uris"],
+              "properties": {
+                "redirect_uris": {
+                  "minItems": 1
+                },
+                "response_types": {
+                  "minItems": 1,
+                  "maxItems": 1
+                }
+              }
+            }
+          }
+        ]
       },
       "OAuthClientRegistrationResponse": {
         "type": "object",
@@ -26195,7 +26492,11 @@
             "type": "array",
             "items": {
               "type": "string",
-              "enum": ["authorization_code", "refresh_token"]
+              "enum": [
+                "authorization_code",
+                "refresh_token",
+                "urn:ietf:params:oauth:grant-type:device_code"
+              ]
             }
           },
           "response_types": {
@@ -26268,6 +26569,73 @@
           }
         }
       },
+      "OAuthDeviceAuthorizationRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["client_id"],
+        "properties": {
+          "client_id": {
+            "type": "string"
+          },
+          "scope": {
+            "type": "string"
+          },
+          "resource": {
+            "type": "string",
+            "format": "uri"
+          }
+        }
+      },
+      "OAuthDeviceAuthorizationResponse": {
+        "type": "object",
+        "required": [
+          "device_code",
+          "user_code",
+          "verification_uri",
+          "verification_uri_complete",
+          "expires_in",
+          "interval"
+        ],
+        "properties": {
+          "device_code": {
+            "type": "string"
+          },
+          "user_code": {
+            "type": "string",
+            "pattern": "^[BCDFGHJKLMNPQRSTVWXZ]{4}-[BCDFGHJKLMNPQRSTVWXZ]{4}$"
+          },
+          "verification_uri": {
+            "type": "string",
+            "format": "uri"
+          },
+          "verification_uri_complete": {
+            "type": "string",
+            "format": "uri"
+          },
+          "expires_in": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "interval": {
+            "type": "integer",
+            "minimum": 5,
+            "maximum": 60
+          }
+        }
+      },
+      "OAuthDeviceVerifyRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["user_code", "csrf"],
+        "properties": {
+          "user_code": {
+            "type": "string"
+          },
+          "csrf": {
+            "type": "string"
+          }
+        }
+      },
       "OAuthTokenRequest": {
         "type": "object",
         "additionalProperties": false,
@@ -26275,7 +26643,11 @@
         "properties": {
           "grant_type": {
             "type": "string",
-            "enum": ["authorization_code", "refresh_token"]
+            "enum": [
+              "authorization_code",
+              "refresh_token",
+              "urn:ietf:params:oauth:grant-type:device_code"
+            ]
           },
           "client_id": {
             "type": "string"
@@ -26288,6 +26660,9 @@
             "format": "uri"
           },
           "code_verifier": {
+            "type": "string"
+          },
+          "device_code": {
             "type": "string"
           },
           "refresh_token": {
@@ -26321,6 +26696,18 @@
             },
             "then": {
               "required": ["refresh_token"]
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "grant_type": {
+                  "const": "urn:ietf:params:oauth:grant-type:device_code"
+                }
+              }
+            },
+            "then": {
+              "required": ["device_code"]
             }
           }
         ]

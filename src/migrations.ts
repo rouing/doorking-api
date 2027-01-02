@@ -489,7 +489,85 @@ const MIGRATIONS: readonly Migration[] = [
     name: '0012_recheck_base_ok',
     apply: migrateRecheckBaseOk,
   },
+  {
+    version: 13,
+    name: '0013_oauth_device_codes',
+    apply: migrateOAuthDeviceCodes,
+  },
 ];
+
+const MIGRATION_0013_DEVICE_CODES_SQL = `
+CREATE TABLE IF NOT EXISTS oauth_device_codes (
+  device_code_hash TEXT PRIMARY KEY,
+  user_code_hash TEXT NOT NULL,
+  client_id TEXT NOT NULL,
+  scope TEXT NOT NULL,
+  resource TEXT NOT NULL,
+  origin TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'pending'
+    CONSTRAINT oauth_device_codes_status_check
+      CHECK (status IN ('pending', 'approved', 'denied', 'consumed')),
+  interval_seconds INTEGER NOT NULL DEFAULT 5
+    CONSTRAINT oauth_device_codes_interval_check
+      CHECK (interval_seconds >= 5 AND interval_seconds <= 60),
+  last_poll_at TIMESTAMPTZ,
+  username TEXT REFERENCES users(username) ON DELETE CASCADE,
+  auth_class TEXT
+    CONSTRAINT oauth_device_codes_auth_class_check
+      CHECK (auth_class IS NULL OR auth_class IN ('full', 'social_resident')),
+  strong_at TIMESTAMPTZ,
+  grant_data JSONB,
+  grant_id TEXT REFERENCES oauth_grants(id) ON DELETE SET NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  expires_at TIMESTAMPTZ NOT NULL,
+  decided_at TIMESTAMPTZ,
+  consumed_at TIMESTAMPTZ
+);
+CREATE UNIQUE INDEX IF NOT EXISTS oauth_device_codes_user_code_hash_uniq
+  ON oauth_device_codes (user_code_hash);
+CREATE INDEX IF NOT EXISTS oauth_device_codes_expires_idx
+  ON oauth_device_codes (expires_at);
+CREATE INDEX IF NOT EXISTS oauth_device_codes_username_idx
+  ON oauth_device_codes (username) WHERE username IS NOT NULL;
+CREATE INDEX IF NOT EXISTS oauth_device_codes_client_id_idx
+  ON oauth_device_codes (client_id);
+CREATE INDEX IF NOT EXISTS oauth_device_codes_grant_id_idx
+  ON oauth_device_codes (grant_id) WHERE grant_id IS NOT NULL;
+`;
+
+const MIGRATION_0013_CONSENTS_SQL = `
+ALTER TABLE oauth_consents
+  ALTER COLUMN redirect_uri DROP NOT NULL,
+  ALTER COLUMN code_challenge DROP NOT NULL,
+  ADD COLUMN IF NOT EXISTS device_code_hash TEXT,
+  DROP CONSTRAINT IF EXISTS oauth_consents_username_fkey;
+
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conrelid = to_regclass(format('%I.oauth_consents', current_schema()))
+      AND conname = 'oauth_consents_flow_check'
+  ) THEN
+    ALTER TABLE oauth_consents
+      ADD CONSTRAINT oauth_consents_flow_check CHECK (
+        (device_code_hash IS NOT NULL AND client_type = 'mcp' AND redirect_uri IS NULL AND code_challenge IS NULL)
+        OR (device_code_hash IS NULL AND redirect_uri IS NOT NULL AND code_challenge IS NOT NULL)
+      );
+  END IF;
+END $$;
+`;
+
+// RFC 8628 device authorization codes and FK-free oauth_consents supporting both auth-code and device flows.
+// Guard each table separately because the final schema.sql pass creates missing tables but never alters existing ones.
+async function migrateOAuthDeviceCodes(tx: Store): Promise<void> {
+  if ((await tableExists(tx, 'users')) && (await tableExists(tx, 'oauth_grants'))) {
+    await tx.db.query(MIGRATION_0013_DEVICE_CODES_SQL);
+  }
+  if (await tableExists(tx, 'oauth_consents')) {
+    await tx.db.query(MIGRATION_0013_CONSENTS_SQL);
+  }
+}
 
 // Re-checks stored bases marked `base_ok = false` after codec round-trip fixes.
 async function migrateRecheckBaseOk(tx: Store): Promise<void> {

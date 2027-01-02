@@ -60,7 +60,11 @@ const RFC6749_ALEXA_SCHEMA_PREFIXES = [
 const RFC_MCP_OAUTH_SCHEMA_PREFIXES = [
   '/components/schemas/OAuthAuthorizationServerMetadata/properties/',
   '/components/schemas/OAuthClientRegistrationRequest/properties/',
+  '/components/schemas/OAuthClientRegistrationRequest/allOf/',
   '/components/schemas/OAuthClientRegistrationResponse/properties/',
+  '/components/schemas/OAuthDeviceAuthorizationRequest/properties/',
+  '/components/schemas/OAuthDeviceAuthorizationResponse/properties/',
+  '/components/schemas/OAuthDeviceVerifyRequest/properties/',
   '/components/schemas/OAuthTokenRequest/properties/',
   '/components/schemas/OAuthTokenRequest/allOf/',
   '/components/schemas/OAuthTokenResponse/properties/',
@@ -501,6 +505,21 @@ function validateSchema(schema: JsonNode, value: unknown, ptr: string): Validati
       for (const prop of passing[0].evaluatedProps) evaluatedProps.add(prop);
     }
   }
+  if (isJsonNode(schema.not)) {
+    const notRes = validateSchema(schema.not, value, ptr);
+    if (notRes.errors.length === 0) {
+      errors.push(`${ptr}: matched disallowed "not" schema`);
+    }
+  }
+  if (isJsonNode(schema.if)) {
+    const ifRes = validateSchema(schema.if, value, ptr);
+    const branch = ifRes.errors.length === 0 ? schema.then : schema.else;
+    if (isJsonNode(branch)) {
+      const branchRes = validateSchema(branch, value, ptr);
+      errors.push(...branchRes.errors);
+      for (const prop of branchRes.evaluatedProps) evaluatedProps.add(prop);
+    }
+  }
 
   if (typeof value === 'string') {
     if (typeof schema.minLength === 'number' && value.length < schema.minLength) {
@@ -532,6 +551,12 @@ function validateSchema(schema: JsonNode, value: unknown, ptr: string): Validati
     if (isJsonNode(schema.items)) {
       for (let i = 0; i < value.length; i++) {
         errors.push(...validateSchema(schema.items, value[i], `${ptr}[${i}]`).errors);
+      }
+    }
+    if (isJsonNode(schema.contains)) {
+      const containsSchema = schema.contains;
+      if (!value.some((item) => validateSchema(containsSchema, item, ptr).errors.length === 0)) {
+        errors.push(`${ptr}: array does not contain an item matching "contains"`);
       }
     }
   }
@@ -901,6 +926,9 @@ test('OpenAPI contract: MCP OAuth 2.1 public endpoints, diffHash pattern, and gu
     ['post', '/oauth/register'],
     ['get', '/authorize'],
     ['get', '/oauth/authorize'],
+    ['post', '/oauth/device_authorization'],
+    ['get', '/oauth/device'],
+    ['post', '/oauth/device'],
     ['get', '/oauth/consent/{id}'],
     ['post', '/oauth/approve'],
     ['post', '/token'],
@@ -1028,6 +1056,8 @@ test('OpenAPI contract: MCP OAuth 2.1 public endpoints, diffHash pattern, and gu
   for (const routePath of [
     '/register',
     '/oauth/register',
+    '/oauth/device_authorization',
+    '/oauth/device',
     '/oauth/approve',
     '/token',
     '/oauth/token',
@@ -1055,6 +1085,7 @@ test('OpenAPI contract: MCP OAuth 2.1 public endpoints, diffHash pattern, and gu
   assert.match(approve403.description, /STRONG_AUTH_REQUIRED/);
 
   // OAuthClientRegistrationRequest stays open for extensible RFC 7591 client metadata.
+  const deviceGrant = 'urn:ietf:params:oauth:grant-type:device_code';
   const regSchema = compSchemas.OAuthClientRegistrationRequest;
   assert.ok(isJsonNode(regSchema));
   assert.deepEqual(
@@ -1076,6 +1107,74 @@ test('OpenAPI contract: MCP OAuth 2.1 public endpoints, diffHash pattern, and gu
     ).errors,
     [],
   );
+  assert.deepEqual(
+    validateSchema(
+      regSchema,
+      {
+        grant_types: [deviceGrant, 'refresh_token'],
+        redirect_uris: [],
+        response_types: [],
+        client_name: 'Device CLI',
+      },
+      '$',
+    ).errors,
+    [],
+  );
+  assert.ok(
+    validateSchema(
+      regSchema,
+      {
+        grant_types: [deviceGrant],
+        redirect_uris: ['https://client.example.test/callback'],
+      },
+      '$',
+    ).errors.length > 0,
+    'device-only client with redirect_uris must be rejected',
+  );
+  assert.ok(
+    validateSchema(
+      regSchema,
+      {
+        grant_types: ['authorization_code'],
+        client_name: 'Missing Redirects',
+      },
+      '$',
+    ).errors.length > 0,
+    'authorization_code client without redirect_uris must be rejected',
+  );
+  assert.ok(
+    validateSchema(
+      regSchema,
+      {
+        grant_types: ['refresh_token'],
+        redirect_uris: [],
+      },
+      '$',
+    ).errors.length > 0,
+    'refresh_token-only client must be rejected',
+  );
+  assert.ok(
+    validateSchema(
+      regSchema,
+      {
+        grant_types: ['authorization_code'],
+        redirect_uris: ['https://client.example.test/callback'],
+        response_types: ['code', 'code'],
+      },
+      '$',
+    ).errors.length > 0,
+    'duplicate response_types entries must be rejected',
+  );
+
+  const deviceItem = paths['/oauth/device'];
+  assert.ok(isJsonNode(deviceItem) && isJsonNode(deviceItem.get));
+  const deviceResponses = deviceItem.get.responses;
+  assert.ok(isJsonNode(deviceResponses) && isJsonNode(deviceResponses['403']));
+  assert.ok(isJsonNode(deviceResponses['403'].content));
+  assert.ok(isJsonNode(deviceResponses['403'].content['application/json']));
+  assert.deepEqual(deviceResponses['403'].content['application/json'].schema, {
+    $ref: '#/components/schemas/Error',
+  });
 
   const tokenSchema = compSchemas.OAuthTokenRequest;
   assert.ok(isJsonNode(tokenSchema));
@@ -1105,6 +1204,29 @@ test('OpenAPI contract: MCP OAuth 2.1 public endpoints, diffHash pattern, and gu
     ).errors,
     [],
   );
+  assert.deepEqual(
+    validateSchema(
+      tokenSchema,
+      {
+        grant_type: deviceGrant,
+        client_id: 'dkc_0123456789abcdef0123456789abcdef',
+        device_code: 'a'.repeat(64),
+      },
+      '$',
+    ).errors,
+    [],
+  );
+  assert.ok(
+    validateSchema(
+      tokenSchema,
+      {
+        grant_type: deviceGrant,
+        client_id: 'dkc_0123456789abcdef0123456789abcdef',
+      },
+      '$',
+    ).errors.some((e) => e.includes('device_code')),
+    'device_code grant without device_code must be rejected',
+  );
   assert.ok(
     validateSchema(
       tokenSchema,
@@ -1116,6 +1238,16 @@ test('OpenAPI contract: MCP OAuth 2.1 public endpoints, diffHash pattern, and gu
       },
       '$',
     ).errors.some((e) => e.includes('unexpected')),
+  );
+
+  const gateConfigInput = compSchemas.GateConfigInput;
+  assert.ok(isJsonNode(gateConfigInput));
+  assert.deepEqual(validateSchema(gateConfigInput, { siteName: 'A'.repeat(40) }, '$').errors, []);
+  assert.ok(
+    validateSchema(gateConfigInput, { siteName: 'A'.repeat(41) }, '$').errors.some((e) =>
+      e.includes('maxLength'),
+    ),
+    'GateConfigInput.siteName > 40 chars must be rejected',
   );
 
   const revokeSchema = compSchemas.OAuthRevokeRequest;

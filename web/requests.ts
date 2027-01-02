@@ -36,6 +36,8 @@ const MCP_FORM_POST_ROUTES: Record<string, true> = {
   '/revoke': true,
   '/oauth/revoke': true,
   '/oauth/approve': true,
+  '/oauth/device_authorization': true,
+  '/oauth/device': true,
 };
 const MCP_REGISTER_ROUTES: Record<string, true> = {
   '/register': true,
@@ -49,6 +51,7 @@ const MCP_PUBLIC_CORS_PATHS: Record<string, true> = {
   '/oauth/token': true,
   '/revoke': true,
   '/oauth/revoke': true,
+  '/oauth/device_authorization': true,
 };
 const MCP_REGISTER_BODY_LIMIT = 32 * 1024;
 const pathnameOf = (url: string): string => (url || '/').split('?')[0] ?? '/';
@@ -78,6 +81,7 @@ const isMcpOAuthPath = (url: string): boolean => {
     pathname === '/authorize' ||
     pathname === '/oauth/authorize' ||
     pathname === '/oauth/approve' ||
+    pathname === '/oauth/device' ||
     pathname.startsWith('/oauth/consent/')
   );
 };

@@ -185,8 +185,12 @@ export async function pruneCoordinationTables(store: dk.Store): Promise<void> {
   await dk.run(
     store,
     `DELETE FROM alexa_event_outbox
-     WHERE status IN ('sent', 'failed')
-       AND COALESCE(sent_at, created_at) < now() - interval '7 days'`,
+     WHERE id IN (
+       SELECT id FROM alexa_event_outbox
+       WHERE status IN ('sent', 'failed')
+         AND COALESCE(sent_at, created_at) < now() - interval '7 days'
+       FOR UPDATE SKIP LOCKED
+     )`,
   );
 }
 

@@ -41,11 +41,24 @@ export interface McpRedirectDisplay {
 
 export type McpStepUpMode = 'strong' | 'standard' | 'none';
 
+export interface McpDeviceCodePageParams {
+  csrfToken: string;
+  siteName?: string;
+  userCode?: string;
+  error?: string;
+}
+
+export interface McpDeviceResultPageParams {
+  approved: boolean;
+  clientName?: string;
+  siteName?: string;
+}
+
 export interface McpConsentPageParams {
   consentId: string;
   nonce: string;
   clientName: string;
-  redirectUri: string;
+  redirectUri?: string | null;
   siteName?: string;
   signedInUser?: string;
   mustChangePassword?: boolean;
@@ -152,12 +165,54 @@ export function renderMcpErrorPage(message: string, title = 'Authorization Error
 <body><main class="card"><h1>${escapeHtml(title)}</h1><p>${escapeHtml(message)}</p></main></body></html>`;
 }
 
-function renderRedirectBanner(redirectUri: string): string {
+function renderRedirectBanner(redirectUri?: string | null): string {
+  if (redirectUri === null || redirectUri === undefined) {
+    return `<div class="dest"><span class="badge badge-warn">Unverified client name</span><span>Device authorization</span></div>
+  <div class="warn">Only continue if you started this sign-in on your device and the code matched. The client name shown above is unverified and supplied by the requesting client.</div>`;
+  }
   const display = formatRedirectHost(redirectUri);
   const badge = display.isNonHttps
     ? `<span class="badge badge-warn">${escapeHtml(display.warning || 'Non-HTTPS')}</span>`
     : '';
   return `<div class="dest"><span>Redirecting to <strong>${escapeHtml(display.label)}</strong></span>${badge}</div>`;
+}
+
+export function renderMcpDeviceCodePage(params: McpDeviceCodePageParams): string {
+  const { csrfToken, siteName = '', userCode = '', error = '' } = params;
+  const heading = siteName.trim() || 'DoorKing Gate Manager';
+  return `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Authorize a device — ${escapeHtml(heading)}</title>
+<style>${BASE_STYLES}</style></head>
+<body><main class="card">
+  <h1>Authorize a device</h1>
+  <div class="warn">Only enter a code if you started this sign-in on your device and confirm that the code matches what your device displays. Never enter a code sent to you by someone else. Any client name shown on the next step is unverified.</div>
+  ${error ? `<div class="err">${escapeHtml(error)}</div>` : ''}
+  <form method="POST" action="/oauth/device" class="stack" autocomplete="off">
+    <input type="hidden" name="csrf" value="${escapeHtml(csrfToken)}">
+    <label class="field">Device code
+      <input type="text" id="user_code" name="user_code" value="${escapeHtml(userCode)}" placeholder="BCDF-GHJK" autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="16" style="font-family:ui-monospace,monospace;letter-spacing:.12em;text-transform:uppercase" required>
+    </label>
+    <button type="submit" class="btn btn-primary">Continue</button>
+  </form>
+  <p class="note">Continue to review permissions before granting access to ${escapeHtml(heading)}.</p>
+</main></body></html>`;
+}
+
+export function renderMcpDeviceResultPage(params: McpDeviceResultPageParams): string {
+  const { approved, clientName, siteName = '' } = params;
+  const heading = siteName.trim() || 'DoorKing Gate Manager';
+  const title = approved ? 'Device Authorized' : 'Authorization Denied';
+  const message = approved
+    ? clientName
+      ? `You authorized ${escapeHtml(clientName)} (unverified client name). You may close this window and return to your device.`
+      : 'Authorization complete. You may close this window and return to your device.'
+    : 'Access was denied. You may close this window and return to your device.';
+  return `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>${escapeHtml(title)} — ${escapeHtml(heading)}</title>
+<style>${BASE_STYLES}</style></head>
+<body><main class="card"><h1>${escapeHtml(title)}</h1><p>${message}</p></main></body></html>`;
 }
 
 export function renderMcpSignInPage(params: McpConsentPageParams): string {

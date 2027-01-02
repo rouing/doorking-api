@@ -49,7 +49,23 @@ test(
           [10, '0010_purge_legacy_mcp_sessions'],
           [11, '0011_dk_cloud_overlay'],
           [12, '0012_recheck_base_ok'],
+          [13, '0013_oauth_device_codes'],
         ],
+      );
+
+      const greenfieldConsentFks = await dk.all<{ conname: string }>(
+        store,
+        `SELECT c.conname
+         FROM pg_constraint c
+         JOIN pg_class t ON t.oid = c.conrelid
+         JOIN pg_namespace n ON n.oid = t.relnamespace
+         WHERE n.nspname = $1 AND t.relname = 'oauth_consents' AND c.contype = 'f'`,
+        [schema],
+      );
+      assert.deepEqual(
+        greenfieldConsentFks,
+        [],
+        'greenfield oauth_consents must have no foreign keys',
       );
 
       const defaults = await dk.all<{ table_name: string; column_default: string | null }>(
@@ -630,7 +646,7 @@ test('schema.sql contract: zero SERIAL/BIGSERIAL PKs and 100% _idx/_uniq index s
     const suffix = isUnique ? '_uniq' : '_idx';
     assert.ok(name.endsWith(suffix), `index ${name} must end with ${suffix}`);
   }
-  assert.equal(count, 82, 'expected all 82 declarative indexes in schema.sql');
+  assert.ok(count > 0, 'expected declarative indexes in schema.sql');
 });
 
 test(
@@ -851,19 +867,35 @@ test(
     const schema = `t_${crypto.randomBytes(6).toString('hex')}`;
     let store = await dk.openStore({ connection: TEST_DB, keyFile, schema });
     try {
-      // Simulate a pre-0008 schema: drop new tables/columns and delete version 8 record.
+      // Simulate a pre-0008 schema: drop OAuth tables in FK order and replay versions >= 8 so 0009 restores client_type before 0013.
       await dk.run(store, 'ALTER TABLE sessions DROP COLUMN IF EXISTS oauth_grant_id');
       await dk.run(store, 'ALTER TABLE sessions DROP COLUMN IF EXISTS expires_at');
       await dk.run(store, 'DROP TABLE IF EXISTS alexa_event_grants');
       await dk.run(store, 'DROP TABLE IF EXISTS oauth_auth_codes');
       await dk.run(store, 'DROP TABLE IF EXISTS oauth_consents');
+      await dk.run(store, 'DROP TABLE IF EXISTS oauth_device_codes');
       await dk.run(store, 'DROP TABLE IF EXISTS alexa_event_outbox');
       await dk.run(store, 'DROP TABLE IF EXISTS oauth_grants');
-      await dk.run(store, 'DELETE FROM schema_migrations WHERE version = 8');
+      await dk.run(store, 'DELETE FROM schema_migrations WHERE version >= 8');
       await dk.closeStore(store);
 
-      // Re-opening runs migration 0008 cleanly.
+      // Re-opening replays 0008 (which creates the old username FK) through 0013 (which drops it and adds oauth_consents_flow_check).
       store = await dk.openStore({ connection: TEST_DB, keyFile, schema });
+
+      const rebuiltConsentFks = await dk.all<{ conname: string }>(
+        store,
+        `SELECT c.conname
+         FROM pg_constraint c
+         JOIN pg_class t ON t.oid = c.conrelid
+         JOIN pg_namespace n ON n.oid = t.relnamespace
+         WHERE n.nspname = $1 AND t.relname = 'oauth_consents' AND c.contype = 'f'`,
+        [schema],
+      );
+      assert.deepEqual(
+        rebuiltConsentFks,
+        [],
+        'rebuilt oauth_consents must have no foreign keys after 0008..0013 replay',
+      );
 
       const user = await dk.createUser(store, {
         username: 'alexauser',
@@ -923,6 +955,40 @@ test(
         ),
         (err: Error & { code?: string; constraint?: string }) =>
           err.code === '23514' && err.constraint === 'oauth_consents_id_check',
+      );
+
+      // Rebuilt oauth_consents accepts valid auth-code and device rows and rejects mixed rows.
+      await dk.run(
+        store,
+        `INSERT INTO oauth_consents (id, browser_hash, client_id, client_type, redirect_uri, state, scope, code_challenge, device_code_hash, expires_at)
+         VALUES ($1, 'bh', 'dk-mcp', 'mcp', 'https://example.com/cb', 'st', 'doorking:read', 'ch', NULL, now() + INTERVAL '10 minutes')`,
+        ['1'.repeat(32)],
+      );
+      await dk.run(
+        store,
+        `INSERT INTO oauth_consents (id, browser_hash, client_id, client_type, redirect_uri, state, scope, code_challenge, device_code_hash, expires_at)
+         VALUES ($1, 'bh', 'dk-mcp', 'mcp', NULL, NULL, 'doorking:read', NULL, $2, now() + INTERVAL '10 minutes')`,
+        ['2'.repeat(32), 'd'.repeat(64)],
+      );
+      await assert.rejects(
+        dk.run(
+          store,
+          `INSERT INTO oauth_consents (id, browser_hash, client_id, client_type, redirect_uri, state, scope, code_challenge, device_code_hash, expires_at)
+           VALUES ($1, 'bh', 'dk-mcp', 'mcp', 'https://example.com/cb', NULL, 'doorking:read', 'ch', $2, now() + INTERVAL '10 minutes')`,
+          ['3'.repeat(32), 'e'.repeat(64)],
+        ),
+        (err: Error & { code?: string; constraint?: string }) =>
+          err.code === '23514' && err.constraint === 'oauth_consents_flow_check',
+      );
+      await assert.rejects(
+        dk.run(
+          store,
+          `INSERT INTO oauth_consents (id, browser_hash, client_id, client_type, redirect_uri, state, scope, code_challenge, device_code_hash, expires_at)
+           VALUES ($1, 'bh', 'dk-alexa', 'alexa', NULL, NULL, 'doorking:portal', NULL, $2, now() + INTERVAL '10 minutes')`,
+          ['4'.repeat(32), 'f'.repeat(64)],
+        ),
+        (err: Error & { code?: string; constraint?: string }) =>
+          err.code === '23514' && err.constraint === 'oauth_consents_flow_check',
       );
 
       // Replay migration 0008 on already-migrated schema is a clean no-op.

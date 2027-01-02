@@ -8,13 +8,16 @@ import { ALEXA_ACCESS_TOKEN_PREFIX, hashOAuthToken, sweepAlexaOAuth } from '../s
 import {
   MAX_OAUTH_CLIENTS,
   MCP_ACCESS_TOKEN_PREFIX,
+  MCP_DEVICE_GRANT_TYPE,
   MCP_REFRESH_TOKEN_PREFIX,
+  normalizeUserCode,
   registerOAuthClient,
   sweepMcpOAuth,
 } from '../src/oauth-mcp.ts';
 import { formatRedirectHost } from '../web/routes/oauth-mcp-html.ts';
 import { must } from './helpers/assert.ts';
 import { GATE_A, PW, syntheticGate, withServer } from './helpers/gate-cache-harness.ts';
+import { runOrderedRace } from './helpers/ordered-race.ts';
 
 const GATE_B = { ...GATE_A, phoneNumber: '5550202' };
 const HUB_HOST = 'hub.example.com';
@@ -2030,5 +2033,1110 @@ test(
       null,
       'oauth_grants.strong_at must be null after MFA clear',
     );
+  }, MCP_CFG),
+);
+
+// ---------------------------------------------------------------------------
+// 11. RFC 8628 Device Authorization Grant: metadata, DCR, happy path, error matrix, browser guards
+// ---------------------------------------------------------------------------
+
+async function postDeviceAuth(
+  port: number,
+  fields: Record<string, string>,
+  opts: { host?: string; headers?: Record<string, string>; cookie?: string } = {},
+): Promise<RawResp> {
+  return rawReq(port, 'POST', '/oauth/device_authorization', {
+    host: opts.host ?? HUB_HOST,
+    cookie: opts.cookie,
+    headers: {
+      'content-type': 'application/x-www-form-urlencoded',
+      ...(opts.headers ?? {}),
+    },
+    body: new URLSearchParams(fields).toString(),
+  });
+}
+
+async function addVerifiedDomain(
+  app: { modules: { auth: { reloadDomains: () => Promise<void> } } },
+  store: dk.Store,
+  phone: string,
+  domain: string,
+): Promise<void> {
+  await dk.run(
+    store,
+    `INSERT INTO gate_domains (phone, domain, status, verify_token, verified_at, created_at, updated_at)
+     VALUES ($1, $2, 'verified', 'tok-device-test', now(), now(), now())`,
+    [phone, domain],
+  );
+  await app.modules.auth.reloadDomains();
+}
+
+async function startDeviceConsent(
+  port: number,
+  userCode: string,
+  sessionCookie: string,
+  host = HUB_HOST,
+): Promise<{
+  consentId: string;
+  consentCookie: string;
+  html: string;
+  csrf: string;
+  status: number;
+}> {
+  const origin = `https://${host}`;
+  const getPage = await rawReq(
+    port,
+    'GET',
+    `/oauth/device?user_code=${encodeURIComponent(userCode)}`,
+    { host },
+  );
+  assert.equal(getPage.status, 200, getPage.text);
+  const consentCookie = cookiePair(getPage.cookies, 'dk_mcp_consent');
+  assert.ok(consentCookie, 'expected dk_mcp_consent cookie from GET /oauth/device');
+  const deviceCsrf = extractInputValue(getPage.text, 'csrf');
+  assert.ok(deviceCsrf, 'expected csrf on GET /oauth/device');
+
+  const postRes = await rawReq(port, 'POST', '/oauth/device', {
+    host,
+    cookie: consentCookie,
+    headers: { origin, 'content-type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({ user_code: userCode, csrf: deviceCsrf }).toString(),
+  });
+  assert.equal(postRes.status, 302, postRes.text);
+  const location = String(postRes.headers.location ?? '');
+  const consentId = location.split('/').pop() ?? '';
+  const consentPage = await rawReq(port, 'GET', location, {
+    host,
+    cookie: `${sessionCookie}; ${consentCookie}`,
+  });
+  return {
+    consentId,
+    consentCookie,
+    html: consentPage.text,
+    csrf: extractInputValue(consentPage.text, 'csrf'),
+    status: consentPage.status,
+  };
+}
+
+test(
+  'RFC 8414 metadata, hybrid/device-only DCR, CORS/OPTIONS, and device_authorization validation',
+  { timeout: 30000 },
+  withServer(async ({ app }) => {
+    const port = app.port();
+
+    // RFC 8414 metadata advertises device_authorization_endpoint and device_code grant type.
+    const meta = await rawReq(port, 'GET', '/.well-known/oauth-authorization-server');
+    assert.equal(meta.status, 200, meta.text);
+    assert.equal(
+      meta.json.device_authorization_endpoint,
+      `${HUB_ORIGIN}/oauth/device_authorization`,
+    );
+    assert.ok(Array.isArray(meta.json.grant_types_supported));
+    assert.deepEqual(meta.json.grant_types_supported, [
+      'authorization_code',
+      'refresh_token',
+      MCP_DEVICE_GRANT_TYPE,
+    ]);
+
+    // Hybrid client (authorization_code + device_code; refresh_token normalized).
+    const hybrid = await registerClient(port, {
+      client_name: 'Hybrid MCP',
+      redirect_uris: ['https://hybrid.example.com/cb'],
+      grant_types: ['authorization_code', MCP_DEVICE_GRANT_TYPE],
+    });
+    assert.equal(hybrid.status, 201, hybrid.text);
+    assert.deepEqual(hybrid.json.response_types, ['code']);
+    assert.ok((hybrid.json.grant_types as string[]).includes('refresh_token'));
+    assert.ok((hybrid.json.grant_types as string[]).includes(MCP_DEVICE_GRANT_TYPE));
+    assert.ok((hybrid.json.grant_types as string[]).includes('authorization_code'));
+
+    // Device-only client (omitted redirect_uris/response_types).
+    const devOnly = await registerClient(port, {
+      client_name: 'Device CLI',
+      grant_types: [MCP_DEVICE_GRANT_TYPE],
+    });
+    assert.equal(devOnly.status, 201, devOnly.text);
+    assert.deepEqual(devOnly.json.redirect_uris, []);
+    assert.deepEqual(devOnly.json.response_types, []);
+    assert.deepEqual(devOnly.json.grant_types, [MCP_DEVICE_GRANT_TYPE, 'refresh_token']);
+    const devClientId = String(devOnly.json.client_id);
+
+    // Device-only client with explicit empty arrays succeeds.
+    const devEmpty = await registerClient(port, {
+      client_name: 'Device Empty Arrays',
+      grant_types: [MCP_DEVICE_GRANT_TYPE, 'refresh_token'],
+      redirect_uris: [],
+      response_types: [],
+    });
+    assert.equal(devEmpty.status, 201, devEmpty.text);
+    assert.deepEqual(devEmpty.json.redirect_uris, []);
+    assert.deepEqual(devEmpty.json.response_types, []);
+
+    // Device-only client with non-empty redirect_uris or response_types is rejected.
+    const devWithRedirect = await registerClient(port, {
+      client_name: 'Bad Device',
+      grant_types: [MCP_DEVICE_GRANT_TYPE],
+      redirect_uris: ['https://bad.example.com/cb'],
+    });
+    assert.equal(devWithRedirect.status, 400, devWithRedirect.text);
+    const devWithResp = await registerClient(port, {
+      client_name: 'Bad Device Resp',
+      grant_types: [MCP_DEVICE_GRANT_TYPE],
+      response_types: ['code'],
+    });
+    assert.equal(devWithResp.status, 400, devWithResp.text);
+
+    // Device-only client cannot use /authorize.
+    const devAuthorize = await rawReq(
+      port,
+      'GET',
+      `/authorize?${new URLSearchParams({
+        client_id: devClientId,
+        redirect_uri: 'https://bad.example.com/cb',
+        response_type: 'code',
+        code_challenge: makePkce().challenge,
+        code_challenge_method: 'S256',
+        scope: 'doorking:read',
+      }).toString()}`,
+    );
+    assert.equal(devAuthorize.status, 400, devAuthorize.text);
+
+    // Auth-code-only client cannot call /oauth/device_authorization.
+    const acOnly = await registerClient(port, {
+      client_name: 'Auth Code Only',
+      redirect_uris: ['https://ac.example.com/cb'],
+    });
+    assert.equal(acOnly.status, 201, acOnly.text);
+    const unauthDev = await postDeviceAuth(port, {
+      client_id: String(acOnly.json.client_id),
+      scope: 'doorking:read',
+    });
+    assert.equal(unauthDev.status, 400, unauthDev.text);
+    assert.equal(unauthDev.json.error, 'unauthorized_client');
+
+    // CORS preflight OPTIONS on /oauth/device_authorization.
+    const optRes = await rawReq(port, 'OPTIONS', '/oauth/device_authorization', {
+      headers: {
+        origin: 'https://cli.example.com',
+        'access-control-request-method': 'POST',
+      },
+    });
+    assert.equal(optRes.status, 204);
+    assert.equal(optRes.headers['access-control-allow-origin'], '*');
+
+    // Native POST with no Origin or cookie succeeds with CORS header.
+    const nativeDev = await postDeviceAuth(port, {
+      client_id: devClientId,
+      scope: 'doorking:read doorking:portal',
+      resource: HUB_RESOURCE,
+    });
+    assert.equal(nativeDev.status, 200, nativeDev.text);
+    assert.equal(nativeDev.headers['access-control-allow-origin'], '*');
+    assert.match(String(nativeDev.json.device_code), /^[0-9a-f]{64}$/);
+    assert.match(
+      String(nativeDev.json.user_code),
+      /^[BCDFGHJKLMNPQRSTVWXZ]{4}-[BCDFGHJKLMNPQRSTVWXZ]{4}$/,
+    );
+    assert.equal(nativeDev.json.verification_uri, `${HUB_ORIGIN}/oauth/device`);
+    assert.equal(
+      nativeDev.json.verification_uri_complete,
+      `${HUB_ORIGIN}/oauth/device?user_code=${encodeURIComponent(String(nativeDev.json.user_code))}`,
+    );
+    assert.equal(nativeDev.json.expires_in, 600);
+    assert.equal(nativeDev.json.interval, 5);
+
+    // Validation errors.
+    assert.equal((await postDeviceAuth(port, {})).json.error, 'invalid_request');
+    assert.equal(
+      (await postDeviceAuth(port, { client_id: 'dkc_missing' })).json.error,
+      'invalid_client',
+    );
+    assert.equal(
+      (await postDeviceAuth(port, { client_id: devClientId, scope: 'doorking:unknown' })).json
+        .error,
+      'invalid_scope',
+    );
+    assert.equal(
+      (await postDeviceAuth(port, { client_id: devClientId, resource: 'https://evil.example/mcp' }))
+        .json.error,
+      'invalid_target',
+    );
+    // Trailing '#' fragment must be rejected (new URL('x#').hash is empty!).
+    assert.equal(
+      (await postDeviceAuth(port, { client_id: devClientId, resource: `${HUB_RESOURCE}#` })).json
+        .error,
+      'invalid_target',
+    );
+  }, MCP_CFG),
+);
+
+test(
+  'RFC 8628 happy path, anti-phishing warnings, doorking:stage copy, step-up, AI clients & revoke',
+  { timeout: 30000 },
+  withServer(async ({ app, store }) => {
+    const port = app.port();
+    await seedAdminGate(store, 'admin', GATE_A.phoneNumber);
+    const weakCookie = `sid=${await dk.createSession(store, 'admin', { strong: false })}`;
+
+    const reg = await registerClient(port, {
+      client_name: 'SSH CLI <Unverified>',
+      grant_types: [MCP_DEVICE_GRANT_TYPE],
+    });
+    assert.equal(reg.status, 201, reg.text);
+    const clientId = String(reg.json.client_id);
+
+    const dev = await postDeviceAuth(port, {
+      client_id: clientId,
+      scope: 'doorking:read doorking:stage',
+      resource: HUB_RESOURCE,
+    });
+    assert.equal(dev.status, 200, dev.text);
+    const deviceCode = String(dev.json.device_code);
+    const userCode = String(dev.json.user_code);
+
+    // Poll before approval -> authorization_pending and persists last_poll_at.
+    const pendingPoll = await postToken(port, {
+      grant_type: MCP_DEVICE_GRANT_TYPE,
+      client_id: clientId,
+      device_code: deviceCode,
+    });
+    assert.equal(pendingPoll.status, 400, pendingPoll.text);
+    assert.equal(pendingPoll.json.error, 'authorization_pending');
+    const pollRow = await dk.one<{ last_poll_at: Date | null }>(
+      store,
+      'SELECT last_poll_at FROM oauth_device_codes WHERE device_code_hash = $1',
+      [hashOAuthToken(deviceCode)],
+    );
+    assert.ok(pollRow?.last_poll_at, 'authorization_pending must persist last_poll_at');
+
+    // Fresh browser GET /oauth/device?user_code=... with no cookie succeeds, sets cookie, never auto-submits, never creates consent.
+    const rawNoHyphen = userCode.replace('-', '').toLowerCase();
+    const getPage = await rawReq(port, 'GET', `/oauth/device?user_code=${rawNoHyphen}`);
+    assert.equal(getPage.status, 200, getPage.text);
+    const consentCookie = cookiePair(getPage.cookies, 'dk_mcp_consent');
+    assert.ok(consentCookie, 'GET /oauth/device must issue dk_mcp_consent cookie');
+    assert.match(getPage.text, /matches what your device displays/i);
+    assert.match(getPage.text, /unverified/i);
+    assert.ok(getPage.text.includes(`value="${userCode}"`), 'user_code should be pre-filled');
+    assert.equal(getPage.text.includes('submit()'), false, 'must never auto-submit on GET');
+    assert.equal(getPage.text.includes('<script'), false, 'no auto-submit script on GET');
+    const consentsAfterGet = await dk.one<{ c: string }>(
+      store,
+      'SELECT count(*)::text AS c FROM oauth_consents WHERE device_code_hash = $1',
+      [hashOAuthToken(deviceCode)],
+    );
+    assert.equal(Number(consentsAfterGet?.c ?? 0), 0, 'GET /oauth/device must not create consent');
+
+    // Malicious query string is sanitized out of prefill.
+    const xssPage = await rawReq(
+      port,
+      'GET',
+      `/oauth/device?user_code=${encodeURIComponent('<script>alert(1)</script>')}`,
+    );
+    assert.equal(xssPage.status, 200);
+    assert.equal(xssPage.text.includes('<script>alert(1)</script>'), false);
+
+    // Submit POST /oauth/device -> 302 to /oauth/consent/:id.
+    const deviceCsrf = extractInputValue(getPage.text, 'csrf');
+    const verifyRes = await rawReq(port, 'POST', '/oauth/device', {
+      cookie: consentCookie,
+      headers: { origin: HUB_ORIGIN, 'content-type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ user_code: userCode, csrf: deviceCsrf }).toString(),
+    });
+    assert.equal(verifyRes.status, 302, verifyRes.text);
+    const consentLocation = String(verifyRes.headers.location ?? '');
+    const consentId = consentLocation.split('/').pop() ?? '';
+
+    // Signed-out sign-in page shows device warning & unverified client name badge (escaped).
+    const signInPage = await rawReq(port, 'GET', `${consentLocation}?s=1`, {
+      cookie: consentCookie,
+    });
+    assert.equal(signInPage.status, 200, signInPage.text);
+    assert.match(signInPage.text, /Unverified client name/);
+    assert.match(signInPage.text, /SSH CLI &lt;Unverified&gt;/);
+    assert.equal(signInPage.text.includes('Redirecting to'), false);
+
+    // Signed-in consent page shows device warning, unverified client badge, and updated doorking:stage copy.
+    const consentPage = await rawReq(port, 'GET', consentLocation, {
+      cookie: `${weakCookie}; ${consentCookie}`,
+    });
+    assert.equal(consentPage.status, 200, consentPage.text);
+    assert.match(consentPage.text, /Unverified client name/);
+    assert.match(consentPage.text, /PUT \/prefs/);
+    assert.match(consentPage.text, /not undone by working-copy discard/i);
+    assert.match(consentPage.text, /Tracker switches/i);
+    const csrf = extractInputValue(consentPage.text, 'csrf');
+
+    // Step-up enforced before approving doorking:stage.
+    const stepUpDenied = await approveConsent(port, {
+      consentId,
+      consentCookie,
+      sessionCookie: weakCookie,
+      csrf,
+      scopes: ['doorking:read', 'doorking:stage'],
+    });
+    assert.equal(stepUpDenied.status, 403, stepUpDenied.text);
+    assert.match(stepUpDenied.text, /STEP_UP_REQUIRED/);
+    assert.match(stepUpDenied.text, /id="step-up-box"/);
+    assert.match(stepUpDenied.text, /Confirm it&#39;s you|Confirm it's you/);
+
+    // Complete password step-up, then approve same surviving consent.
+    const suRes = await rawReq(port, 'POST', '/api/me/step-up', {
+      cookie: weakCookie,
+      headers: { origin: HUB_ORIGIN, 'content-type': 'application/json' },
+      body: JSON.stringify({ ['pass' + 'word']: PW }),
+    });
+    assert.equal(suRes.status, 200, suRes.text);
+    const approvedHtml = await approveConsent(port, {
+      consentId,
+      consentCookie,
+      sessionCookie: weakCookie,
+      csrf,
+      scopes: ['doorking:read', 'doorking:stage'],
+    });
+    assert.equal(approvedHtml.status, 200, approvedHtml.text);
+    assert.match(approvedHtml.text, /Device Authorized/);
+    assert.match(approvedHtml.text, /unverified client name/i);
+
+    // Re-submitting the consumed consent fails.
+    const secondApprove = await approveConsent(port, {
+      consentId,
+      consentCookie,
+      sessionCookie: weakCookie,
+      csrf,
+      scopes: ['doorking:read', 'doorking:stage'],
+    });
+    assert.equal(secondApprove.status, 400, secondApprove.text);
+
+    // Poll returns dkm_ + dkr_.
+    const tokenRes = await postToken(port, {
+      grant_type: MCP_DEVICE_GRANT_TYPE,
+      client_id: clientId,
+      device_code: deviceCode,
+      resource: HUB_RESOURCE,
+    });
+    assert.equal(tokenRes.status, 200, tokenRes.text);
+    const accessToken = String(tokenRes.json.access_token);
+    const refreshToken = String(tokenRes.json.refresh_token);
+    assert.ok(accessToken.startsWith(MCP_ACCESS_TOKEN_PREFIX));
+    assert.ok(refreshToken.startsWith(MCP_REFRESH_TOKEN_PREFIX));
+    assert.equal(tokenRes.json.token_type, 'Bearer');
+    assert.equal(tokenRes.json.expires_in, 3600);
+
+    // Works on /api/session and /api/gates.
+    const sessRes = await rawReq(port, 'GET', '/api/session', {
+      headers: { Authorization: `Bearer ${accessToken}` },
+    });
+    assert.equal(sessRes.status, 200, sessRes.text);
+    assert.equal(sessRes.json.loggedIn, true);
+    assert.ok(sessRes.json.mcpGrant, 'expected mcpGrant on /api/session');
+
+    const gatesRes = await rawReq(port, 'GET', '/api/gates', {
+      headers: { Authorization: `Bearer ${accessToken}` },
+    });
+    assert.equal(gatesRes.status, 200, gatesRes.text);
+
+    // Appears in GET /api/me/ai-clients and revokes cleanly.
+    const aiList = await rawReq(port, 'GET', '/api/me/ai-clients', { cookie: weakCookie });
+    assert.equal(aiList.status, 200, aiList.text);
+    const clients = (aiList.json.clients ?? []) as Array<{ id: string; clientName: string }>;
+    const found = clients.find((c) => c.clientName === 'SSH CLI <Unverified>');
+    assert.ok(found, 'device grant should appear in GET /api/me/ai-clients');
+
+    const revokeAi = await rawReq(port, 'DELETE', `/api/me/ai-clients/${found.id}`, {
+      cookie: weakCookie,
+      headers: { origin: HUB_ORIGIN },
+    });
+    assert.equal(revokeAi.status, 200, revokeAi.text);
+    assert.equal(
+      (
+        await rawReq(port, 'GET', '/api/gates', {
+          headers: { Authorization: `Bearer ${accessToken}` },
+        })
+      ).status,
+      401,
+    );
+    assert.equal(
+      (
+        await rawReq(port, 'GET', '/api/session', {
+          headers: { Authorization: `Bearer ${accessToken}` },
+        })
+      ).json.loggedIn,
+      false,
+    );
+  }, MCP_CFG),
+);
+
+test(
+  'RFC 8628 error matrix: slow_down tolerance, access_denied, expired_token, invalid_target, invalid_grant, replay revocation & sweep retention',
+  { timeout: 30000 },
+  withServer(async ({ app, store }) => {
+    const port = app.port();
+    await seedAdminGate(store, 'admin', GATE_A.phoneNumber);
+    await seedAdminGate(store, 'admin', GATE_B.phoneNumber);
+    const otherHost = 'other.example.com';
+    await addVerifiedDomain(app, store, GATE_B.phoneNumber, otherHost);
+    const strongCookie = `sid=${await dk.createSession(store, 'admin', { strong: true })}`;
+
+    const reg = await registerClient(port, {
+      client_name: 'Matrix CLI',
+      grant_types: [MCP_DEVICE_GRANT_TYPE],
+    });
+    const clientId = String(reg.json.client_id);
+
+    // 1. slow_down with 500ms tolerance + interval bump persistence.
+    const slowDev = await postDeviceAuth(port, { client_id: clientId, scope: 'doorking:read' });
+    const slowCode = String(slowDev.json.device_code);
+    const slowHash = hashOAuthToken(slowCode);
+    assert.equal(
+      (
+        await postToken(port, {
+          grant_type: MCP_DEVICE_GRANT_TYPE,
+          client_id: clientId,
+          device_code: slowCode,
+        })
+      ).json.error,
+      'authorization_pending',
+    );
+    // 4600ms ago is within the 500ms tolerance of a 5000ms interval.
+    await dk.run(
+      store,
+      "UPDATE oauth_device_codes SET last_poll_at = now() - INTERVAL '4600 milliseconds' WHERE device_code_hash = $1",
+      [slowHash],
+    );
+    assert.equal(
+      (
+        await postToken(port, {
+          grant_type: MCP_DEVICE_GRANT_TYPE,
+          client_id: clientId,
+          device_code: slowCode,
+        })
+      ).json.error,
+      'authorization_pending',
+    );
+    // Immediate retry triggers slow_down and bumps interval_seconds from 5 to 10.
+    assert.equal(
+      (
+        await postToken(port, {
+          grant_type: MCP_DEVICE_GRANT_TYPE,
+          client_id: clientId,
+          device_code: slowCode,
+        })
+      ).json.error,
+      'slow_down',
+    );
+    const bumped = await dk.one<{ interval_seconds: number }>(
+      store,
+      'SELECT interval_seconds FROM oauth_device_codes WHERE device_code_hash = $1',
+      [slowHash],
+    );
+    assert.equal(bumped?.interval_seconds, 10);
+
+    // 2. invalid_target (wrong resource or '#' fragment).
+    assert.equal(
+      (
+        await postToken(port, {
+          grant_type: MCP_DEVICE_GRANT_TYPE,
+          client_id: clientId,
+          device_code: slowCode,
+          resource: 'https://wrong.example.com/mcp',
+        })
+      ).json.error,
+      'invalid_target',
+    );
+    assert.equal(
+      (
+        await postToken(port, {
+          grant_type: MCP_DEVICE_GRANT_TYPE,
+          client_id: clientId,
+          device_code: slowCode,
+          resource: `${HUB_RESOURCE}#`,
+        })
+      ).json.error,
+      'invalid_target',
+    );
+
+    // 3. invalid_grant on wrong client_id or wrong request origin (even without resource).
+    assert.equal(
+      (
+        await postToken(port, {
+          grant_type: MCP_DEVICE_GRANT_TYPE,
+          client_id: 'dkc_wrong_client',
+          device_code: slowCode,
+        })
+      ).json.error,
+      'invalid_grant',
+    );
+    const wrongOriginPoll = await rawReq(port, 'POST', '/token', {
+      host: otherHost,
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        grant_type: MCP_DEVICE_GRANT_TYPE,
+        client_id: clientId,
+        device_code: slowCode,
+      }).toString(),
+    });
+    assert.equal(wrongOriginPoll.status, 400);
+    assert.equal(wrongOriginPoll.json.error, 'invalid_grant');
+
+    // 4. access_denied.
+    const denyConsent = await startDeviceConsent(
+      port,
+      String(slowDev.json.user_code),
+      strongCookie,
+    );
+    const denyRes = await approveConsent(port, {
+      consentId: denyConsent.consentId,
+      consentCookie: denyConsent.consentCookie,
+      sessionCookie: strongCookie,
+      csrf: denyConsent.csrf,
+      decision: 'deny',
+    });
+    assert.equal(denyRes.status, 200, denyRes.text);
+    assert.match(denyRes.text, /Authorization Denied/);
+    assert.equal(
+      (
+        await postToken(port, {
+          grant_type: MCP_DEVICE_GRANT_TYPE,
+          client_id: clientId,
+          device_code: slowCode,
+        })
+      ).json.error,
+      'access_denied',
+    );
+
+    // 5. expired_token within 10-min retention + sweepMcpOAuth retention & active-client preservation.
+    const expDev = await postDeviceAuth(port, { client_id: clientId, scope: 'doorking:read' });
+    const expCode = String(expDev.json.device_code);
+    const expHash = hashOAuthToken(expCode);
+    await dk.run(
+      store,
+      "UPDATE oauth_device_codes SET expires_at = now() - INTERVAL '2 minutes' WHERE device_code_hash = $1",
+      [expHash],
+    );
+    await dk.run(
+      store,
+      "UPDATE oauth_clients SET created_at = now() - INTERVAL '120 days', last_used_at = now() - INTERVAL '120 days' WHERE client_id = $1",
+      [clientId],
+    );
+    assert.equal(
+      (
+        await postToken(port, {
+          grant_type: MCP_DEVICE_GRANT_TYPE,
+          client_id: clientId,
+          device_code: expCode,
+          resource: 'https://wrong.example.com/mcp',
+        })
+      ).json.error,
+      'invalid_target',
+      'resource check must precede expiry check on device polling',
+    );
+    assert.equal(
+      (
+        await postToken(port, {
+          grant_type: MCP_DEVICE_GRANT_TYPE,
+          client_id: clientId,
+          device_code: expCode,
+        })
+      ).json.error,
+      'expired_token',
+    );
+    const sweptRetained = await sweepMcpOAuth(store);
+    assert.equal(sweptRetained.deviceCodes, 0, 'expired device code must stay 10m post-expiry');
+    assert.equal(
+      sweptRetained.clients,
+      0,
+      'stale client referenced by retained device code must be spared',
+    );
+
+    await dk.run(
+      store,
+      "UPDATE oauth_device_codes SET expires_at = now() - INTERVAL '11 minutes' WHERE device_code_hash = $1",
+      [expHash],
+    );
+    const sweptGone = await sweepMcpOAuth(store);
+    assert.ok(sweptGone.deviceCodes >= 1, 'device code >10m past expiry must be swept');
+
+    // 6. Consumed-code replay revokes linked oauth_grants row.
+    const replayDev = await postDeviceAuth(port, { client_id: clientId, scope: 'doorking:read' });
+    const replayCode = String(replayDev.json.device_code);
+    const replayConsent = await startDeviceConsent(
+      port,
+      String(replayDev.json.user_code),
+      strongCookie,
+    );
+    assert.equal(
+      (
+        await approveConsent(port, {
+          consentId: replayConsent.consentId,
+          consentCookie: replayConsent.consentCookie,
+          sessionCookie: strongCookie,
+          csrf: replayConsent.csrf,
+          scopes: ['doorking:read'],
+        })
+      ).status,
+      200,
+    );
+    const firstTok = await postToken(port, {
+      grant_type: MCP_DEVICE_GRANT_TYPE,
+      client_id: clientId,
+      device_code: replayCode,
+    });
+    assert.equal(firstTok.status, 200, firstTok.text);
+    const replayTok = await postToken(port, {
+      grant_type: MCP_DEVICE_GRANT_TYPE,
+      client_id: clientId,
+      device_code: replayCode,
+    });
+    assert.equal(replayTok.status, 400);
+    assert.equal(replayTok.json.error, 'invalid_grant');
+    assert.equal(
+      (
+        await rawReq(port, 'GET', '/api/gates', {
+          headers: { Authorization: `Bearer ${String(firstTok.json.access_token)}` },
+        })
+      ).status,
+      401,
+      'replayed consumed device_code must revoke linked grant',
+    );
+  }, MCP_CFG),
+);
+
+test(
+  'RFC 8628 browser security guards: exact Origin, Authorization block, cookie/CSRF/session binding & limiter separation',
+  { timeout: 30000 },
+  withServer(async ({ app, store }) => {
+    const port = app.port();
+    await seedAdminGate(store, 'admin', GATE_A.phoneNumber);
+    await seedAdminGate(store, 'admin', GATE_B.phoneNumber);
+    const otherHost = 'foreign.example.com';
+    await addVerifiedDomain(app, store, GATE_B.phoneNumber, otherHost);
+    const adminCookie = `sid=${await dk.createSession(store, 'admin', { strong: true })}`;
+    const otherUser = 'otheruser';
+    await dk.createUser(store, {
+      username: otherUser,
+      ['pass' + 'word']: PW,
+      email: 'other@example.com',
+      createdBy: 'test',
+      mustChangePassword: false,
+    });
+    const otherCookie = `sid=${await dk.createSession(store, otherUser, { strong: true })}`;
+
+    // Authorization header rejected on GET and POST /oauth/device.
+    assert.equal(
+      (await rawReq(port, 'GET', '/oauth/device', { headers: { authorization: 'Bearer dkm_abc' } }))
+        .status,
+      403,
+    );
+    assert.equal(
+      (
+        await rawReq(port, 'POST', '/oauth/device', {
+          headers: {
+            authorization: 'Bearer dkm_abc',
+            origin: HUB_ORIGIN,
+            'content-type': 'application/x-www-form-urlencoded',
+          },
+          body: 'user_code=BCDF-GHJK&csrf=abc',
+        })
+      ).status,
+      403,
+    );
+
+    const reg = await registerClient(port, {
+      client_name: 'Guard CLI',
+      grant_types: [MCP_DEVICE_GRANT_TYPE],
+    });
+    const clientId = String(reg.json.client_id);
+    const dev = await postDeviceAuth(port, { client_id: clientId, scope: 'doorking:read' });
+    const userCode = String(dev.json.user_code);
+    const deviceCode = String(dev.json.device_code);
+
+    const getPage = await rawReq(port, 'GET', `/oauth/device?user_code=${userCode}`);
+    const consentCookie = cookiePair(getPage.cookies, 'dk_mcp_consent');
+    const deviceCsrf = extractInputValue(getPage.text, 'csrf');
+
+    // Missing, mixed-case, and foreign-but-allowed DoorKing Origin rejected on POST /oauth/device.
+    const mixedCaseOrigin = `https://${HUB_HOST.toUpperCase()}`;
+    for (const originHeader of [undefined, mixedCaseOrigin, `https://${otherHost}`]) {
+      const res = await rawReq(port, 'POST', '/oauth/device', {
+        cookie: consentCookie,
+        headers: {
+          'content-type': 'application/x-www-form-urlencoded',
+          ...(originHeader ? { origin: originHeader } : {}),
+        },
+        body: new URLSearchParams({ user_code: userCode, csrf: deviceCsrf }).toString(),
+      });
+      assert.equal(res.status, 403, `POST /oauth/device with origin=${originHeader} must 403`);
+    }
+    // Missing cookie -> 400; bad CSRF -> 403; invalid user_code -> 400 without consent row.
+    assert.equal(
+      (
+        await rawReq(port, 'POST', '/oauth/device', {
+          headers: { origin: HUB_ORIGIN, 'content-type': 'application/x-www-form-urlencoded' },
+          body: new URLSearchParams({ user_code: userCode, csrf: deviceCsrf }).toString(),
+        })
+      ).status,
+      400,
+    );
+    assert.equal(
+      (
+        await rawReq(port, 'POST', '/oauth/device', {
+          cookie: consentCookie,
+          headers: { origin: HUB_ORIGIN, 'content-type': 'application/x-www-form-urlencoded' },
+          body: new URLSearchParams({ user_code: userCode, csrf: '0'.repeat(64) }).toString(),
+        })
+      ).status,
+      403,
+    );
+    assert.equal(
+      (
+        await rawReq(port, 'POST', '/oauth/device', {
+          cookie: consentCookie,
+          headers: { origin: HUB_ORIGIN, 'content-type': 'application/x-www-form-urlencoded' },
+          body: new URLSearchParams({ user_code: 'AEIO-U012', csrf: deviceCsrf }).toString(),
+        })
+      ).status,
+      400,
+    );
+
+    // Foreign Origin, missing cookie, bad CSRF, changed session rejected on BOTH approve and deny.
+    const consent = await startDeviceConsent(port, userCode, adminCookie);
+    for (const decision of ['approve', 'deny'] as const) {
+      for (const badOrigin of [mixedCaseOrigin, `https://${otherHost}`]) {
+        assert.equal(
+          (
+            await approveConsent(port, {
+              consentId: consent.consentId,
+              consentCookie: consent.consentCookie,
+              sessionCookie: adminCookie,
+              csrf: consent.csrf,
+              decision,
+              scopes: ['doorking:read'],
+              origin: badOrigin,
+            })
+          ).status,
+          403,
+          `origin ${badOrigin} must 403 on ${decision}`,
+        );
+      }
+      assert.equal(
+        (
+          await approveConsent(port, {
+            consentId: consent.consentId,
+            consentCookie: '',
+            sessionCookie: adminCookie,
+            csrf: consent.csrf,
+            decision,
+            scopes: ['doorking:read'],
+          })
+        ).status,
+        400,
+        `missing cookie must 400 on ${decision}`,
+      );
+      assert.equal(
+        (
+          await approveConsent(port, {
+            consentId: consent.consentId,
+            consentCookie: consent.consentCookie,
+            sessionCookie: adminCookie,
+            csrf: '0'.repeat(64),
+            decision,
+            scopes: ['doorking:read'],
+          })
+        ).status,
+        403,
+        `bad csrf must 403 on ${decision}`,
+      );
+      assert.equal(
+        (
+          await approveConsent(port, {
+            consentId: consent.consentId,
+            consentCookie: consent.consentCookie,
+            sessionCookie: otherCookie,
+            csrf: consent.csrf,
+            decision,
+            scopes: ['doorking:read'],
+          })
+        ).status,
+        403,
+        `changed session must 403 on ${decision}`,
+      );
+    }
+
+    // devicePollLimiter (240/15m) is separate from tokenLimiter (60/window).
+    let hitToken429 = false;
+    for (let i = 0; i < 65; i++) {
+      const r = await postToken(port, {
+        grant_type: 'authorization_code',
+        client_id: clientId,
+        code: 'missing',
+        redirect_uri: 'https://unused.example.com/cb',
+        code_verifier: 'v'.repeat(43),
+      });
+      if (r.status === 429) {
+        hitToken429 = true;
+        break;
+      }
+    }
+    assert.equal(hitToken429, true, 'expected tokenLimiter to return 429 for authorization_code');
+    const devStillAllowed = await postToken(port, {
+      grant_type: MCP_DEVICE_GRANT_TYPE,
+      client_id: clientId,
+      device_code: deviceCode,
+    });
+    assert.equal(devStillAllowed.status, 400, devStillAllowed.text);
+    assert.equal(devStillAllowed.json.error, 'authorization_pending');
+  }, MCP_CFG),
+);
+
+test(
+  'RFC 8628 password reset wipe, MFA-race step-up recovery (both flows), and rotated dkr_ revocation',
+  { timeout: 30000 },
+  withServer(async ({ app, store }) => {
+    const port = app.port();
+    await seedAdminGate(store, 'admin', GATE_A.phoneNumber);
+    await dk.setPrefs(store, GATE_A.phoneNumber, { requireStrongAdmin: true });
+
+    const hybrid = await registerClient(port, {
+      client_name: 'Recovery Client',
+      redirect_uris: ['https://recovery.example.com/cb'],
+      grant_types: ['authorization_code', MCP_DEVICE_GRANT_TYPE],
+    });
+    const clientId = String(hybrid.json.client_id);
+    const redirectUri = 'https://recovery.example.com/cb';
+
+    // 1. Overlapping HTTP MFA race: clearUserMfa and approval both wait on users FOR NO KEY UPDATE;
+    //    route must surface store's STRONG_AUTH_REQUIRED with passkey UI and preserve the consent for retry.
+    const strongRaw = await dk.createSession(store, 'admin', { strong: true });
+    const strongCookie = `sid=${strongRaw}`;
+
+    // 1a. Device flow.
+    const devMfa = await postDeviceAuth(port, {
+      client_id: clientId,
+      scope: 'doorking:read doorking:stage',
+    });
+    const devMfaConsent = await startDeviceConsent(
+      port,
+      String(devMfa.json.user_code),
+      strongCookie,
+    );
+    const devRace = await runOrderedRace(
+      store,
+      'SELECT username FROM users WHERE username = $1 FOR NO KEY UPDATE',
+      ['admin'],
+      () => dk.clearUserMfa(store, 'admin'),
+      () =>
+        approveConsent(port, {
+          consentId: devMfaConsent.consentId,
+          consentCookie: devMfaConsent.consentCookie,
+          sessionCookie: strongCookie,
+          csrf: devMfaConsent.csrf,
+          scopes: ['doorking:read', 'doorking:stage'],
+        }),
+    );
+    assert.equal(devRace.first.status, 'fulfilled');
+    assert.equal(devRace.second.status, 'fulfilled');
+    const devMfaFail = devRace.second.value;
+    assert.equal(devMfaFail.status, 403, devMfaFail.text);
+    assert.match(devMfaFail.text, /STRONG_AUTH_REQUIRED/);
+    assert.match(devMfaFail.text, /Verify with passkey/);
+    // Simulate completing passkey step-up on the bound session; same consent must still succeed.
+    await dk.run(store, 'UPDATE sessions SET strong_at = now() WHERE token_hash = $1', [
+      hashOAuthToken(strongRaw),
+    ]);
+    const devMfaOk = await approveConsent(port, {
+      consentId: devMfaConsent.consentId,
+      consentCookie: devMfaConsent.consentCookie,
+      sessionCookie: strongCookie,
+      csrf: devMfaConsent.csrf,
+      scopes: ['doorking:read', 'doorking:stage'],
+    });
+    assert.equal(devMfaOk.status, 200, devMfaOk.text);
+    assert.match(devMfaOk.text, /Device Authorized/);
+
+    // 1b. Auth-code flow.
+    const acMfaConsent = await startConsent(port, {
+      clientId,
+      redirectUri,
+      challenge: makePkce().challenge,
+      scope: 'doorking:read doorking:stage',
+      cookie: strongCookie,
+    });
+    const acRace = await runOrderedRace(
+      store,
+      'SELECT username FROM users WHERE username = $1 FOR NO KEY UPDATE',
+      ['admin'],
+      () => dk.clearUserMfa(store, 'admin'),
+      () =>
+        approveConsent(port, {
+          consentId: acMfaConsent.consentId,
+          consentCookie: acMfaConsent.consentCookie,
+          sessionCookie: strongCookie,
+          csrf: acMfaConsent.csrf,
+          scopes: ['doorking:read', 'doorking:stage'],
+        }),
+    );
+    assert.equal(acRace.first.status, 'fulfilled');
+    assert.equal(acRace.second.status, 'fulfilled');
+    const acMfaFail = acRace.second.value;
+    assert.equal(acMfaFail.status, 403, acMfaFail.text);
+    assert.match(acMfaFail.text, /STRONG_AUTH_REQUIRED/);
+    assert.match(acMfaFail.text, /Verify with passkey/);
+    await dk.run(store, 'UPDATE sessions SET strong_at = now() WHERE token_hash = $1', [
+      hashOAuthToken(strongRaw),
+    ]);
+    const acMfaOk = await approveConsent(port, {
+      consentId: acMfaConsent.consentId,
+      consentCookie: acMfaConsent.consentCookie,
+      sessionCookie: strongCookie,
+      csrf: acMfaConsent.csrf,
+      scopes: ['doorking:read', 'doorking:stage'],
+    });
+    assert.equal(acMfaOk.status, 302, acMfaOk.text);
+
+    // 2. Password reset wipes user's bound consents & approved-but-unredeemed device codes, leaving anonymous pending untouched.
+    const resetCookie = `sid=${await dk.createSession(store, 'admin', { strong: true })}`;
+    const anonDev = await postDeviceAuth(port, { client_id: clientId, scope: 'doorking:read' });
+    const anonHash = hashOAuthToken(String(anonDev.json.device_code));
+    const boundDev = await postDeviceAuth(port, { client_id: clientId, scope: 'doorking:read' });
+    const boundConsent = await startDeviceConsent(
+      port,
+      String(boundDev.json.user_code),
+      resetCookie,
+    );
+    const approvedDev = await postDeviceAuth(port, { client_id: clientId, scope: 'doorking:read' });
+    const approvedCode = String(approvedDev.json.device_code);
+    const approvedConsent = await startDeviceConsent(
+      port,
+      String(approvedDev.json.user_code),
+      resetCookie,
+    );
+    assert.equal(
+      (
+        await approveConsent(port, {
+          consentId: approvedConsent.consentId,
+          consentCookie: approvedConsent.consentCookie,
+          sessionCookie: resetCookie,
+          csrf: approvedConsent.csrf,
+          scopes: ['doorking:read'],
+        })
+      ).status,
+      200,
+    );
+    await dk.forcePasswordReset(store, 'admin');
+    assert.equal(
+      await dk.one(store, 'SELECT id FROM oauth_consents WHERE id = $1', [boundConsent.consentId]),
+      undefined,
+      'bound consent must be wiped on password reset',
+    );
+    assert.equal(
+      await dk.one(
+        store,
+        'SELECT device_code_hash FROM oauth_device_codes WHERE device_code_hash = $1',
+        [hashOAuthToken(approvedCode)],
+      ),
+      undefined,
+      'approved-but-unredeemed device code must be wiped on password reset',
+    );
+    assert.ok(
+      await dk.one(
+        store,
+        'SELECT device_code_hash FROM oauth_device_codes WHERE device_code_hash = $1',
+        [anonHash],
+      ),
+      'anonymous pending device code must survive password reset',
+    );
+
+    // 3. Revoking a rotated dkr_ deletes the grant inside and outside the 30s grace window; forged/wrong-client delete nothing.
+    await dk.setPassword(store, 'admin', PW);
+    const postResetCookie = `sid=${await dk.createSession(store, 'admin', { strong: true })}`;
+    const g1 = await authorizeAndExchange(port, {
+      clientId,
+      redirectUri,
+      sessionCookie: postResetCookie,
+      scope: 'doorking:read',
+      relays: [],
+    });
+    const r1 = await postToken(port, {
+      grant_type: 'refresh_token',
+      client_id: clientId,
+      refresh_token: g1.refreshToken,
+    });
+    assert.equal(r1.status, 200, r1.text);
+    const g1NewAccess = String(r1.json.access_token);
+
+    // Forged token and wrong client_id return 200 {} and delete nothing.
+    const forged = `${g1.refreshToken.slice(0, -1)}${g1.refreshToken.endsWith('0') ? '1' : '0'}`;
+    assert.equal((await postRevoke(port, { token: forged })).status, 200);
+    assert.equal(
+      (await postRevoke(port, { token: g1.refreshToken, client_id: 'dkc_other' })).status,
+      200,
+    );
+    assert.equal(
+      (
+        await rawReq(port, 'GET', '/api/gates', {
+          headers: { Authorization: `Bearer ${g1NewAccess}` },
+        })
+      ).status,
+      200,
+    );
+
+    // Inside 30s grace period: revoking rotated g1.refreshToken deletes the grant.
+    assert.equal(
+      (await postRevoke(port, { token: g1.refreshToken, client_id: clientId })).status,
+      200,
+    );
+    assert.equal(
+      (
+        await rawReq(port, 'GET', '/api/gates', {
+          headers: { Authorization: `Bearer ${g1NewAccess}` },
+        })
+      ).status,
+      401,
+    );
+
+    // Outside 30s grace period: revoking rotated g2.refreshToken still deletes the grant.
+    const g2 = await authorizeAndExchange(port, {
+      clientId,
+      redirectUri,
+      sessionCookie: postResetCookie,
+      scope: 'doorking:read',
+      relays: [],
+    });
+    const r2 = await postToken(port, {
+      grant_type: 'refresh_token',
+      client_id: clientId,
+      refresh_token: g2.refreshToken,
+    });
+    assert.equal(r2.status, 200, r2.text);
+    const g2NewAccess = String(r2.json.access_token);
+    const g2AccessHash = hashOAuthToken(g2NewAccess.slice(MCP_ACCESS_TOKEN_PREFIX.length));
+    await dk.run(
+      store,
+      `UPDATE sessions SET created_at = now() - INTERVAL '60 seconds'
+       WHERE oauth_grant_id = (SELECT oauth_grant_id FROM sessions WHERE token_hash = $1)`,
+      [g2AccessHash],
+    );
+    const g2Newest = await dk.one<{ outside_grace: boolean }>(
+      store,
+      `SELECT MAX(created_at) < now() - INTERVAL '30 seconds' AS outside_grace
+       FROM sessions
+       WHERE oauth_grant_id = (SELECT oauth_grant_id FROM sessions WHERE token_hash = $1)`,
+      [g2AccessHash],
+    );
+    assert.equal(g2Newest?.outside_grace, true);
+    assert.equal((await postRevoke(port, { token: g2.refreshToken })).status, 200);
+    assert.equal(
+      (
+        await rawReq(port, 'GET', '/api/gates', {
+          headers: { Authorization: `Bearer ${g2NewAccess}` },
+        })
+      ).status,
+      401,
+    );
+
+    // Sanity check normalizeUserCode formatting helper.
+    assert.equal(normalizeUserCode('bcdf ghjk'), 'BCDFGHJK');
+    assert.equal(normalizeUserCode('AEIO-U123'), null);
   }, MCP_CFG),
 );

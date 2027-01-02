@@ -272,23 +272,64 @@ CREATE TABLE IF NOT EXISTS oauth_grants (
 CREATE UNIQUE INDEX IF NOT EXISTS oauth_grants_refresh_token_hash_uniq ON oauth_grants (refresh_token_hash);
 CREATE INDEX IF NOT EXISTS oauth_grants_username_idx ON oauth_grants (username);
 CREATE INDEX IF NOT EXISTS oauth_grants_expires_idx ON oauth_grants (expires_at);
+CREATE TABLE IF NOT EXISTS oauth_device_codes (
+  device_code_hash TEXT PRIMARY KEY,
+  user_code_hash TEXT NOT NULL,
+  client_id TEXT NOT NULL,
+  scope TEXT NOT NULL,
+  resource TEXT NOT NULL,
+  origin TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'pending'
+    CONSTRAINT oauth_device_codes_status_check
+      CHECK (status IN ('pending', 'approved', 'denied', 'consumed')),
+  interval_seconds INTEGER NOT NULL DEFAULT 5
+    CONSTRAINT oauth_device_codes_interval_check
+      CHECK (interval_seconds >= 5 AND interval_seconds <= 60),
+  last_poll_at TIMESTAMPTZ,
+  username TEXT REFERENCES users(username) ON DELETE CASCADE,
+  auth_class TEXT
+    CONSTRAINT oauth_device_codes_auth_class_check
+      CHECK (auth_class IS NULL OR auth_class IN ('full', 'social_resident')),
+  strong_at TIMESTAMPTZ,
+  grant_data JSONB,
+  grant_id TEXT REFERENCES oauth_grants(id) ON DELETE SET NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  expires_at TIMESTAMPTZ NOT NULL,
+  decided_at TIMESTAMPTZ,
+  consumed_at TIMESTAMPTZ
+);
+CREATE UNIQUE INDEX IF NOT EXISTS oauth_device_codes_user_code_hash_uniq
+  ON oauth_device_codes (user_code_hash);
+CREATE INDEX IF NOT EXISTS oauth_device_codes_expires_idx
+  ON oauth_device_codes (expires_at);
+CREATE INDEX IF NOT EXISTS oauth_device_codes_username_idx
+  ON oauth_device_codes (username) WHERE username IS NOT NULL;
+CREATE INDEX IF NOT EXISTS oauth_device_codes_client_id_idx
+  ON oauth_device_codes (client_id);
+CREATE INDEX IF NOT EXISTS oauth_device_codes_grant_id_idx
+  ON oauth_device_codes (grant_id) WHERE grant_id IS NOT NULL;
 CREATE TABLE IF NOT EXISTS oauth_consents (
   id TEXT PRIMARY KEY,
   browser_hash TEXT NOT NULL,
   client_id TEXT NOT NULL,
   client_type TEXT NOT NULL DEFAULT 'alexa',
-  redirect_uri TEXT NOT NULL,
+  redirect_uri TEXT,
   state TEXT,
   scope TEXT NOT NULL,
-  code_challenge TEXT NOT NULL,
+  code_challenge TEXT,
+  device_code_hash TEXT,
   resource TEXT,
   origin TEXT,
-  username TEXT REFERENCES users(username) ON DELETE CASCADE,
+  username TEXT,
   session_hash TEXT,
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   expires_at TIMESTAMPTZ NOT NULL,
   CONSTRAINT oauth_consents_id_check CHECK (id ~ '^[0-9a-f]{32}$'),
-  CONSTRAINT oauth_consents_client_type_check CHECK (client_type IN ('alexa', 'mcp'))
+  CONSTRAINT oauth_consents_client_type_check CHECK (client_type IN ('alexa', 'mcp')),
+  CONSTRAINT oauth_consents_flow_check CHECK (
+    (device_code_hash IS NOT NULL AND client_type = 'mcp' AND redirect_uri IS NULL AND code_challenge IS NULL)
+    OR (device_code_hash IS NULL AND redirect_uri IS NOT NULL AND code_challenge IS NOT NULL)
+  )
 );
 CREATE INDEX IF NOT EXISTS oauth_consents_expires_idx ON oauth_consents (expires_at);
 CREATE INDEX IF NOT EXISTS oauth_consents_username_idx ON oauth_consents (username) WHERE username IS NOT NULL;

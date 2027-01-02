@@ -8,13 +8,13 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
-import { setTimeout as delay } from 'node:timers/promises';
 import * as dk from '../index.ts';
 import { decodeDayMask1812, decodeRelayMask1812, decodeTzMorh1812 } from '../src/board-1812.ts';
 import { createResidentOpen } from '../web/jobs/resident-open.ts';
 import { createBridgeState } from '../web/bridges/state.ts';
 import type { Gate } from '../web/context.ts';
 import { must } from './helpers/assert.ts';
+import { runOrderedRace, waitForLockWaiters } from './helpers/ordered-race.ts';
 import {
   GATE_A,
   PHONE,
@@ -711,37 +711,6 @@ test(
   }),
 );
 
-async function waitForLockWaiters(
-  store: dk.Store,
-  holderPid: number,
-  expected: number,
-): Promise<void> {
-  const deadline = Date.now() + 2500;
-  while (Date.now() < deadline) {
-    const row = await dk.one<{ n: number }>(
-      store,
-      `WITH RECURSIVE blocked(pid) AS (
-         SELECT pid
-         FROM pg_stat_activity
-         WHERE datname = current_database()
-           AND state = 'active'
-           AND $1 = ANY(pg_blocking_pids(pid))
-         UNION
-         SELECT a.pid
-         FROM pg_stat_activity a
-         JOIN blocked b ON b.pid = ANY(pg_blocking_pids(a.pid))
-         WHERE a.datname = current_database()
-           AND a.state = 'active'
-       )
-       SELECT COUNT(*)::int AS n FROM blocked WHERE pid <> $1`,
-      [holderPid],
-    );
-    if (Number(row?.n ?? 0) >= expected) return;
-    await delay(20);
-  }
-  throw new Error(`Timed out waiting for ${expected} lock waiter(s) behind pid ${holderPid}`);
-}
-
 function assertHttpErr(err: unknown, status: number, message: string): void {
   assert.ok(err && typeof err === 'object', `expected error object, got ${String(err)}`);
   const code = 'code' in err ? err.code : undefined;
@@ -754,72 +723,6 @@ function assertHttpErr(err: unknown, status: number, message: string): void {
     `expected status ${status}, got ${String(actualStatus)} (${String(actualMessage)})`,
   );
   assert.equal(actualMessage, message);
-}
-
-async function runOrderedRace<A, B>(
-  store: dk.Store,
-  lockSql: string,
-  lockParams: unknown[],
-  startFirst: () => Promise<A>,
-  startSecond: () => Promise<B>,
-): Promise<{ first: PromiseSettledResult<A>; second: PromiseSettledResult<B> }> {
-  const holder = await store.pool.connect();
-  let p1: Promise<A> | undefined;
-  let p2: Promise<B> | undefined;
-  let committed = false;
-  let phase: 'wait1' | 'wait2' | 'done' = 'wait1';
-  const watch = (label: string, p: Promise<unknown>) =>
-    p.then(
-      (v) => {
-        if (phase !== 'done') {
-          throw new Error(`${label} resolved early during ${phase}: ${JSON.stringify(v)}`);
-        }
-      },
-      (e: unknown) => {
-        if (phase !== 'done') {
-          throw new Error(`${label} rejected early during ${phase}: ${String(e)}`);
-        }
-      },
-    );
-  try {
-    await holder.query('BEGIN');
-    const holderPid = Number(
-      must((await holder.query<{ pid: number }>('SELECT pg_backend_pid() AS pid')).rows[0]).pid,
-    );
-    await holder.query(lockSql, lockParams);
-
-    p1 = startFirst();
-    const guard1 = watch('first', p1);
-    await Promise.race([waitForLockWaiters(store, holderPid, 1), guard1]);
-
-    phase = 'wait2';
-    p2 = startSecond();
-    const guard2 = watch('second', p2);
-    await Promise.race([waitForLockWaiters(store, holderPid, 2), guard1, guard2]);
-
-    phase = 'done';
-    await holder.query('COMMIT');
-    committed = true;
-    const [first, second] = await Promise.allSettled([p1, p2]);
-    for (const r of [first, second]) {
-      if (r.status !== 'rejected') continue;
-      const reason: unknown = r.reason;
-      if (reason && typeof reason === 'object' && 'code' in reason) {
-        assert.notEqual(
-          reason.code,
-          '40P01',
-          `unexpected deadlock: ${reason instanceof Error ? reason.message : JSON.stringify(reason)}`,
-        );
-      }
-    }
-    return { first, second };
-  } finally {
-    phase = 'done';
-    if (!committed) await holder.query('ROLLBACK').catch(() => {});
-    holder.release();
-    if (p1) await p1.catch(() => {});
-    if (p2) await p2.catch(() => {});
-  }
 }
 
 test(

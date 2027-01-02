@@ -95,7 +95,8 @@ function decodeFormComponent(value: string): string {
 }
 
 export function oauthAlexaRoutes(modules: Modules): Route[] {
-  const { alexaEligibleGatesForUser, config, defaults, store, SIGN_IN_WINDOW_MS } = modules.context;
+  const { alexaEligibleGatesForUser, config, defaults, store, SIGN_IN_WINDOW_MS, STEP_UP_MS } =
+    modules.context;
   const {
     clientIp,
     hasStrongStepUp,
@@ -649,10 +650,7 @@ export function oauthAlexaRoutes(modules: Modules): Route[] {
         username: session.user,
         sessionHash: session.tokenHash,
         authClass: session.authClass,
-        strongAt:
-          strongActive && session.strongAt !== null
-            ? new Date(session.strongAt).toISOString()
-            : null,
+        stepUpMs: STEP_UP_MS,
         grantData: {
           clientName: 'Amazon Alexa',
           scopes: [...usedScopes],

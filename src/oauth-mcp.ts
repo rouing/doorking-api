@@ -14,12 +14,23 @@ import {
   verifyPkceS256,
 } from './oauth-alexa.ts';
 import { userKey } from './text.ts';
-import { sanitizeMcpGrant, type McpGrant, type SessionAuthClass } from './users.ts';
+import {
+  lockOAuthOwner,
+  readSessionStepUp,
+  sanitizeMcpGrant,
+  type McpGrant,
+  type SessionAuthClass,
+} from './users.ts';
 
 export { hashOAuthToken, isValidCodeChallenge, timingSafeEqualString, verifyPkceS256 };
 
+export const MCP_DEVICE_GRANT_TYPE = 'urn:ietf:params:oauth:grant-type:device_code';
 export const MCP_CONSENT_TTL_MS = 10 * 60_000;
 export const MCP_AUTH_CODE_TTL_MS = 5 * 60_000;
+export const MCP_DEVICE_CODE_TTL_MS = 10 * 60_000;
+export const MCP_DEVICE_POLL_INTERVAL_SECONDS = 5;
+export const MCP_DEVICE_MAX_INTERVAL_SECONDS = 60;
+export const MCP_DEVICE_RETENTION_AFTER_EXPIRY_MS = 10 * 60_000;
 export const MCP_ACCESS_TOKEN_TTL_SECONDS = 3600;
 export const MCP_ACCESS_TOKEN_TTL_MS = MCP_ACCESS_TOKEN_TTL_SECONDS * 1000;
 export const MCP_REFRESH_TOKEN_TTL_DAYS = 365;
@@ -34,6 +45,10 @@ const CLIENT_ID_RE = /^[A-Za-z0-9._-]{1,128}$/;
 const MCP_ACCESS_TOKEN_RE = /^dkm_([0-9a-f]{64})$/;
 const MCP_REFRESH_TOKEN_RE = /^dkr_([0-9a-f-]{16,36})_([0-9a-f]{64})_([0-9a-f]{64})$/;
 const REFRESH_TOKEN_REPLAY_GRACE_MS = 30_000;
+const DEVICE_POLL_TOLERANCE_MS = 500;
+const USER_CODE_ALPHABET = 'BCDFGHJKLMNPQRSTVWXZ';
+const USER_CODE_RE = /^[BCDFGHJKLMNPQRSTVWXZ]{8}$/;
+class DevicePollRetryError extends Error {}
 
 function refreshTokenMac(store: Store, grantId: string, secret: string): string {
   const key = crypto.createHmac('sha256', store.key).update('mcp-oauth-refresh-token-mac').digest();
@@ -69,6 +84,7 @@ const LOOPBACK_HOSTNAMES: Record<string, true> = {
 const ALLOWED_GRANT_TYPES: Record<string, true> = {
   authorization_code: true,
   refresh_token: true,
+  [MCP_DEVICE_GRANT_TYPE]: true,
 };
 const MAX_REDIRECT_URIS = 10;
 const MAX_REDIRECT_URI_LEN = 2048;
@@ -88,14 +104,12 @@ export interface OAuthClient {
   lastUsedAt: string | null;
 }
 
-export interface McpOAuthConsent {
+interface McpConsentBase {
   id: string;
   browserHash: string;
   clientId: string;
-  redirectUri: string;
   state: string | null;
   scope: string;
-  codeChallenge: string;
   resource: string | null;
   origin: string | null;
   username: string | null;
@@ -103,6 +117,51 @@ export interface McpOAuthConsent {
   createdAt: string;
   expiresAt: string;
 }
+
+export type McpAuthCodeConsent = McpConsentBase & {
+  deviceCodeHash: null;
+  redirectUri: string;
+  codeChallenge: string;
+};
+
+export type McpDeviceConsent = McpConsentBase & {
+  deviceCodeHash: string;
+  redirectUri: null;
+  codeChallenge: null;
+};
+
+export type McpOAuthConsent = McpAuthCodeConsent | McpDeviceConsent;
+
+/** Step-up the selected scopes need: none, any fresh step-up, or strong (passkey / MFA SSO). */
+export type McpStepUpLevel = 'none' | 'any' | 'strong';
+/** 'expired' also covers a missing user, session, consent or device, and one already used. */
+export type McpApprovalError = 'expired' | 'STEP_UP_REQUIRED' | 'STRONG_AUTH_REQUIRED';
+
+export type CreateMcpDeviceAuthorizationResult =
+  | { ok: true; deviceCode: string; userCode: string; expiresIn: number; interval: number }
+  | { ok: false; error: 'invalid_client' | 'unauthorized_client' };
+
+export interface PendingMcpDevice {
+  deviceCodeHash: string;
+  clientId: string;
+  scope: string;
+  resource: string;
+  origin: string;
+  expiresAt: string;
+}
+
+export type McpDevicePollResult =
+  | { ok: true; token: McpTokenResponse }
+  | {
+      ok: false;
+      error:
+        | 'invalid_grant'
+        | 'invalid_target'
+        | 'expired_token'
+        | 'access_denied'
+        | 'slow_down'
+        | 'authorization_pending';
+    };
 
 export interface McpTokenResponse {
   accessToken: string;
@@ -162,15 +221,34 @@ interface McpConsentRow {
   id: string;
   browser_hash: string;
   client_id: string;
-  redirect_uri: string;
+  redirect_uri: string | null;
   state: string | null;
   scope: string;
-  code_challenge: string;
+  code_challenge: string | null;
+  device_code_hash: string | null;
   resource: string | null;
   origin: string | null;
   username: string | null;
   session_hash: string | null;
   created_at: string | Date;
+  expires_at: string | Date;
+}
+
+interface McpDeviceCodeRow {
+  device_code_hash: string;
+  user_code_hash: string;
+  client_id: string;
+  scope: string;
+  resource: string;
+  origin: string;
+  status: 'pending' | 'approved' | 'denied' | 'consumed';
+  interval_seconds: number;
+  last_poll_at: string | Date | null;
+  username: string | null;
+  auth_class: string | null;
+  strong_at: string | Date | null;
+  grant_data: unknown;
+  grant_id: string | null;
   expires_at: string | Date;
 }
 
@@ -212,21 +290,158 @@ const clientFromRow = (row: OAuthClientRow): OAuthClient => ({
   lastUsedAt: toIsoOrNull(row.last_used_at),
 });
 
-const consentFromRow = (row: McpConsentRow): McpOAuthConsent => ({
-  id: row.id,
-  browserHash: row.browser_hash,
-  clientId: row.client_id,
-  redirectUri: row.redirect_uri,
-  state: row.state ?? null,
-  scope: row.scope,
-  codeChallenge: row.code_challenge,
-  resource: row.resource ?? null,
-  origin: row.origin ?? null,
-  username: row.username,
-  sessionHash: row.session_hash,
-  createdAt: new Date(row.created_at).toISOString(),
-  expiresAt: new Date(row.expires_at).toISOString(),
-});
+function consentBaseFromRow(row: McpConsentRow): McpConsentBase {
+  return {
+    id: row.id,
+    browserHash: row.browser_hash,
+    clientId: row.client_id,
+    state: row.state ?? null,
+    scope: row.scope,
+    resource: row.resource ?? null,
+    origin: row.origin ?? null,
+    username: row.username,
+    sessionHash: row.session_hash,
+    createdAt: new Date(row.created_at).toISOString(),
+    expiresAt: new Date(row.expires_at).toISOString(),
+  };
+}
+
+function authCodeConsentFromRow(row: McpConsentRow): McpAuthCodeConsent | null {
+  if (row.device_code_hash !== null || row.redirect_uri === null || row.code_challenge === null) {
+    return null;
+  }
+  return {
+    ...consentBaseFromRow(row),
+    deviceCodeHash: null,
+    redirectUri: row.redirect_uri,
+    codeChallenge: row.code_challenge,
+  };
+}
+
+function deviceConsentFromRow(row: McpConsentRow): McpDeviceConsent | null {
+  if (row.device_code_hash === null) return null;
+  return {
+    ...consentBaseFromRow(row),
+    deviceCodeHash: row.device_code_hash,
+    redirectUri: null,
+    codeChallenge: null,
+  };
+}
+
+function consentFromRow(row: McpConsentRow): McpOAuthConsent | null {
+  return row.device_code_hash !== null ? deviceConsentFromRow(row) : authCodeConsentFromRow(row);
+}
+
+async function lockOAuthClients(tx: Store): Promise<void> {
+  await one(tx, "SELECT pg_advisory_xact_lock(hashtext(current_schema() || ':oauth_clients'))");
+}
+
+function generateUserCode(): string {
+  let out = '';
+  for (let i = 0; i < 8; i++) {
+    out += USER_CODE_ALPHABET[crypto.randomInt(USER_CODE_ALPHABET.length)];
+  }
+  return out;
+}
+
+/** Uppercases, strips spaces and hyphens; null unless 8 allowed letters. Returns the 8 letters without a hyphen. */
+export function normalizeUserCode(raw: string): string | null {
+  if (typeof raw !== 'string') return null;
+  const cleaned = raw.trim().toUpperCase().replace(/[ -]/g, '');
+  return USER_CODE_RE.test(cleaned) ? cleaned : null;
+}
+
+async function checkApprovalSessionStepUp(
+  tx: Store,
+  params: {
+    username: string;
+    sessionHash: string;
+    authClass: SessionAuthClass;
+    requiredStepUp: McpStepUpLevel;
+    stepUpMs: number;
+    nowMs: number;
+  },
+): Promise<{ ok: true; strongAt: string | null } | { ok: false; error: McpApprovalError }> {
+  const proof = await readSessionStepUp(tx, params);
+  if (!proof) return { ok: false, error: 'expired' };
+  if (params.requiredStepUp === 'strong' && proof.strongAt === null) {
+    return { ok: false, error: 'STRONG_AUTH_REQUIRED' };
+  }
+  if (params.requiredStepUp === 'any' && !proof.stepUpFresh) {
+    return { ok: false, error: 'STEP_UP_REQUIRED' };
+  }
+  return { ok: true, strongAt: proof.strongAt };
+}
+
+async function mintMcpGrantAndSession(
+  tx: Store,
+  store: Store,
+  params: {
+    username: string;
+    clientId: string;
+    authClass: SessionAuthClass;
+    strongAt: string | null;
+    grantData: McpGrant;
+    resource: string | null;
+    origin: string | null;
+    nowMs: number;
+  },
+): Promise<{ grantId: string; token: McpTokenResponse }> {
+  const grantId = crypto.randomBytes(8).toString('hex');
+  const refreshToken = issueRefreshToken(store, grantId);
+  const rawAccessToken = crypto.randomBytes(32).toString('hex');
+  const nowIso = new Date(params.nowMs).toISOString();
+  const accessExpiresAt = new Date(params.nowMs + MCP_ACCESS_TOKEN_TTL_MS).toISOString();
+  const refreshExpiresAt = new Date(params.nowMs + MCP_REFRESH_TOKEN_TTL_MS).toISOString();
+
+  await run(
+    tx,
+    `INSERT INTO oauth_grants
+       (id, username, client_id, client_name, client_type, auth_class, strong_at, grant_data, refresh_token_hash, resource, origin, created_at, last_seen, expires_at)
+     VALUES ($1, $2, $3, $4, 'mcp', $5, $6, $7::jsonb, $8, $9, $10, $11, $11, $12)`,
+    [
+      grantId,
+      params.username,
+      params.clientId,
+      params.grantData.clientName,
+      params.authClass,
+      params.strongAt,
+      JSON.stringify(params.grantData),
+      hashOAuthToken(refreshToken),
+      params.resource,
+      params.origin,
+      nowIso,
+      refreshExpiresAt,
+    ],
+  );
+
+  // sessions.token_hash stores SHA-256 of the raw 64-hex token (without the dkm_ wire prefix).
+  await run(
+    tx,
+    `INSERT INTO sessions
+       (token_hash, username, created_at, signed_in_at, last_seen, strong_at, client, mcp_grant, gate, auth_class, oauth_grant_id, expires_at)
+     VALUES ($1, $2, $3, $3, $3, $4, 'mcp', NULL, NULL, $5, $6, $7)`,
+    [
+      hashOAuthToken(rawAccessToken),
+      params.username,
+      nowIso,
+      params.strongAt,
+      params.authClass,
+      grantId,
+      accessExpiresAt,
+    ],
+  );
+
+  return {
+    grantId,
+    token: {
+      accessToken: `${MCP_ACCESS_TOKEN_PREFIX}${rawAccessToken}`,
+      refreshToken,
+      expiresIn: MCP_ACCESS_TOKEN_TTL_SECONDS,
+      scope: params.grantData.scopes.join(' '),
+    },
+  };
+}
 
 /**
  * Validates an OAuth redirect URI for MCP public clients:
@@ -281,11 +496,13 @@ export function redirectUriMatches(requested: string, registered: string): boole
 }
 
 /**
- * Normalizes an RFC 8707 resource URI for comparison, ignoring fragment and a single trailing slash.
+ * Normalizes an RFC 8707 resource URI for comparison, rejecting fragments (RFC 8707) and stripping a single trailing slash.
  * Returns `null` when invalid.
  */
 export function normalizeMcpResourceUri(raw: string): string | null {
   if (typeof raw !== 'string') return null;
+  // Check raw string before URL parsing because `new URL('https://x/#').hash` is empty.
+  if (raw.includes('#')) return null;
   const trimmed = raw.trim();
   if (!trimmed || trimmed.length > MAX_REDIRECT_URI_LEN || hasControlOrWhitespace(trimmed)) {
     return null;
@@ -308,7 +525,7 @@ export function normalizeMcpResourceUri(raw: string): string | null {
   return `${parsed.origin.toLowerCase()}${pathname}${parsed.search}`;
 }
 
-/** True when two RFC 8707 resource URIs match ignoring fragment and a single trailing slash. */
+/** True when two RFC 8707 resource URIs match (fragments rejected, single trailing slash ignored). */
 export function mcpResourcesMatch(
   a: string | null | undefined,
   b: string | null | undefined,
@@ -320,7 +537,7 @@ export function mcpResourcesMatch(
 }
 
 /**
- * Registers a public PKCE-only MCP OAuth client (RFC 7591), capped at `MAX_OAUTH_CLIENTS`.
+ * Registers a public MCP OAuth client (PKCE authorization code, device code, or both) (RFC 7591), capped at `MAX_OAUTH_CLIENTS`.
  * Prunes oldest unreferenced clients when full; rejects with `too_many_clients` if all are active.
  */
 export async function registerOAuthClient(
@@ -336,7 +553,7 @@ export async function registerOAuthClient(
     };
   }
 
-  // Explicitly ignore asymmetric/software-statement metadata; MCP clients are public PKCE-only.
+  // Explicitly ignore asymmetric/software-statement metadata; MCP clients are public.
   const {
     jwks: _jwks,
     jwks_uri: _jwksUri,
@@ -354,30 +571,6 @@ export async function registerOAuthClient(
       error: 'invalid_client_metadata',
       errorDescription: 'Only token_endpoint_auth_method "none" is supported.',
     };
-  }
-
-  const rawRedirects = rest.redirect_uris;
-  if (
-    !Array.isArray(rawRedirects) ||
-    rawRedirects.length < 1 ||
-    rawRedirects.length > MAX_REDIRECT_URIS
-  ) {
-    return {
-      ok: false,
-      error: 'invalid_client_metadata',
-      errorDescription: `redirect_uris must be an array of 1 to ${MAX_REDIRECT_URIS} valid URIs.`,
-    };
-  }
-  const redirectUris: string[] = [];
-  for (const item of rawRedirects) {
-    if (typeof item !== 'string' || !validateRedirectUri(item)) {
-      return {
-        ok: false,
-        error: 'invalid_client_metadata',
-        errorDescription: 'One or more redirect_uris are invalid or not allowed.',
-      };
-    }
-    if (!redirectUris.includes(item)) redirectUris.push(item);
   }
 
   let clientName = DEFAULT_CLIENT_NAME;
@@ -415,31 +608,76 @@ export async function registerOAuthClient(
         return {
           ok: false,
           error: 'invalid_client_metadata',
-          errorDescription: 'Only authorization_code and refresh_token grant_types are supported.',
+          errorDescription: `Only authorization_code, refresh_token, and ${MCP_DEVICE_GRANT_TYPE} grant_types are supported.`,
         };
       }
       if (!parsed.includes(g)) parsed.push(g);
     }
-    if (!parsed.includes('authorization_code')) {
+    if (!parsed.includes('authorization_code') && !parsed.includes(MCP_DEVICE_GRANT_TYPE)) {
       return {
         ok: false,
         error: 'invalid_client_metadata',
-        errorDescription: 'grant_types must include authorization_code.',
+        errorDescription: `grant_types must include authorization_code or ${MCP_DEVICE_GRANT_TYPE}.`,
       };
     }
+    if (!parsed.includes('refresh_token')) parsed.push('refresh_token');
     grantTypes = parsed;
   }
 
-  if (rest.response_types !== undefined && rest.response_types !== null) {
+  const hasAuthCode = grantTypes.includes('authorization_code');
+  const redirectUris: string[] = [];
+  if (hasAuthCode) {
+    const rawRedirects = rest.redirect_uris;
     if (
-      !Array.isArray(rest.response_types) ||
-      rest.response_types.length < 1 ||
-      rest.response_types.some((r) => r !== 'code')
+      !Array.isArray(rawRedirects) ||
+      rawRedirects.length < 1 ||
+      rawRedirects.length > MAX_REDIRECT_URIS
     ) {
       return {
         ok: false,
         error: 'invalid_client_metadata',
-        errorDescription: 'Only response_type "code" is supported.',
+        errorDescription: `redirect_uris must be an array of 1 to ${MAX_REDIRECT_URIS} valid URIs.`,
+      };
+    }
+    for (const item of rawRedirects) {
+      if (typeof item !== 'string' || !validateRedirectUri(item)) {
+        return {
+          ok: false,
+          error: 'invalid_client_metadata',
+          errorDescription: 'One or more redirect_uris are invalid or not allowed.',
+        };
+      }
+      if (!redirectUris.includes(item)) redirectUris.push(item);
+    }
+  } else if (rest.redirect_uris !== undefined && rest.redirect_uris !== null) {
+    if (!Array.isArray(rest.redirect_uris) || rest.redirect_uris.length !== 0) {
+      return {
+        ok: false,
+        error: 'invalid_client_metadata',
+        errorDescription: 'Device-only clients must omit redirect_uris or supply [].',
+      };
+    }
+  }
+
+  const responseTypes = hasAuthCode ? ['code'] : [];
+  if (rest.response_types !== undefined && rest.response_types !== null) {
+    if (hasAuthCode) {
+      if (
+        !Array.isArray(rest.response_types) ||
+        rest.response_types.length !== 1 ||
+        rest.response_types[0] !== 'code'
+      ) {
+        return {
+          ok: false,
+          error: 'invalid_client_metadata',
+          errorDescription: 'Only response_types ["code"] is supported for authorization_code.',
+        };
+      }
+    } else if (!Array.isArray(rest.response_types) || rest.response_types.length !== 0) {
+      return {
+        ok: false,
+        error: 'invalid_client_metadata',
+        errorDescription: 'Device-only clients must omit response_types or supply [].',
       };
     }
   }
@@ -468,7 +706,7 @@ export async function registerOAuthClient(
   const clientId = `dkc_${crypto.randomBytes(16).toString('hex')}`;
 
   return transaction(store, async (tx) => {
-    await one(tx, "SELECT pg_advisory_xact_lock(hashtext(current_schema() || ':oauth_clients'))");
+    await lockOAuthClients(tx);
     const countRow = await one<{ n: number }>(tx, 'SELECT COUNT(*)::int AS n FROM oauth_clients');
     let count = Number(countRow?.n ?? 0);
     if (count >= MAX_OAUTH_CLIENTS) {
@@ -482,6 +720,7 @@ export async function registerOAuthClient(
            WHERE NOT EXISTS (SELECT 1 FROM oauth_grants WHERE client_id = c.client_id)
              AND NOT EXISTS (SELECT 1 FROM oauth_consents WHERE client_id = c.client_id)
              AND NOT EXISTS (SELECT 1 FROM oauth_auth_codes WHERE client_id = c.client_id)
+             AND NOT EXISTS (SELECT 1 FROM oauth_device_codes WHERE client_id = c.client_id)
            ORDER BY COALESCE(c.last_used_at, c.created_at) ASC, c.created_at ASC
            LIMIT $1
          )`,
@@ -502,13 +741,14 @@ export async function registerOAuthClient(
       tx,
       `INSERT INTO oauth_clients
          (client_id, client_name, redirect_uris, token_endpoint_auth_method, grant_types, response_types, scope, registered_origin, created_at)
-       VALUES ($1, $2, $3::jsonb, 'none', $4::jsonb, '["code"]'::jsonb, $5, $6, now())
+       VALUES ($1, $2, $3::jsonb, 'none', $4::jsonb, $5::jsonb, $6, $7, now())
        RETURNING *`,
       [
         clientId,
         clientName,
         JSON.stringify(redirectUris),
         JSON.stringify(grantTypes),
+        JSON.stringify(responseTypes),
         scope,
         normalizedOrigin,
       ],
@@ -540,7 +780,7 @@ export async function touchOAuthClient(store: Store, clientId: string): Promise<
   );
 }
 
-/** Creates a 10-minute MCP `oauth_consents` row scoped to `client_type = 'mcp'`. */
+/** Creates a 10-minute MCP `oauth_consents` row scoped to `client_type = 'mcp'` (auth-code flow). */
 export async function createMcpConsent(
   store: Store,
   input: {
@@ -553,15 +793,15 @@ export async function createMcpConsent(
     resource: string;
     origin: string;
   },
-): Promise<McpOAuthConsent> {
+): Promise<McpAuthCodeConsent> {
   const id = crypto.randomBytes(16).toString('hex');
   const nowMs = Date.now();
   const expiresAt = new Date(nowMs + MCP_CONSENT_TTL_MS).toISOString();
   const row = await one<McpConsentRow>(
     store,
     `INSERT INTO oauth_consents
-       (id, browser_hash, client_id, client_type, redirect_uri, state, scope, code_challenge, resource, origin, created_at, expires_at)
-     VALUES ($1, $2, $3, 'mcp', $4, $5, $6, $7, $8, $9, $10, $11)
+       (id, browser_hash, client_id, client_type, redirect_uri, state, scope, code_challenge, device_code_hash, resource, origin, created_at, expires_at)
+     VALUES ($1, $2, $3, 'mcp', $4, $5, $6, $7, NULL, $8, $9, $10, $11)
      RETURNING *`,
     [
       id,
@@ -577,8 +817,9 @@ export async function createMcpConsent(
       expiresAt,
     ],
   );
-  if (!row) throw new Error('Failed to insert MCP oauth_consents row');
-  return consentFromRow(row);
+  const consent = row ? authCodeConsentFromRow(row) : null;
+  if (!consent) throw new Error('Failed to insert MCP oauth_consents row');
+  return consent;
 }
 
 /** Loads an unexpired MCP `oauth_consents` row by its 32-hex ID. */
@@ -614,25 +855,25 @@ export async function bindMcpConsentSession(
   );
 }
 
-/** Deletes an MCP `oauth_consents` row scoped to `browserHash` and returns it if deleted. */
+/** Deletes an auth-code MCP `oauth_consents` row scoped to `browserHash` and returns it if deleted. */
 export async function deleteMcpConsent(
   store: Store,
   consentId: string,
   browserHash: string,
-): Promise<McpOAuthConsent | null> {
+): Promise<McpAuthCodeConsent | null> {
   const id = consentId.trim().toLowerCase();
   if (!CONSENT_ID_RE.test(id)) return null;
   const row = await one<McpConsentRow>(
     store,
-    "DELETE FROM oauth_consents WHERE id = $1 AND browser_hash = $2 AND client_type = 'mcp' RETURNING *",
+    "DELETE FROM oauth_consents WHERE id = $1 AND browser_hash = $2 AND client_type = 'mcp' AND device_code_hash IS NULL RETURNING *",
     [id, browserHash],
   );
-  return row ? consentFromRow(row) : null;
+  return row ? authCodeConsentFromRow(row) : null;
 }
 
 /**
- * Atomically deletes the bound MCP consent row and inserts a single-use 5-minute authorization code
- * (`client_type = 'mcp'`) preserving `resource`, `origin`, `strong_at`, `auth_class`, and `grant_data`.
+ * Locks the owner, re-reads bound session step-up proof, validates required step-up BEFORE deleting
+ * the consent, and atomically issues a single-use 5-minute MCP authorization code.
  */
 export async function consumeMcpConsentAndIssueCode(
   store: Store,
@@ -642,21 +883,53 @@ export async function consumeMcpConsentAndIssueCode(
     username: string;
     sessionHash: string;
     authClass: SessionAuthClass;
-    strongAt?: string | null;
     grantData: McpGrant;
+    requiredStepUp: McpStepUpLevel;
+    stepUpMs: number;
   },
-): Promise<{ code: string; redirectUri: string; state: string | null } | null> {
+): Promise<
+  | { ok: true; code: string; redirectUri: string; state: string | null }
+  | { ok: false; error: McpApprovalError }
+> {
   const id = params.consentId.trim().toLowerCase();
-  if (!CONSENT_ID_RE.test(id)) return null;
+  if (!CONSENT_ID_RE.test(id)) return { ok: false, error: 'expired' };
   const sanitizedGrant = sanitizeMcpGrant(params.grantData);
-  if (!sanitizedGrant) return null;
+  if (!sanitizedGrant) return { ok: false, error: 'expired' };
   const user = userKey(params.username);
   const authClass: SessionAuthClass =
     params.authClass === 'social_resident' ? 'social_resident' : 'full';
-  const effectiveStrongAt = authClass === 'social_resident' ? null : (params.strongAt ?? null);
 
   return transaction(store, async (tx) => {
+    if (!(await lockOAuthOwner(tx, user))) return { ok: false, error: 'expired' };
     const consent = await one<McpConsentRow>(
+      tx,
+      `SELECT * FROM oauth_consents
+       WHERE id = $1
+         AND browser_hash = $2
+         AND username = $3
+         AND session_hash = $4
+         AND client_type = 'mcp'
+         AND device_code_hash IS NULL`,
+      [id, params.browserHash, user, params.sessionHash],
+    );
+    if (!consent || consent.redirect_uri === null || consent.code_challenge === null) {
+      return { ok: false, error: 'expired' };
+    }
+    const nowMs = Date.now();
+    if (new Date(consent.expires_at).getTime() <= nowMs) {
+      return { ok: false, error: 'expired' };
+    }
+    const check = await checkApprovalSessionStepUp(tx, {
+      username: user,
+      sessionHash: params.sessionHash,
+      authClass,
+      requiredStepUp: params.requiredStepUp,
+      stepUpMs: params.stepUpMs,
+      nowMs,
+    });
+    if (!check.ok) return check;
+
+    const deleted = await one<McpConsentRow>(
       tx,
       `DELETE FROM oauth_consents
        WHERE id = $1
@@ -664,14 +937,16 @@ export async function consumeMcpConsentAndIssueCode(
          AND username = $3
          AND session_hash = $4
          AND client_type = 'mcp'
-         AND expires_at > now()
+         AND device_code_hash IS NULL
+         AND expires_at > $5
        RETURNING *`,
-      [id, params.browserHash, user, params.sessionHash],
+      [id, params.browserHash, user, params.sessionHash, new Date(nowMs).toISOString()],
     );
-    if (!consent) return null;
+    if (!deleted || deleted.redirect_uri === null || deleted.code_challenge === null) {
+      return { ok: false, error: 'expired' };
+    }
 
     const code = crypto.randomBytes(32).toString('hex');
-    const nowMs = Date.now();
     const expiresAt = new Date(nowMs + MCP_AUTH_CODE_TTL_MS).toISOString();
     await run(
       tx,
@@ -681,27 +956,454 @@ export async function consumeMcpConsentAndIssueCode(
       [
         hashOAuthToken(code),
         user,
-        consent.client_id,
-        consent.redirect_uri,
-        consent.code_challenge,
+        deleted.client_id,
+        deleted.redirect_uri,
+        deleted.code_challenge,
         authClass,
-        effectiveStrongAt,
+        check.strongAt,
         JSON.stringify({
           ...sanitizedGrant,
-          ...(consent.origin ? { origin: consent.origin } : {}),
+          ...(deleted.origin ? { origin: deleted.origin } : {}),
         }),
-        consent.resource,
-        consent.origin,
+        deleted.resource,
+        deleted.origin,
         new Date(nowMs).toISOString(),
         expiresAt,
       ],
     );
     return {
+      ok: true,
       code,
-      redirectUri: consent.redirect_uri,
-      state: consent.state ?? null,
+      redirectUri: deleted.redirect_uri,
+      state: deleted.state ?? null,
     };
   });
+}
+
+/**
+ * Issues an RFC 8628 device authorization pair under the `oauth_clients` advisory lock so concurrent
+ * client eviction/sweeping cannot remove the client mid-issuance.
+ */
+export async function createMcpDeviceAuthorization(
+  store: Store,
+  params: { clientId: string; scope: string; resource: string; origin: string },
+): Promise<CreateMcpDeviceAuthorizationResult> {
+  if (!CLIENT_ID_RE.test(params.clientId)) return { ok: false, error: 'invalid_client' };
+  const origin = params.origin.trim().toLowerCase();
+
+  return transaction(store, async (tx) => {
+    await lockOAuthClients(tx);
+    const client = await one<{
+      client_id: string;
+      grant_types: unknown;
+      registered_origin: string;
+    }>(
+      tx,
+      'SELECT client_id, grant_types, registered_origin FROM oauth_clients WHERE client_id = $1',
+      [params.clientId],
+    );
+    if (!client || client.registered_origin.toLowerCase() !== origin) {
+      return { ok: false, error: 'invalid_client' };
+    }
+    if (!toStringArray(client.grant_types).includes(MCP_DEVICE_GRANT_TYPE)) {
+      return { ok: false, error: 'unauthorized_client' };
+    }
+
+    const deviceCode = crypto.randomBytes(32).toString('hex');
+    const nowMs = Date.now();
+    const createdAt = new Date(nowMs).toISOString();
+    const expiresAt = new Date(nowMs + MCP_DEVICE_CODE_TTL_MS).toISOString();
+    let userCodeRaw = '';
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const candidate = generateUserCode();
+      await run(tx, 'SAVEPOINT device_user_code_sp');
+      try {
+        await run(
+          tx,
+          `INSERT INTO oauth_device_codes
+             (device_code_hash, user_code_hash, client_id, scope, resource, origin, status, interval_seconds, created_at, expires_at)
+           VALUES ($1, $2, $3, $4, $5, $6, 'pending', $7, $8, $9)`,
+          [
+            hashOAuthToken(deviceCode),
+            hashOAuthToken(candidate),
+            client.client_id,
+            params.scope,
+            params.resource,
+            origin,
+            MCP_DEVICE_POLL_INTERVAL_SECONDS,
+            createdAt,
+            expiresAt,
+          ],
+        );
+        await run(tx, 'RELEASE SAVEPOINT device_user_code_sp');
+        userCodeRaw = candidate;
+        break;
+      } catch (err) {
+        await run(tx, 'ROLLBACK TO SAVEPOINT device_user_code_sp');
+        await run(tx, 'RELEASE SAVEPOINT device_user_code_sp');
+        const pgCode =
+          typeof err === 'object' && err !== null && 'code' in err ? err.code : undefined;
+        if (pgCode !== '23505' || attempt === 4) throw err;
+      }
+    }
+    return {
+      ok: true,
+      deviceCode,
+      userCode: `${userCodeRaw.slice(0, 4)}-${userCodeRaw.slice(4)}`,
+      expiresIn: Math.floor(MCP_DEVICE_CODE_TTL_MS / 1000),
+      interval: MCP_DEVICE_POLL_INTERVAL_SECONDS,
+    };
+  });
+}
+
+/** Loads a pending, unexpired device authorization matching `userCode` and `origin`. */
+export async function findPendingMcpDeviceByUserCode(
+  store: Store,
+  params: { userCode: string; origin: string },
+): Promise<PendingMcpDevice | null> {
+  const normalized = normalizeUserCode(params.userCode);
+  if (!normalized) return null;
+  const origin = params.origin.trim().toLowerCase();
+  const row = await one<{
+    device_code_hash: string;
+    client_id: string;
+    scope: string;
+    resource: string;
+    origin: string;
+    expires_at: string | Date;
+  }>(
+    store,
+    `SELECT device_code_hash, client_id, scope, resource, origin, expires_at
+     FROM oauth_device_codes
+     WHERE user_code_hash = $1 AND origin = $2 AND status = 'pending' AND expires_at > now()`,
+    [hashOAuthToken(normalized), origin],
+  );
+  if (!row) return null;
+  return {
+    deviceCodeHash: row.device_code_hash,
+    clientId: row.client_id,
+    scope: row.scope,
+    resource: row.resource,
+    origin: row.origin,
+    expiresAt: new Date(row.expires_at).toISOString(),
+  };
+}
+
+/** Creates the consent for a pending, unexpired device of this origin; null otherwise. Never changes the device row. */
+export async function createMcpDeviceConsent(
+  store: Store,
+  params: { userCode: string; origin: string; browserHash: string },
+): Promise<McpDeviceConsent | null> {
+  const device = await findPendingMcpDeviceByUserCode(store, {
+    userCode: params.userCode,
+    origin: params.origin,
+  });
+  if (!device) return null;
+  const nowMs = Date.now();
+  const deviceExpiresMs = new Date(device.expiresAt).getTime();
+  if (deviceExpiresMs <= nowMs) return null;
+  const id = crypto.randomBytes(16).toString('hex');
+  const expiresAt = new Date(Math.min(nowMs + MCP_CONSENT_TTL_MS, deviceExpiresMs)).toISOString();
+  const row = await one<McpConsentRow>(
+    store,
+    `INSERT INTO oauth_consents
+       (id, browser_hash, client_id, client_type, redirect_uri, state, scope, code_challenge, device_code_hash, resource, origin, created_at, expires_at)
+     VALUES ($1, $2, $3, 'mcp', NULL, NULL, $4, NULL, $5, $6, $7, $8, $9)
+     RETURNING *`,
+    [
+      id,
+      params.browserHash,
+      device.clientId,
+      device.scope,
+      device.deviceCodeHash,
+      device.resource,
+      device.origin.toLowerCase(),
+      new Date(nowMs).toISOString(),
+      expiresAt,
+    ],
+  );
+  return row ? deviceConsentFromRow(row) : null;
+}
+
+/**
+ * Approves or denies a pending MCP device authorization in global lock order:
+ * owner (`FOR NO KEY UPDATE`) → device (`FOR UPDATE`) → consent (`DELETE`).
+ * All session, step-up, and pending checks run before the consent row is deleted.
+ */
+export async function decideMcpDeviceConsent(
+  store: Store,
+  params: {
+    consentId: string;
+    browserHash: string;
+    username: string;
+    sessionHash: string;
+    decision:
+      | { approve: false }
+      | {
+          approve: true;
+          authClass: SessionAuthClass;
+          grantData: McpGrant;
+          requiredStepUp: McpStepUpLevel;
+          stepUpMs: number;
+        };
+  },
+): Promise<{ ok: true; approved: boolean } | { ok: false; error: McpApprovalError }> {
+  const id = params.consentId.trim().toLowerCase();
+  if (!CONSENT_ID_RE.test(id)) return { ok: false, error: 'expired' };
+  const user = userKey(params.username);
+  const sanitizedGrant = params.decision.approve
+    ? sanitizeMcpGrant(params.decision.grantData)
+    : null;
+  if (params.decision.approve && !sanitizedGrant) return { ok: false, error: 'expired' };
+
+  return transaction(store, async (tx) => {
+    if (!(await lockOAuthOwner(tx, user))) return { ok: false, error: 'expired' };
+    const consent = await one<{
+      device_code_hash: string;
+      origin: string | null;
+      expires_at: string | Date;
+    }>(
+      tx,
+      `SELECT device_code_hash, origin, expires_at
+       FROM oauth_consents
+       WHERE id = $1
+         AND browser_hash = $2
+         AND username = $3
+         AND session_hash = $4
+         AND client_type = 'mcp'
+         AND device_code_hash IS NOT NULL`,
+      [id, params.browserHash, user, params.sessionHash],
+    );
+    if (!consent) return { ok: false, error: 'expired' };
+
+    const device = await one<{
+      device_code_hash: string;
+      status: string;
+      origin: string;
+      expires_at: string | Date;
+    }>(
+      tx,
+      `SELECT device_code_hash, status, origin, expires_at
+       FROM oauth_device_codes
+       WHERE device_code_hash = $1
+       FOR UPDATE`,
+      [consent.device_code_hash],
+    );
+    if (!device) return { ok: false, error: 'expired' };
+
+    const nowMs = Date.now();
+    if (
+      device.status !== 'pending' ||
+      new Date(device.expires_at).getTime() <= nowMs ||
+      new Date(consent.expires_at).getTime() <= nowMs ||
+      (consent.origin !== null && device.origin.toLowerCase() !== consent.origin.toLowerCase())
+    ) {
+      return { ok: false, error: 'expired' };
+    }
+
+    const authClass: SessionAuthClass =
+      params.decision.approve && params.decision.authClass === 'social_resident'
+        ? 'social_resident'
+        : 'full';
+    const check = await checkApprovalSessionStepUp(tx, {
+      username: user,
+      sessionHash: params.sessionHash,
+      authClass,
+      requiredStepUp: params.decision.approve ? params.decision.requiredStepUp : 'none',
+      stepUpMs: params.decision.approve ? params.decision.stepUpMs : 0,
+      nowMs,
+    });
+    if (!check.ok) return check;
+
+    const deleted = await run(
+      tx,
+      `DELETE FROM oauth_consents
+       WHERE id = $1
+         AND browser_hash = $2
+         AND username = $3
+         AND session_hash = $4
+         AND client_type = 'mcp'
+         AND device_code_hash = $5`,
+      [id, params.browserHash, user, params.sessionHash, consent.device_code_hash],
+    );
+    if (deleted === 0) return { ok: false, error: 'expired' };
+
+    const decidedAt = new Date(nowMs).toISOString();
+    if (!params.decision.approve || !sanitizedGrant) {
+      await run(
+        tx,
+        "UPDATE oauth_device_codes SET status = 'denied', decided_at = $2 WHERE device_code_hash = $1",
+        [device.device_code_hash, decidedAt],
+      );
+      return { ok: true, approved: false };
+    }
+
+    await run(
+      tx,
+      `UPDATE oauth_device_codes
+       SET status = 'approved',
+           username = $2,
+           auth_class = $3,
+           strong_at = $4,
+           grant_data = $5::jsonb,
+           decided_at = $6
+       WHERE device_code_hash = $1`,
+      [
+        device.device_code_hash,
+        user,
+        authClass,
+        check.strongAt,
+        JSON.stringify({
+          ...sanitizedGrant,
+          ...(consent.origin ? { origin: consent.origin } : {}),
+        }),
+        decidedAt,
+      ],
+    );
+    return { ok: true, approved: true };
+  });
+}
+
+/**
+ * Polls an RFC 8628 device authorization following Contract 2 §6 evaluation order and §2.C lock order.
+ * Uses a single `Date.now()` value taken after locking the device row.
+ */
+export async function pollMcpDeviceCode(
+  store: Store,
+  params: { deviceCode: string; clientId: string; origin: string; resource?: string },
+): Promise<McpDevicePollResult> {
+  if (!params.deviceCode) return { ok: false, error: 'invalid_grant' };
+  const deviceCodeHash = hashOAuthToken(params.deviceCode);
+  const requestOrigin = params.origin.trim().toLowerCase();
+
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      return await transaction(store, async (tx) => {
+        const initial = await one<McpDeviceCodeRow>(
+          tx,
+          'SELECT * FROM oauth_device_codes WHERE device_code_hash = $1',
+          [deviceCodeHash],
+        );
+        if (!initial) return { ok: false, error: 'invalid_grant' };
+
+        let row = initial;
+        const ownerLocked = initial.username !== null;
+        if (initial.username !== null) {
+          if (!(await lockOAuthOwner(tx, initial.username))) {
+            return { ok: false, error: 'invalid_grant' };
+          }
+          const reread = await one<McpDeviceCodeRow>(
+            tx,
+            'SELECT * FROM oauth_device_codes WHERE device_code_hash = $1',
+            [deviceCodeHash],
+          );
+          if (!reread) return { ok: false, error: 'invalid_grant' };
+          row = reread;
+        }
+
+        // 1. Unknown, missing user, wrong client_id, or wrong origin (even without resource) -> no mutation.
+        if (
+          !timingSafeEqualString(row.client_id, params.clientId) ||
+          row.origin.toLowerCase() !== requestOrigin
+        ) {
+          return { ok: false, error: 'invalid_grant' };
+        }
+        // 2. Consumed replay -> delete linked grant without locking the device row.
+        if (row.status === 'consumed') {
+          if (row.grant_id) {
+            await run(tx, "DELETE FROM oauth_grants WHERE id = $1 AND client_type = 'mcp'", [
+              row.grant_id,
+            ]);
+          }
+          return { ok: false, error: 'invalid_grant' };
+        }
+
+        const locked = await one<McpDeviceCodeRow>(
+          tx,
+          'SELECT * FROM oauth_device_codes WHERE device_code_hash = $1 FOR UPDATE',
+          [deviceCodeHash],
+        );
+        if (!locked) return { ok: false, error: 'invalid_grant' };
+        if (!ownerLocked && locked.username !== null) {
+          throw new DevicePollRetryError('device owner assigned concurrently');
+        }
+
+        const nowMs = Date.now();
+        // 3. Invalid target resource (including RFC 8707 '#' fragment).
+        if (
+          params.resource &&
+          (params.resource.includes('#') || !mcpResourcesMatch(params.resource, locked.resource))
+        ) {
+          return { ok: false, error: 'invalid_target' };
+        }
+        // 4. Expired.
+        if (new Date(locked.expires_at).getTime() <= nowMs) {
+          return { ok: false, error: 'expired_token' };
+        }
+        // 5. Denied.
+        if (locked.status === 'denied') {
+          return { ok: false, error: 'access_denied' };
+        }
+        // 6. Approved -> mint grant and session first (grant_id FK is not deferred), then consume device row.
+        if (locked.status === 'approved') {
+          if (!locked.username) return { ok: false, error: 'invalid_grant' };
+          const grantData = sanitizeMcpGrant(locked.grant_data);
+          if (!grantData) return { ok: false, error: 'invalid_grant' };
+          const authClass = toAuthClass(locked.auth_class);
+          const strongAt = authClass === 'social_resident' ? null : toIsoOrNull(locked.strong_at);
+          const minted = await mintMcpGrantAndSession(tx, store, {
+            username: locked.username,
+            clientId: locked.client_id,
+            authClass,
+            strongAt,
+            grantData,
+            resource: locked.resource,
+            origin: locked.origin,
+            nowMs,
+          });
+          await run(
+            tx,
+            `UPDATE oauth_device_codes
+             SET status = 'consumed', consumed_at = $2, grant_id = $3
+             WHERE device_code_hash = $1`,
+            [deviceCodeHash, new Date(nowMs).toISOString(), minted.grantId],
+          );
+          await touchOAuthClient(tx, locked.client_id);
+          return { ok: true, token: minted.token };
+        }
+        if (locked.status !== 'pending') {
+          return { ok: false, error: 'invalid_grant' };
+        }
+        const nowIso = new Date(nowMs).toISOString();
+        // 7. Pending and polling too fast -> slow_down (+5s up to 60s).
+        if (
+          locked.last_poll_at !== null &&
+          nowMs - new Date(locked.last_poll_at).getTime() <
+            locked.interval_seconds * 1000 - DEVICE_POLL_TOLERANCE_MS
+        ) {
+          await run(
+            tx,
+            `UPDATE oauth_device_codes
+             SET interval_seconds = LEAST(interval_seconds + 5, $2), last_poll_at = $3
+             WHERE device_code_hash = $1`,
+            [deviceCodeHash, MCP_DEVICE_MAX_INTERVAL_SECONDS, nowIso],
+          );
+          return { ok: false, error: 'slow_down' };
+        }
+        // 8. Pending -> record last_poll_at.
+        await run(
+          tx,
+          'UPDATE oauth_device_codes SET last_poll_at = $2 WHERE device_code_hash = $1',
+          [deviceCodeHash, nowIso],
+        );
+        return { ok: false, error: 'authorization_pending' };
+      });
+    } catch (err) {
+      if (err instanceof DevicePollRetryError) continue;
+      throw err;
+    }
+  }
+  return { ok: false, error: 'invalid_grant' };
 }
 
 /**
@@ -723,6 +1425,14 @@ export async function exchangeMcpAuthCode(
   const codeHash = hashOAuthToken(params.code);
 
   return transaction(store, async (tx) => {
+    const prelim = await one<{ username: string }>(
+      tx,
+      "SELECT username FROM oauth_auth_codes WHERE code_hash = $1 AND client_type = 'mcp'",
+      [codeHash],
+    );
+    if (!prelim || !(await lockOAuthOwner(tx, prelim.username))) {
+      return { ok: false, error: 'invalid_grant' };
+    }
     const claimed = await one<McpAuthCodeRow>(
       tx,
       `UPDATE oauth_auth_codes
@@ -771,67 +1481,25 @@ export async function exchangeMcpAuthCode(
     if (!grantData) return { ok: false, error: 'invalid_grant' };
     const authClass = toAuthClass(claimed.auth_class);
     const strongAt = authClass === 'social_resident' ? null : toIsoOrNull(claimed.strong_at);
-    const grantId = crypto.randomBytes(8).toString('hex');
-    const refreshToken = issueRefreshToken(store, grantId);
-    const rawAccessToken = crypto.randomBytes(32).toString('hex');
-    const nowIso = new Date(nowMs).toISOString();
-    const accessExpiresAt = new Date(nowMs + MCP_ACCESS_TOKEN_TTL_MS).toISOString();
-    const refreshExpiresAt = new Date(nowMs + MCP_REFRESH_TOKEN_TTL_MS).toISOString();
-
-    await run(
-      tx,
-      `INSERT INTO oauth_grants
-         (id, username, client_id, client_name, client_type, auth_class, strong_at, grant_data, refresh_token_hash, resource, origin, created_at, last_seen, expires_at)
-       VALUES ($1, $2, $3, $4, 'mcp', $5, $6, $7::jsonb, $8, $9, $10, $11, $11, $12)`,
-      [
-        grantId,
-        claimed.username,
-        claimed.client_id,
-        grantData.clientName,
-        authClass,
-        strongAt,
-        JSON.stringify(grantData),
-        hashOAuthToken(refreshToken),
-        claimed.resource,
-        claimed.origin,
-        nowIso,
-        refreshExpiresAt,
-      ],
-    );
-
-    // sessions.token_hash stores SHA-256 of the raw 64-hex token (without the dkm_ wire prefix).
-    await run(
-      tx,
-      `INSERT INTO sessions
-         (token_hash, username, created_at, signed_in_at, last_seen, strong_at, client, mcp_grant, gate, auth_class, oauth_grant_id, expires_at)
-       VALUES ($1, $2, $3, $3, $3, $4, 'mcp', NULL, NULL, $5, $6, $7)`,
-      [
-        hashOAuthToken(rawAccessToken),
-        claimed.username,
-        nowIso,
-        strongAt,
-        authClass,
-        grantId,
-        accessExpiresAt,
-      ],
-    );
+    const minted = await mintMcpGrantAndSession(tx, store, {
+      username: claimed.username,
+      clientId: claimed.client_id,
+      authClass,
+      strongAt,
+      grantData,
+      resource: claimed.resource,
+      origin: claimed.origin,
+      nowMs,
+    });
 
     await run(
       tx,
       "UPDATE oauth_auth_codes SET grant_id = $2 WHERE code_hash = $1 AND client_type = 'mcp'",
-      [codeHash, grantId],
+      [codeHash, minted.grantId],
     );
     await touchOAuthClient(tx, claimed.client_id);
 
-    return {
-      ok: true,
-      token: {
-        accessToken: `${MCP_ACCESS_TOKEN_PREFIX}${rawAccessToken}`,
-        refreshToken,
-        expiresIn: MCP_ACCESS_TOKEN_TTL_SECONDS,
-        scope: grantData.scopes.join(' '),
-      },
-    };
+    return { ok: true, token: minted.token };
   });
 }
 
@@ -852,6 +1520,15 @@ export async function refreshMcpGrant(
   const oldHash = hashOAuthToken(params.refreshToken);
 
   return transaction(store, async (tx) => {
+    const prelim = await one<{ username: string }>(
+      tx,
+      `SELECT username FROM oauth_grants
+       WHERE id = $1 AND client_id = $2 AND client_type = 'mcp'`,
+      [parsed.grantId, params.clientId],
+    );
+    if (!prelim || !(await lockOAuthOwner(tx, prelim.username))) {
+      return { ok: false, error: 'invalid_grant' };
+    }
     const grant = await one<{
       id: string;
       username: string;
@@ -956,17 +1633,16 @@ export async function revokeMcpToken(
   if (token.startsWith(MCP_REFRESH_TOKEN_PREFIX)) {
     const parsed = parseAndVerifyRefreshToken(store, token);
     if (!parsed) return false;
+    // Revoke by grant ID even after rotation once HMAC verification succeeds.
     return clientId
       ? (await run(
           store,
-          "DELETE FROM oauth_grants WHERE id = $1 AND refresh_token_hash = $2 AND client_id = $3 AND client_type = 'mcp'",
-          [parsed.grantId, hashOAuthToken(token), clientId],
+          "DELETE FROM oauth_grants WHERE id = $1 AND client_id = $2 AND client_type = 'mcp'",
+          [parsed.grantId, clientId],
         )) > 0
-      : (await run(
-          store,
-          "DELETE FROM oauth_grants WHERE id = $1 AND refresh_token_hash = $2 AND client_type = 'mcp'",
-          [parsed.grantId, hashOAuthToken(token)],
-        )) > 0;
+      : (await run(store, "DELETE FROM oauth_grants WHERE id = $1 AND client_type = 'mcp'", [
+          parsed.grantId,
+        ])) > 0;
   }
   const match = MCP_ACCESS_TOKEN_RE.exec(token);
   if (match?.[1]) {
@@ -997,7 +1673,7 @@ export async function revokeMcpToken(
 
 /**
  * Verifies a `dkm_*` MCP access token against active `sessions` + `oauth_grants` rows (`client_type = 'mcp'`),
- * enforcing exact `origin` and RFC 8707 `resource` binding (ignoring fragment and single trailing slash).
+ * enforcing exact `origin` and RFC 8707 `resource` binding (fragments rejected, single trailing slash ignored).
  */
 export async function verifyMcpAccessToken(
   store: Store,
@@ -1051,30 +1727,68 @@ export async function verifyMcpAccessToken(
   };
 }
 
-/** Prunes expired MCP OAuth rows and stale (>90d unused) unreferenced `oauth_clients` rows. */
-export async function sweepMcpOAuth(
-  store: Store,
-): Promise<{ consents: number; authCodes: number; grants: number; clients: number }> {
+/** Prunes expired MCP OAuth rows (retaining device codes 10m post-expiry) and stale (>90d unused) unreferenced clients. */
+export async function sweepMcpOAuth(store: Store): Promise<{
+  consents: number;
+  authCodes: number;
+  deviceCodes: number;
+  grants: number;
+  clients: number;
+}> {
   const consents = await run(
     store,
-    "DELETE FROM oauth_consents WHERE client_type = 'mcp' AND expires_at <= now()",
+    `DELETE FROM oauth_consents
+     WHERE id IN (
+       SELECT id FROM oauth_consents
+       WHERE client_type = 'mcp' AND expires_at <= now()
+       FOR UPDATE SKIP LOCKED
+     )`,
   );
   const authCodes = await run(
     store,
-    "DELETE FROM oauth_auth_codes WHERE client_type = 'mcp' AND expires_at <= now()",
+    `DELETE FROM oauth_auth_codes
+     WHERE code_hash IN (
+       SELECT code_hash FROM oauth_auth_codes
+       WHERE client_type = 'mcp' AND expires_at <= now()
+       FOR UPDATE SKIP LOCKED
+     )`,
+  );
+  const deviceCodes = await run(
+    store,
+    `DELETE FROM oauth_device_codes
+     WHERE device_code_hash IN (
+       SELECT device_code_hash FROM oauth_device_codes
+       WHERE expires_at <= now() - ($1::int * INTERVAL '1 millisecond')
+       FOR UPDATE SKIP LOCKED
+     )`,
+    [MCP_DEVICE_RETENTION_AFTER_EXPIRY_MS],
   );
   const grants = await run(
     store,
-    "DELETE FROM oauth_grants WHERE client_type = 'mcp' AND expires_at <= now()",
+    `DELETE FROM oauth_grants
+     WHERE id IN (
+       SELECT id FROM oauth_grants
+       WHERE client_type = 'mcp' AND expires_at <= now()
+       FOR UPDATE SKIP LOCKED
+     )`,
   );
-  const clients = await run(
-    store,
-    `DELETE FROM oauth_clients c
-     WHERE COALESCE(c.last_used_at, c.created_at) < now() - ($1::int * INTERVAL '1 day')
-       AND NOT EXISTS (SELECT 1 FROM oauth_grants WHERE client_id = c.client_id)
-       AND NOT EXISTS (SELECT 1 FROM oauth_consents WHERE client_id = c.client_id)
-       AND NOT EXISTS (SELECT 1 FROM oauth_auth_codes WHERE client_id = c.client_id)`,
-    [OAUTH_CLIENT_STALE_DAYS],
-  );
-  return { consents, authCodes, grants, clients };
+  const clients = await transaction(store, async (tx) => {
+    await lockOAuthClients(tx);
+    return run(
+      tx,
+      `DELETE FROM oauth_clients
+       WHERE client_id IN (
+         SELECT c.client_id
+         FROM oauth_clients c
+         WHERE COALESCE(c.last_used_at, c.created_at) < now() - ($1::int * INTERVAL '1 day')
+           AND NOT EXISTS (SELECT 1 FROM oauth_grants WHERE client_id = c.client_id)
+           AND NOT EXISTS (SELECT 1 FROM oauth_consents WHERE client_id = c.client_id)
+           AND NOT EXISTS (SELECT 1 FROM oauth_auth_codes WHERE client_id = c.client_id)
+           AND NOT EXISTS (SELECT 1 FROM oauth_device_codes WHERE client_id = c.client_id)
+         FOR UPDATE SKIP LOCKED
+       )`,
+      [OAUTH_CLIENT_STALE_DAYS],
+    );
+  });
+  return { consents, authCodes, deviceCodes, grants, clients };
 }

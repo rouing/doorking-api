@@ -1674,16 +1674,15 @@ export async function revokeAccess(
          AND (target_username = $2 OR invited_by_user = $2)`,
       [phoneKey, name],
     );
+    if (willDeleteUser) {
+      await deleteUserCompletely(tx, name);
+      return { portalDeactivated: portalCleared > 0, userDeleted: true };
+    }
     await run(tx, 'UPDATE sessions SET gate = NULL WHERE username = $1 AND gate = $2', [
       name,
       phoneKey,
     ]);
-    let userDeleted = false;
-    if (willDeleteUser) {
-      await deleteUserCompletely(tx, name);
-      userDeleted = true;
-    }
-    return { portalDeactivated: portalCleared > 0, userDeleted };
+    return { portalDeactivated: portalCleared > 0, userDeleted: false };
   });
 }
 

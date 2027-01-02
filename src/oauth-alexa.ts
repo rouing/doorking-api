@@ -7,7 +7,13 @@
 import crypto from 'node:crypto';
 import { one, run, transaction, type Store } from './db.ts';
 import { userKey } from './text.ts';
-import { sanitizeMcpGrant, type McpGrant, type SessionAuthClass } from './users.ts';
+import {
+  lockOAuthOwner,
+  readSessionStepUp,
+  sanitizeMcpGrant,
+  type McpGrant,
+  type SessionAuthClass,
+} from './users.ts';
 
 export const ALEXA_CONSENT_TTL_MS = 10 * 60_000;
 export const ALEXA_AUTH_CODE_TTL_MS = 10 * 60_000;
@@ -269,7 +275,7 @@ export async function consumeOAuthConsentAndIssueCode(
     username: string;
     sessionHash: string;
     authClass: SessionAuthClass;
-    strongAt?: string | null;
+    stepUpMs: number;
     grantData: McpGrant;
   },
 ): Promise<{ code: string; redirectUri: string; state: string } | null> {
@@ -282,6 +288,18 @@ export async function consumeOAuthConsentAndIssueCode(
     params.authClass === 'social_resident' ? 'social_resident' : 'full';
 
   return transaction(store, async (tx) => {
+    if (!(await lockOAuthOwner(tx, user))) return null;
+    const nowMs = Date.now();
+    const proof = await readSessionStepUp(tx, {
+      username: user,
+      sessionHash: params.sessionHash,
+      authClass,
+      stepUpMs: params.stepUpMs,
+      nowMs,
+    });
+    if (!proof) return null;
+    const { strongAt } = proof;
+
     const consent = await one<OAuthConsentRow>(
       tx,
       `DELETE FROM oauth_consents
@@ -290,14 +308,13 @@ export async function consumeOAuthConsentAndIssueCode(
          AND username = $3
          AND session_hash = $4
          AND client_type = 'alexa'
-         AND expires_at > now()
+         AND expires_at > $5
        RETURNING *`,
-      [id, params.browserHash, user, params.sessionHash],
+      [id, params.browserHash, user, params.sessionHash, new Date(nowMs).toISOString()],
     );
     if (!consent) return null;
 
     const code = crypto.randomBytes(32).toString('hex');
-    const nowMs = Date.now();
     const expiresAt = new Date(nowMs + ALEXA_AUTH_CODE_TTL_MS).toISOString();
     await run(
       tx,
@@ -311,7 +328,7 @@ export async function consumeOAuthConsentAndIssueCode(
         consent.redirect_uri,
         consent.code_challenge,
         authClass,
-        params.strongAt ?? null,
+        strongAt,
         JSON.stringify(sanitizedGrant),
         new Date(nowMs).toISOString(),
         expiresAt,
@@ -343,6 +360,14 @@ export async function exchangeAlexaAuthCode(
   const codeHash = hashOAuthToken(params.code);
 
   return transaction(store, async (tx) => {
+    const prelim = await one<{ username: string }>(
+      tx,
+      "SELECT username FROM oauth_auth_codes WHERE code_hash = $1 AND client_type = 'alexa'",
+      [codeHash],
+    );
+    if (!prelim || !(await lockOAuthOwner(tx, prelim.username))) {
+      return { ok: false, error: 'invalid_grant' };
+    }
     const claimed = await one<OAuthAuthCodeRow>(
       tx,
       `UPDATE oauth_auth_codes
@@ -470,6 +495,16 @@ export async function refreshAlexaGrant(
   const refreshHash = hashOAuthToken(params.refreshToken);
 
   return transaction(store, async (tx) => {
+    const prelim = await one<{ username: string }>(
+      tx,
+      `SELECT username FROM oauth_grants
+       WHERE refresh_token_hash = $1 AND client_id = $2 AND client_type = 'alexa'`,
+      [refreshHash, params.clientId],
+    );
+    if (!prelim || !(await lockOAuthOwner(tx, prelim.username))) {
+      return { ok: false, error: 'invalid_grant' };
+    }
+    // Keep plain UPDATE without FOR UPDATE or refresh_token_hash change so Alexa event enqueue never skips this grant.
     const grant = await one<{
       id: string;
       username: string;
@@ -572,15 +607,30 @@ export async function sweepAlexaOAuth(
 ): Promise<{ consents: number; authCodes: number; grants: number }> {
   const consents = await run(
     store,
-    "DELETE FROM oauth_consents WHERE client_type = 'alexa' AND expires_at <= now()",
+    `DELETE FROM oauth_consents
+     WHERE id IN (
+       SELECT id FROM oauth_consents
+       WHERE client_type = 'alexa' AND expires_at <= now()
+       FOR UPDATE SKIP LOCKED
+     )`,
   );
   const authCodes = await run(
     store,
-    "DELETE FROM oauth_auth_codes WHERE client_type = 'alexa' AND expires_at <= now()",
+    `DELETE FROM oauth_auth_codes
+     WHERE code_hash IN (
+       SELECT code_hash FROM oauth_auth_codes
+       WHERE client_type = 'alexa' AND expires_at <= now()
+       FOR UPDATE SKIP LOCKED
+     )`,
   );
   const grants = await run(
     store,
-    "DELETE FROM oauth_grants WHERE client_type = 'alexa' AND expires_at <= now()",
+    `DELETE FROM oauth_grants
+     WHERE id IN (
+       SELECT id FROM oauth_grants
+       WHERE client_type = 'alexa' AND expires_at <= now()
+       FOR UPDATE SKIP LOCKED
+     )`,
   );
   return { consents, authCodes, grants };
 }

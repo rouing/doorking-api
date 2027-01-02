@@ -625,7 +625,7 @@ test(
         [store.schema],
       ),
     ).n;
-    assert.strictEqual(fkCount, 72, 'expected 72 total foreign keys in schema');
+    assert.strictEqual(fkCount, 73, 'expected 73 total foreign keys in schema');
 
     // Verify each of the four DK Cloud foreign keys (plan §3.1) individually, including ON DELETE CASCADE.
     const cloudFks = await dk.all<{
