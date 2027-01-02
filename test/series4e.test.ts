@@ -613,7 +613,10 @@ async function addMemPlusOffGate(
         )
       )?.verified,
   );
-  await waitFor(async () => (await call('GET', `${G}/job`)).body.state !== 'running');
+  await waitFor(async () => {
+    const job = await call('GET', `${G}/job`);
+    return job.status === 200 && job.body.state === 'idle' && job.body.busyElsewhere === false;
+  });
   await dk.setGateBoardProfile(store, GATE.phoneNumber, {
     boardModel: null,
     boardRevision: null,

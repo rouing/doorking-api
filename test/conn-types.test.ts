@@ -1813,16 +1813,16 @@ async function addGate(
   gateConfig: Record<string, string>,
 ) {
   assert.equal((await call('POST', '/api/gates', { ...GATE, connType, gateConfig })).status, 202);
-  await waitFor(
-    async () =>
-      (
-        await dk.one<{ verified: boolean }>(
-          store,
-          'SELECT verified FROM managed_gates WHERE phone = $1',
-          [GATE.phoneNumber],
-        )
-      )?.verified,
-  );
+  await waitFor(async () => {
+    const row = await dk.one<{ verified: boolean }>(
+      store,
+      'SELECT verified FROM managed_gates WHERE phone = $1',
+      [GATE.phoneNumber],
+    );
+    if (!row?.verified) return false;
+    const job = await call('GET', `${G_URL}/job`);
+    return job.status === 200 && job.body.state === 'idle' && job.body.busyElsewhere === false;
+  });
 }
 async function runJob(
   call: (m: string, u: string, b?: Record<string, unknown>) => Promise<Reply>,

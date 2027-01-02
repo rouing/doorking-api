@@ -176,7 +176,7 @@ If you **Pull residents** while you have unsent working-copy changes, the server
 
 ## 6. Residents and vendors
 
-**Residents** and **Vendors** list every entry in the gate's directory: directory code, name, hidden status, phone, entry code, security level, floor, elevator reference, cards, and notes. (Vendors have no phone, hidden toggle, floor, or elevator.)
+**Residents** and **Vendors** list every entry in the gate's directory: directory code, name, hidden status, phone, entry code, security level, floor, elevator reference, cards, and notes. (The Web UI vendor form has no phone, hidden toggle, floor, or elevator field.)
 
 ### Browsing, importing, and exporting
 

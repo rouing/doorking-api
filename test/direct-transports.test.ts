@@ -896,17 +896,17 @@ async function waitFor<T>(
   }
 }
 
-const verified = (store: dk.Store, phone: string) =>
-  waitFor(
-    async () =>
-      (
-        await dk.one<{ verified: boolean }>(
-          store,
-          'SELECT verified FROM managed_gates WHERE phone = $1',
-          [phone],
-        )
-      )?.verified,
-  );
+const verified = (store: dk.Store, call: Caller, phone: string) =>
+  waitFor(async () => {
+    const row = await dk.one<{ verified: boolean }>(
+      store,
+      'SELECT verified FROM managed_gates WHERE phone = $1',
+      [phone],
+    );
+    if (!row?.verified) return false;
+    const job = await call('GET', `/api/gates/${phone}/job`);
+    return job.status === 200 && job.body.state === 'idle' && job.body.busyElsewhere === false;
+  });
 
 test(
   'routes: network_tcp and rs232 gates are added with synthetic keys, never leak their target, and use live relays',
@@ -943,7 +943,7 @@ test(
       assert.equal(tcp.status, 202);
       const tcpPhone = String(tcp.body.phoneNumber);
       assert.match(tcpPhone, /^900\d{7}$/);
-      await verified(store, tcpPhone);
+      await verified(store, call, tcpPhone);
       assert.deepEqual(board.opened, ['tcp:192.168.1.50:1040']);
       const record = must(await dk.getGate(store, tcpPhone));
       assert.deepEqual(
@@ -962,7 +962,7 @@ test(
       assert.equal(ser.status, 202);
       const serPhone = String(ser.body.phoneNumber);
       assert.notEqual(serPhone, tcpPhone);
-      await verified(store, serPhone);
+      await verified(store, call, serPhone);
       assert.equal(must(await dk.getGate(store, serPhone)).dksUser, '');
 
       // The target is shown to gate admins only.
@@ -1160,7 +1160,7 @@ test(
       });
       assert.equal(res.status, 202, JSON.stringify(res.body));
       const phone = String(res.body.phoneNumber);
-      await verified(store, phone);
+      await verified(store, call, phone);
       const gate = must(await dk.getGate(store, phone));
       assert.deepEqual(
         [gate.boardModel, gate.boardRevision, gate.memPlus, gate.serialBaud],
@@ -1215,7 +1215,7 @@ test(
         netHost: '192.168.1.50',
       });
       const phone = String(res.body.phoneNumber);
-      await verified(store, phone);
+      await verified(store, call, phone);
       const viewer = await callAs('viewer');
       const shareRes = await call('POST', `/api/gates/${phone}/share`, {
         username: 'viewer',
@@ -1281,7 +1281,7 @@ test(
         });
         assert.equal(res.status, 202);
         try {
-          await verified(store, String(res.body.phoneNumber));
+          await verified(store, call, String(res.body.phoneNumber));
         } catch (e) {
           console.log('DEBUG', JSON.stringify((await call('GET', '/api/gate-add')).body));
           throw e;
@@ -1371,7 +1371,7 @@ test(
         (await call('POST', '/api/gates', { ...gate, phoneNumber: '5550100' })).status,
         202,
       );
-      await verified(store, '5550100');
+      await verified(store, call, '5550100');
       soap.length = 0;
       const second = await call('POST', '/api/gates', {
         ...gate,
@@ -1382,7 +1382,7 @@ test(
       assert.equal(second.status, 202);
       const key = String(second.body.phoneNumber);
       assert.match(key, /^900\d{7}$/);
-      await verified(store, key);
+      await verified(store, call, key);
       assert.equal(must(await dk.getGate(store, key)).dksPhone, '5550100');
       const start = must(soap.find((s) => s.op === 'StartSessionSeries30')).body;
       assert.match(start, /<PhoneNumber>5550100<\/PhoneNumber>/);
@@ -1423,10 +1423,10 @@ test(
       });
       assert.equal(pending.status, 202);
       assert.match(String(pending.body.phoneNumber), /^900\d{7}$/);
-      await verified(store, String(pending.body.phoneNumber));
+      await verified(store, call, String(pending.body.phoneNumber));
       // Live relays use the System Phone too.
       soap.length = 0;
-      await verified(store, String(third.body.phoneNumber));
+      await verified(store, call, String(third.body.phoneNumber));
       assert.equal((await call('GET', `/api/gates/${key}/relays`)).status, 200);
       assert.match(
         must(soap.find((s) => s.op === 'GetRelays')).body,
@@ -1449,7 +1449,7 @@ test(
       });
       assert.equal(res.status, 202);
       const phone = String(res.body.phoneNumber);
-      await verified(store, phone);
+      await verified(store, call, phone);
 
       // Stage a resident edit and send to firmware 0x31 board (persists 'D' bytes verbatim, including
       // overwritten [0x15, 0x1d) stamps and 0xFF-filled [0xc00, 0xf80) tail).
@@ -1560,7 +1560,7 @@ test(
         });
         assert.equal(res.status, 202, JSON.stringify(res.body));
         const phone = String(res.body.phoneNumber);
-        await verified(store, phone);
+        await verified(store, call, phone);
         const base = must(await dk.readBaseFiles(store, phone));
         const working = await dk.one<{ m: number }>(
           store,
@@ -1647,7 +1647,7 @@ test(
       });
       assert.equal(res.status, 202, JSON.stringify(res.body));
       const phone = String(res.body.phoneNumber);
-      await verified(store, phone);
+      await verified(store, call, phone);
 
       // 64,000 bytes in 10 mode.
       assert.deepEqual([(await stored(phone)).mode, (await stored(phone)).length], [10, 64000]);
@@ -1708,7 +1708,7 @@ test(
       });
       assert.equal(res.status, 202, JSON.stringify(res.body));
       const phone = String(res.body.phoneNumber);
-      await verified(store, phone);
+      await verified(store, call, phone);
       const runSend = async (body: Record<string, unknown>) => {
         assert.equal((await call('POST', `/api/gates/${phone}/send`, body)).status, 202);
         return waitFor(async () => {
@@ -1798,7 +1798,7 @@ test(
       });
       assert.equal(res.status, 202, JSON.stringify(res.body));
       const phone = String(res.body.phoneNumber);
-      await verified(store, phone);
+      await verified(store, call, phone);
       const G = `/api/gates/${phone}`;
       const ended = () =>
         waitFor(async () => {
@@ -1884,7 +1884,7 @@ test(
       });
       assert.equal(res.status, 202, JSON.stringify(res.body));
       const phone = String(res.body.phoneNumber);
-      await verified(store, phone);
+      await verified(store, call, phone);
       const G = `/api/gates/${phone}`;
       const ended = () =>
         waitFor(async () => {
@@ -2055,7 +2055,7 @@ test(
       });
       assert.equal(res.status, 202, JSON.stringify(res.body));
       const phone = String(res.body.phoneNumber);
-      await verified(store, phone);
+      await verified(store, call, phone);
       board.firmware = 0x1f;
       assert.equal(
         (await call('POST', `/api/gates/${phone}/pull`, { what: 'residents' })).status,
