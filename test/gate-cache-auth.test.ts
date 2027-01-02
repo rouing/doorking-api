@@ -744,10 +744,8 @@ test(
     );
     const tokCheck = await dk.createSession(store, 'owner');
     const sessCheck = must(await dk.findSession(store, tokCheck, 60_000));
-    await assert.rejects(
-      () => dk.setSessionGate(store, sessCheck.tokenHash, '5559999'),
-      (err: unknown) => errCode(err) === '23503',
-    );
+    assert.equal(await dk.setSessionGate(store, sessCheck.tokenHash, '5559999', 'owner'), false);
+    assert.equal(must(await dk.findSession(store, tokCheck, 60_000)).gate, null);
     await assert.rejects(
       () =>
         store.db.query(
@@ -1010,7 +1008,7 @@ test(
     await dk.saveCameraSettings(store, '5550100', 'owner', CAM);
     const tok = await dk.createSession(store, 'owner');
     const sess = must(await dk.findSession(store, tok, 60_000));
-    await dk.setSessionGate(store, sess.tokenHash, '5550100');
+    await dk.setSessionGate(store, sess.tokenHash, '5550100', 'owner');
     await store.db.query(
       `INSERT INTO resident_portal (phone, code, email, enabled, username, updated_by, updated_at)
     VALUES ('5550100', '101', 'r@example.com', true, 'owner', 'owner', $1)`,

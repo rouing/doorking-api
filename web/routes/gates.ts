@@ -102,6 +102,7 @@ export function gatesRoutes(modules: Modules): Route[] {
     loginInfo,
     mailer,
     NO_EMAIL,
+    NO_GATE,
     objectField,
     prefsOf,
     PUBLIC_HOSTS,
@@ -630,9 +631,10 @@ export function gatesRoutes(modules: Modules): Route[] {
       'user',
       async ({ session, body }) => {
         const gate = await gateFor(session, dk.checkPhone(body.phoneNumber));
+        if (!(await dk.setSessionGate(store, session.tokenHash, gate.phoneNumber, session.user)))
+          return [404, { error: NO_GATE }];
         if (session.gate !== gate.phoneNumber)
           logger('session').info`${session.user} opened gate ${gate.phoneNumber}`;
-        await dk.setSessionGate(store, session.tokenHash, gate.phoneNumber);
         return [200, { gate: await gateInfo(gate) }];
       },
       { socialAllowed: 'all' },

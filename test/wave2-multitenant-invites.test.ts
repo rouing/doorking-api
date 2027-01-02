@@ -1873,3 +1873,219 @@ test(
     assert.equal(resOpen.event.result, 'done');
   }),
 );
+
+const NO_GATE_MSG = 'Gate not found, or you have no access to it';
+
+test(
+  'Task 1.8: setSessionGate vs revokeAccess (deleted user) avoids 40P01 and leaves user and session gone',
+  withServer(async ({ store }) => {
+    await seedUser(store, 'owner', { email: 'owner@example.test', isServerAdmin: true });
+    await seedUser(store, 'solo', { email: 'solo@example.test' });
+    await dk.registerGate(store, GATE_A, 'owner');
+    await grant(store, GATE_A.phoneNumber, 'solo', 'resident');
+    const tok = await dk.createSession(store, 'solo');
+    const sess = must(await dk.findSession(store, tok, 60_000));
+
+    const { first, second } = await runOrderedRace(
+      store,
+      'SELECT phone FROM managed_gates WHERE phone = $1 FOR UPDATE',
+      [GATE_A.phoneNumber],
+      () => dk.revokeAccess(store, GATE_A.phoneNumber, 'solo'),
+      () => dk.setSessionGate(store, sess.tokenHash, GATE_A.phoneNumber, 'solo'),
+    );
+    assert.equal(first.status, 'fulfilled');
+    assert.equal(second.status, 'fulfilled');
+    assert.deepEqual(first.value, { portalDeactivated: false, userDeleted: true });
+    assert.equal(second.value, false);
+    assert.equal(await dk.getUser(store, 'solo'), null);
+    assert.equal(
+      (
+        await dk.one<{ n: number }>(
+          store,
+          'SELECT COUNT(*)::int AS n FROM sessions WHERE username = $1',
+          ['solo'],
+        )
+      )?.n,
+      0,
+    );
+  }),
+);
+
+test(
+  'Task 1.8: setSessionGate kept-user races return 404 without selecting revoked gate; missing gate returns 404',
+  withServer(async ({ store, call }) => {
+    await seedUser(store, 'owner', { email: 'owner@example.test', isServerAdmin: true });
+    await seedUser(store, 'kept', { email: 'kept@example.test' });
+    await seedUser(store, 'kept2', { email: 'kept2@example.test' });
+    await dk.registerGate(store, GATE_A, 'owner');
+    await dk.registerGate(store, GATE_B, 'owner');
+    for (const u of ['kept', 'kept2']) {
+      await grant(store, GATE_A.phoneNumber, u, 'resident');
+      await grant(store, GATE_B.phoneNumber, u, 'readonly');
+      await dk.run(
+        store,
+        `INSERT INTO resident_portal (phone, code, email, enabled, username, updated_by, updated_at)
+         VALUES ($1, $2, $3, true, $4, 'owner', now())`,
+        [GATE_A.phoneNumber, u === 'kept' ? '101' : '102', `${u}@example.test`, u],
+      );
+    }
+
+    const keptCookie = await signIn(call, 'kept', PW);
+    const keptTok = keptCookie.replace(/^sid=/, '');
+    const keptSess = must(await dk.findSession(store, keptTok, 60_000));
+    await dk.setSessionGate(store, keptSess.tokenHash, GATE_B.phoneNumber, 'kept');
+
+    const revokeRace = await runOrderedRace(
+      store,
+      'SELECT username FROM users WHERE username = $1 FOR UPDATE',
+      ['kept'],
+      () => dk.revokeAccess(store, GATE_A.phoneNumber, 'kept'),
+      () =>
+        call('PUT', '/api/session/gate', {
+          cookie: keptCookie,
+          body: { phoneNumber: GATE_A.phoneNumber },
+        }),
+    );
+    assert.equal(revokeRace.first.status, 'fulfilled');
+    assert.equal(revokeRace.second.status, 'fulfilled');
+    assert.deepEqual(revokeRace.first.value, { portalDeactivated: true, userDeleted: false });
+    assert.equal(revokeRace.second.value.status, 404, JSON.stringify(revokeRace.second.value.body));
+    assert.equal(revokeRace.second.value.body.error, NO_GATE_MSG);
+    assert.equal(must(await dk.findSession(store, keptTok, 60_000)).gate, GATE_B.phoneNumber);
+    assert.equal(await dk.accessOf(store, GATE_A.phoneNumber, 'kept'), null);
+    assert.equal(await dk.accessOf(store, GATE_B.phoneNumber, 'kept'), 'readonly');
+
+    const kept2Cookie = await signIn(call, 'kept2', PW);
+    const kept2Tok = kept2Cookie.replace(/^sid=/, '');
+    const kept2Sess = must(await dk.findSession(store, kept2Tok, 60_000));
+    await dk.setSessionGate(store, kept2Sess.tokenHash, GATE_B.phoneNumber, 'kept2');
+
+    const portalRace = await runOrderedRace(
+      store,
+      'SELECT username FROM users WHERE username = $1 FOR UPDATE',
+      ['kept2'],
+      () =>
+        dk.syncResidentPortal(store, {
+          phone: GATE_A.phoneNumber,
+          code: '102',
+          remove: true,
+          actor: { kind: 'user', username: 'owner' },
+        }),
+      () =>
+        call('PUT', '/api/session/gate', {
+          cookie: kept2Cookie,
+          body: { phoneNumber: GATE_A.phoneNumber },
+        }),
+    );
+    assert.equal(portalRace.first.status, 'fulfilled');
+    assert.equal(portalRace.second.status, 'fulfilled');
+    assert.equal(portalRace.first.value.action, 'revoked');
+    assert.equal(portalRace.first.value.wipedPrevious, false);
+    assert.equal(portalRace.second.value.status, 404, JSON.stringify(portalRace.second.value.body));
+    assert.equal(portalRace.second.value.body.error, NO_GATE_MSG);
+    assert.equal(must(await dk.findSession(store, kept2Tok, 60_000)).gate, GATE_B.phoneNumber);
+    assert.equal(await dk.accessOf(store, GATE_A.phoneNumber, 'kept2'), null);
+
+    // Deleted/missing gate returns 404 on route and false without modifying session in setSessionGate.
+    const missingRes = await call('PUT', '/api/session/gate', {
+      cookie: kept2Cookie,
+      body: { phoneNumber: '5559999' },
+    });
+    assert.equal(missingRes.status, 404, JSON.stringify(missingRes.body));
+    assert.equal(missingRes.body.error, NO_GATE_MSG);
+    assert.equal(await dk.setSessionGate(store, kept2Sess.tokenHash, '5559999', 'kept2'), false);
+    assert.equal(must(await dk.findSession(store, kept2Tok, 60_000)).gate, GATE_B.phoneNumber);
+  }),
+);
+
+test(
+  'Task 1.8: createSession vs revokeAccess (deleted user) avoids 40P01 and rejects with 23503 on sessions_username_fkey',
+  withServer(async ({ store }) => {
+    await seedUser(store, 'owner', { email: 'owner@example.test', isServerAdmin: true });
+    await seedUser(store, 'solo', { email: 'solo@example.test' });
+    await dk.registerGate(store, GATE_A, 'owner');
+    await grant(store, GATE_A.phoneNumber, 'solo', 'resident');
+
+    const { first, second } = await runOrderedRace(
+      store,
+      'SELECT phone FROM managed_gates WHERE phone = $1 FOR UPDATE',
+      [GATE_A.phoneNumber],
+      () => dk.revokeAccess(store, GATE_A.phoneNumber, 'solo'),
+      () => dk.createSession(store, 'solo', { gate: GATE_A.phoneNumber }),
+    );
+    assert.equal(first.status, 'fulfilled');
+    assert.deepEqual(first.value, { portalDeactivated: false, userDeleted: true });
+    assert.equal(second.status, 'rejected');
+    const err = second.reason as { code?: string; constraint?: string };
+    assert.equal(err?.code, '23503');
+    assert.equal(err?.constraint, 'sessions_username_fkey');
+    assert.equal(await dk.getUser(store, 'solo'), null);
+    assert.equal(
+      (
+        await dk.one<{ n: number }>(
+          store,
+          'SELECT COUNT(*)::int AS n FROM sessions WHERE username = $1',
+          ['solo'],
+        )
+      )?.n,
+      0,
+    );
+  }),
+);
+
+test(
+  'Task 1.8: createSession kept-user races and missing gate succeed with gate = NULL',
+  withServer(async ({ store }) => {
+    await seedUser(store, 'owner', { email: 'owner@example.test', isServerAdmin: true });
+    await seedUser(store, 'kept', { email: 'kept@example.test' });
+    await seedUser(store, 'kept2', { email: 'kept2@example.test' });
+    await dk.registerGate(store, GATE_A, 'owner');
+    await dk.registerGate(store, GATE_B, 'owner');
+    for (const u of ['kept', 'kept2']) {
+      await grant(store, GATE_A.phoneNumber, u, 'resident');
+      await grant(store, GATE_B.phoneNumber, u, 'readonly');
+      await dk.run(
+        store,
+        `INSERT INTO resident_portal (phone, code, email, enabled, username, updated_by, updated_at)
+         VALUES ($1, $2, $3, true, $4, 'owner', now())`,
+        [GATE_A.phoneNumber, u === 'kept' ? '101' : '102', `${u}@example.test`, u],
+      );
+    }
+
+    const revokeRace = await runOrderedRace(
+      store,
+      'SELECT phone FROM managed_gates WHERE phone = $1 FOR UPDATE',
+      [GATE_A.phoneNumber],
+      () => dk.revokeAccess(store, GATE_A.phoneNumber, 'kept'),
+      () => dk.createSession(store, 'kept', { gate: GATE_A.phoneNumber }),
+    );
+    assert.equal(revokeRace.first.status, 'fulfilled');
+    assert.equal(revokeRace.second.status, 'fulfilled');
+    assert.deepEqual(revokeRace.first.value, { portalDeactivated: true, userDeleted: false });
+    assert.equal(must(await dk.findSession(store, revokeRace.second.value, 60_000)).gate, null);
+    assert.equal(await dk.accessOf(store, GATE_A.phoneNumber, 'kept'), null);
+
+    const portalRace = await runOrderedRace(
+      store,
+      'SELECT username FROM users WHERE username = $1 FOR UPDATE',
+      ['kept2'],
+      () =>
+        dk.syncResidentPortal(store, {
+          phone: GATE_A.phoneNumber,
+          code: '102',
+          remove: true,
+          actor: { kind: 'user', username: 'owner' },
+        }),
+      () => dk.createSession(store, 'kept2', { gate: GATE_A.phoneNumber }),
+    );
+    assert.equal(portalRace.first.status, 'fulfilled');
+    assert.equal(portalRace.second.status, 'fulfilled');
+    assert.equal(portalRace.first.value.action, 'revoked');
+    assert.equal(portalRace.first.value.wipedPrevious, false);
+    assert.equal(must(await dk.findSession(store, portalRace.second.value, 60_000)).gate, null);
+    assert.equal(await dk.accessOf(store, GATE_A.phoneNumber, 'kept2'), null);
+
+    const missingTok = await dk.createSession(store, 'kept2', { gate: '5559999' });
+    assert.equal(must(await dk.findSession(store, missingTok, 60_000)).gate, null);
+  }),
+);

@@ -1294,7 +1294,7 @@ test(
     await dk.grantAccess(store, '5550100', 'user2', 'readonly', 'user1');
     const tok = await dk.createSession(store, 'user2');
     const sess = must(await dk.findSession(store, tok, 60000));
-    await dk.setSessionGate(store, sess.tokenHash, '5550100');
+    await dk.setSessionGate(store, sess.tokenHash, '5550100', 'user2');
     await dk.setPrefs(store, '5550100', { relayLabels: { 0: 'Gate' } });
     await dk.setPrefs(store, '5550111', { relayLabels: { 0: 'Other' } });
     await dk.setNote(store, '5550100', '101', 'note', 'user1');
@@ -1993,7 +1993,7 @@ test(
     const sess = must(await dk.findSession(store, tok, 60000));
     assert.deepStrictEqual([sess.username, sess.gate], ['jane', null]);
     await dk.registerGate(store, GATE_A, 'jane');
-    await dk.setSessionGate(store, sess.tokenHash, '5550100');
+    await dk.setSessionGate(store, sess.tokenHash, '5550100', 'jane');
     assert.strictEqual(must(await dk.findSession(store, tok, 60000)).gate, '5550100');
     await store.db.query("UPDATE sessions SET last_seen = now() - interval '2 hours'");
     assert.deepStrictEqual(await dk.sweepSessions(store, 3600000), ['jane']);

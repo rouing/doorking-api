@@ -1311,6 +1311,24 @@ export function sanitizeMcpGrant(raw: unknown): McpGrant | null {
 
 const tokenHash = (token: string) => crypto.createHash('sha256').update(token).digest('hex');
 
+/** Locks `managed_gates` then `users` (`FOR KEY SHARE`) and reads `gate_access` in a new statement (§2.C). */
+async function lockAndCheckSessionGate(
+  tx: Store,
+  phone: string,
+  username: string,
+): Promise<boolean> {
+  if (!(await one(tx, 'SELECT 1 FROM managed_gates WHERE phone = $1 FOR KEY SHARE', [phone])))
+    return false;
+  if (!(await one(tx, 'SELECT 1 FROM users WHERE username = $1 FOR KEY SHARE', [username])))
+    return false;
+  return Boolean(
+    await one(tx, 'SELECT 1 FROM gate_access WHERE phone = $1 AND username = $2', [
+      phone,
+      username,
+    ]),
+  );
+}
+
 /**
  * A new session; returns the token for the cookie (only its hash is stored). strong: signed in with a passkey.
  *
@@ -1344,20 +1362,31 @@ export async function createSession(
     authClass === 'social_resident' ? 'social_resident' : 'full';
   // Social resident sessions are never granted strong (passkey-elevated) privileges.
   const effectiveStrong = effectiveClass === 'social_resident' ? false : strong;
-  await run(
-    store,
-    'INSERT INTO sessions (token_hash, username, created_at, signed_in_at, last_seen, strong_at, client, gate, auth_class) VALUES ($1, $2, $3, $4, $3, $5, $6, $7, $8)',
-    [
-      tokenHash(token),
-      userKey(username),
-      now,
-      signedInIso,
-      effectiveStrong ? now : null,
-      client,
-      gate ? phoneDigits(gate) : null,
-      effectiveClass,
-    ],
-  );
+  const name = userKey(username);
+  const gateKey = gate ? phoneDigits(gate) : '';
+  const insert = (target: Store, sessionGate: string | null) =>
+    run(
+      target,
+      'INSERT INTO sessions (token_hash, username, created_at, signed_in_at, last_seen, strong_at, client, gate, auth_class) VALUES ($1, $2, $3, $4, $3, $5, $6, $7, $8)',
+      [
+        tokenHash(token),
+        name,
+        now,
+        signedInIso,
+        effectiveStrong ? now : null,
+        client,
+        sessionGate,
+        effectiveClass,
+      ],
+    );
+  if (!gateKey) {
+    await insert(store, null);
+  } else {
+    await transaction(store, async (tx) => {
+      const ok = await lockAndCheckSessionGate(tx, gateKey, name);
+      await insert(tx, ok ? gateKey : null);
+    });
+  }
   return token;
 }
 
@@ -1755,18 +1784,46 @@ export async function deleteSession(store: Store, tokenHashValue: string): Promi
 }
 
 /**
- * The gate the web UI has open in this session (null closes it).
+ * The gate the web UI has open in this session (null closes it). Returns false without updating when a non-null gate, user or access row is gone.
  *
  * @param store - Database store handle.
  * @param tokenHashValue - SHA-256 hash of the session token.
- * @param phone - Gate system phone number (digits or formatted).
+ * @param phone - Gate system phone number (digits or formatted), or `null` to close.
+ * @param [username] - Session owner username (required when `phone` is non-null).
  */
 export async function setSessionGate(
   store: Store,
   tokenHashValue: string,
+  phone: null,
+): Promise<boolean>;
+export async function setSessionGate(
+  store: Store,
+  tokenHashValue: string,
+  phone: string,
+  username: string,
+): Promise<boolean>;
+export async function setSessionGate(
+  store: Store,
+  tokenHashValue: string,
   phone: string | null,
-): Promise<void> {
-  await run(store, 'UPDATE sessions SET gate = $2 WHERE token_hash = $1', [tokenHashValue, phone]);
+  username?: string,
+): Promise<boolean> {
+  if (phone === null) {
+    await run(store, 'UPDATE sessions SET gate = NULL WHERE token_hash = $1', [tokenHashValue]);
+    return true;
+  }
+  const phoneKey = phoneDigits(phone);
+  const name = userKey(username ?? '');
+  if (!phoneKey || !name) return false;
+  return transaction(store, async (tx) => {
+    if (!(await lockAndCheckSessionGate(tx, phoneKey, name))) return false;
+    await run(tx, 'UPDATE sessions SET gate = $2 WHERE token_hash = $1 AND username = $3', [
+      tokenHashValue,
+      phoneKey,
+      name,
+    ]);
+    return true;
+  });
 }
 
 /**
