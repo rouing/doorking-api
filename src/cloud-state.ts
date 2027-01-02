@@ -390,6 +390,19 @@ export function isDefaultBlankAccess(
   );
 }
 
+/** Normalizes portal floor text by trimming whitespace and stripping leading zeros from integer strings. */
+export function normalizeFloor(raw: string): string {
+  const trimmed = raw.trim();
+  if (trimmed === '') return '';
+  if (/^\d+$/.test(trimmed)) return String(Number(trimmed));
+  return trimmed;
+}
+
+/** True when a normalized floor string is empty or an integer from 1 to 64 without leading zeros. */
+export function isValidFloor(value: string): boolean {
+  return /^(?:|[1-9]|[1-5][0-9]|6[0-4])$/.test(value);
+}
+
 /** True when a directory entry carries no name, area code, phone, entry code, floor, or cards. */
 export function isBlankDirectoryEntry(entry: CloudDirectoryEntry): boolean {
   return (
@@ -747,7 +760,7 @@ export function projectPortalRow(
     entryCode: row.entryCode.trim(),
     securityLevel: normalizeSecurityLevel(row.securityLevel, vocab),
     elevatorRef: normalizeElevatorRef(row.elevatorRefno),
-    floor: row.floor.trim(),
+    floor: normalizeFloor(row.floor),
     cards: row.cards.map((c) => normalizeCardNumber(c.device)).sort(),
   };
 }

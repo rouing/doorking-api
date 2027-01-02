@@ -971,7 +971,8 @@
             "data": {
               "name": "Bob",
               "directoryCode": "102",
-              "securityLevel": "02"
+              "securityLevel": "02",
+              "floor": "5"
             }
           },
           {
@@ -980,7 +981,8 @@
             "directoryCode": "101",
             "data": {
               "name": "Alice Updated",
-              "securityLevel": "02"
+              "securityLevel": "02",
+              "floor": "2"
             }
           },
           {
@@ -1054,7 +1056,8 @@
             "data": {
               "name": "Bob",
               "directoryCode": "102",
-              "securityLevel": "02"
+              "securityLevel": "02",
+              "floor": "5"
             }
           },
           {
@@ -1063,7 +1066,8 @@
             "directoryCode": "101",
             "data": {
               "name": "Alice Updated",
-              "securityLevel": "02"
+              "securityLevel": "02",
+              "floor": "2"
             }
           },
           {
@@ -1141,7 +1145,8 @@
             "data": {
               "name": "Bob",
               "directoryCode": "102",
-              "securityLevel": "02"
+              "securityLevel": "02",
+              "floor": "5"
             }
           },
           {
@@ -1150,7 +1155,8 @@
             "directoryCode": "101",
             "data": {
               "name": "Alice Updated",
-              "securityLevel": "02"
+              "securityLevel": "02",
+              "floor": "2"
             }
           },
           {
@@ -1808,7 +1814,8 @@
             "data": {
               "name": "Bob",
               "directoryCode": "102",
-              "securityLevel": "02"
+              "securityLevel": "02",
+              "floor": "5"
             }
           },
           {
@@ -1817,7 +1824,8 @@
             "directoryCode": "101",
             "data": {
               "name": "Alice Updated",
-              "securityLevel": "02"
+              "securityLevel": "02",
+              "floor": "2"
             }
           },
           {

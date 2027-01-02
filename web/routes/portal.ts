@@ -32,6 +32,7 @@ import {
   defaultBlankAccess,
   isAccessTupleRepresentable,
   isBlankDirectoryEntry,
+  isValidFloor,
   normalizeCardNumber,
   normalizeDirectoryCode,
   normalizePhoneDigits,
@@ -1247,6 +1248,34 @@ export function portalRoutes(modules: Modules): Route[] {
             let nextResidentByCode: Map<string, ResidentEntry>;
             let desiredCardsByCode: Map<string, string[]>;
             let keptOwnerCodes: Set<string>;
+            const resolveRestoredFloor = (
+              label: string,
+              directoryCode: string,
+              entryFloor: string,
+              priorFloor: number | '' | undefined,
+            ): { floor: number | ''; floorNote: string | null } => {
+              const keptFloor = priorFloor ?? '';
+              if (!isValidFloor(entryFloor)) {
+                return {
+                  floor: keptFloor,
+                  floorNote: `${label} ${directoryCode}: floor "${entryFloor}" was not restored (must be 1-64 or blank).`,
+                };
+              }
+              if (
+                entryFloor === '' &&
+                priorFloor !== undefined &&
+                !isValidFloor(String(priorFloor))
+              ) {
+                return {
+                  floor: keptFloor,
+                  floorNote: `${label} ${directoryCode}: floor "${entryFloor}" was not restored (kept gate floor ${priorFloor}).`,
+                };
+              }
+              return {
+                floor: entryFloor === '' ? '' : Number(entryFloor),
+                floorNote: null,
+              };
+            };
             let finalNotRestored: string[] = [];
             let restoredResidents: number;
             let restoredVendors: number;
@@ -1340,6 +1369,12 @@ export function portalRoutes(modules: Modules): Route[] {
                 }
                 // Portal vendor rows have no phone or areaCode; preserve existing board-only values.
                 const keepVendorPhone = entry.tab === 'vendor' && prior?.type === 'Vendor';
+                const resolvedFloor = resolveRestoredFloor(
+                  label,
+                  entry.directoryCode,
+                  entry.floor,
+                  prior?.floor,
+                );
                 restoredRows.push({
                   directoryCode: entry.directoryCode,
                   label,
@@ -1357,7 +1392,7 @@ export function portalRoutes(modules: Modules): Route[] {
                         : entry.phone,
                     entryCode: entry.entryCode,
                     securityLevel: entry.securityLevel === '' ? 0 : Number(entry.securityLevel),
-                    floor: prior ? prior.floor : '',
+                    floor: resolvedFloor.floor,
                     elevatorRef: entry.elevatorRef === '' ? 0 : Number(entry.elevatorRef),
                     ...(prior?.rawAreaIndex !== undefined && { rawAreaIndex: prior.rawAreaIndex }),
                     ...(prior?.rawEntryCode !== undefined && { rawEntryCode: prior.rawEntryCode }),
@@ -1365,10 +1400,7 @@ export function portalRoutes(modules: Modules): Route[] {
                   cards: [...entry.cards],
                   prior,
                   keepAreaCode: keepVendorPhone,
-                  floorNote:
-                    entry.floor !== ''
-                      ? `${label} ${entry.directoryCode}: floor "${entry.floor}" was not restored (format unverified).`
-                      : null,
+                  floorNote: resolvedFloor.floorNote,
                 });
                 handledCodes.add(entry.directoryCode);
               }

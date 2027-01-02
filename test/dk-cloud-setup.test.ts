@@ -978,9 +978,10 @@ describe('DK Cloud setup routes (sidecar enabled)', { timeout: 60000 }, () => {
       memNotRestored.some((r) => r.includes('002') && /floor/i.test(r)),
       `expected floor refusal in notRestored: ${JSON.stringify(memNotRestored)}`,
     );
-    assert.ok(
+    assert.equal(
       memNotRestored.some((r) => r.includes('003') && /floor/i.test(r)),
-      `expected numeric floor refusal in notRestored: ${JSON.stringify(memNotRestored)}`,
+      false,
+      `did not expect valid numeric floor refusal in notRestored: ${JSON.stringify(memNotRestored)}`,
     );
     const memWork = await dk.readCacheFiles(srv.store, GATE_PHONE);
     const memFiles = dk.extractFiles(adapter, memWork, 'data');
@@ -998,7 +999,7 @@ describe('DK Cloud setup routes (sidecar enabled)', { timeout: 60000 }, () => {
     const carol = memDecoded.residents.find((r) => r.directoryCode === '003');
     assert.equal(carol?.securityLevel, 3);
     assert.equal(carol?.elevatorRef, 2);
-    assert.equal(carol?.floor, '');
+    assert.equal(carol?.floor, 5);
     // MemPLUS 00 + elevatorRef 1 MUST restore raw phone byte 8 as 0x00, never 0x01 or 0xFF.
     const dan = memDecoded.residents.find((r) => r.directoryCode === '004');
     assert.equal(dan?.securityLevel, 0);
@@ -2468,7 +2469,7 @@ describe('DK Cloud setup routes (sidecar enabled)', { timeout: 60000 }, () => {
     assert.equal(decoded.residents.find((r) => r.directoryCode === '002')?.areaCode, '912');
   });
 
-  test("restore keeps the gate's floor", async () => {
+  test("restore updates the gate's floor when snapshot floor is valid", async () => {
     const syn = syntheticGate();
     const bufs = {
       names: Buffer.from(syn.names),
@@ -2524,9 +2525,10 @@ describe('DK Cloud setup routes (sidecar enabled)', { timeout: 60000 }, () => {
     );
     assert.equal(res.status, 200, res.raw);
     const notRestored = res.body.notRestored as string[];
-    assert.ok(
+    assert.equal(
       notRestored.some((entry) => entry.includes('001') && /floor/i.test(entry)),
-      `expected floor in notRestored: ${JSON.stringify(notRestored)}`,
+      false,
+      `did not expect floor in notRestored: ${JSON.stringify(notRestored)}`,
     );
     const adapter = dk.getFamilyAdapter('series30');
     const work = await dk.readCacheFiles(srv.store, GATE_PHONE);
@@ -2535,7 +2537,7 @@ describe('DK Cloud setup routes (sidecar enabled)', { timeout: 60000 }, () => {
       dk.extractMode(adapter, work, 'data'),
     );
     const resident = decoded.residents.find((r) => r.directoryCode === '001');
-    assert.equal(resident?.floor, 5);
+    assert.equal(resident?.floor, 9);
     assert.equal(resident?.name, 'FLOOR UPDATED');
   });
 
@@ -3617,9 +3619,17 @@ describe('DK Cloud setup routes (sidecar enabled)', { timeout: 60000 }, () => {
     const syn = syntheticGate();
     const baseFiles = { 'names.bin': syn.names, 'phone.bin': syn.phone, 'cards.bin': syn.cards };
     await dk.applyPull(srv.store, GATE_PHONE, baseFiles, syn.areaCodeMode);
+    // Inject an out-of-range board floor (200) directly into phone.bin since PUT validates 1-64.
+    const pulled = await dk.readCacheFiles(srv.store, GATE_PHONE);
+    const adapter = dk.getFamilyAdapter('series30');
+    const mode = dk.extractMode(adapter, pulled, 'data');
+    const files = dk.extractFiles(adapter, pulled, 'data');
+    const phoneBuf = Buffer.from(files['phone.bin'] ?? Buffer.alloc(0));
+    phoneBuf[9] = 200;
+    const editedFiles = { ...files, 'phone.bin': phoneBuf };
+    await dk.applyPull(srv.store, GATE_PHONE, editedFiles, mode);
     const edited = await srv.call('PUT', `/api/gates/${GATE_PHONE}/residents/101`, {
       name: 'EDITED',
-      floor: 5,
     });
     assert.equal(edited.status, 200, edited.raw);
     const enabled = await srv.call('PUT', `/api/gates/${GATE_PHONE}/login`, {

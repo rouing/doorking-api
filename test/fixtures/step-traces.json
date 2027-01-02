@@ -38710,6 +38710,7 @@
             "directoryCode": "001",
             "entryCode": "",
             "securityLevel": "01",
+            "floor": "",
             "elevatorRefno": "1"
           }
         },
@@ -38846,6 +38847,7 @@
             "directoryCode": "010",
             "entryCode": "",
             "securityLevel": "01",
+            "floor": "",
             "elevatorRefno": "1",
             "notes": "Keep owner"
           }
@@ -39087,6 +39089,7 @@
             "directoryCode": "901",
             "entryCode": "",
             "securityLevel": "01",
+            "floor": "",
             "elevatorRefno": "1",
             "notes": "vendor note"
           }
@@ -51078,6 +51081,7 @@
             "directoryCode": "002",
             "entryCode": "1234",
             "securityLevel": "01",
+            "floor": "",
             "elevatorRefno": "1"
           }
         }

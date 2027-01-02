@@ -609,9 +609,15 @@ test('unknown portal content refuses the send, even with overwrite', () => {
     portal: PortalContent;
   }> = [
     {
-      name: 'floor 9 in portal',
+      name: 'invalid floor A in portal',
       portal: makeLivePortal({
-        overrides: { residents: [makePortalResident({ directoryCode: '001', floor: '9' })] },
+        overrides: { residents: [makePortalResident({ directoryCode: '001', floor: 'A' })] },
+      }),
+    },
+    {
+      name: 'out-of-range floor 99 in portal',
+      portal: makeLivePortal({
+        overrides: { residents: [makePortalResident({ directoryCode: '001', floor: '99' })] },
       }),
     },
     {
@@ -761,33 +767,188 @@ test('unknown portal content refuses the send, even with overwrite', () => {
   assert.equal(PORTAL_LABELS.blankSecurityLevel, null);
 });
 
-test('non-blank floor on either side refuses the send', () => {
-  const bFloor = makeEmptyBuffers(255);
-  writeResidentEntry(bFloor, 0, { code: '001', name: 'ALICE', phone: '5550100', floor: 5 });
-  const wFloor = makeEmptyBuffers(255);
-  writeResidentEntry(wFloor, 0, { code: '001', name: 'ALICE', vendor: true, floor: 5 });
-  const base = projectBoardToCloudState(bFloor, decodeBoard(bFloor));
-  const work = projectBoardToCloudState(wFloor, decodeBoard(wFloor));
-  const portal = makeLivePortal({
-    overrides: { residents: [makePortalResident({ directoryCode: '001', phone: '555-0100' })] },
-  });
-  const switchPlan = planCloudSteps(base, work, portal, { blankLevel: '1', vocab: CAPTURED_VOCAB });
-  assert.equal(hasCode(switchPlan.blockers, 'CLOUD_FLOOR_UNSUPPORTED'), true);
-  assert.equal(switchPlan.steps.length, 0);
+test('out-of-range board floor and invalid portal floor refuse the send', () => {
+  for (const badFloor of [0, 200]) {
+    const bFloor = makeEmptyBuffers(255);
+    writeResidentEntry(bFloor, 0, {
+      code: '001',
+      name: 'ALICE',
+      phone: '5550100',
+      floor: badFloor,
+    });
+    const base = projectBoardToCloudState(bFloor, decodeBoard(bFloor));
+    const portal = makeLivePortal({
+      overrides: { residents: [makePortalResident({ directoryCode: '001', phone: '555-0100' })] },
+    });
+    const plan = planCloudSteps(base, base, portal, { blankLevel: '1', vocab: CAPTURED_VOCAB });
+    assert.equal(
+      hasCode(plan.blockers, 'CLOUD_FLOOR_UNSUPPORTED'),
+      true,
+      `board floor ${badFloor} must block`,
+    );
+    assert.equal(plan.steps.length, 0);
+  }
 
-  const bClean = makeEmptyBuffers(255);
-  writeResidentEntry(bClean, 0, { code: '001', name: 'ALICE', phone: '5550100' });
-  const clean = projectBoardToCloudState(bClean, decodeBoard(bClean));
-  const portalFloor = makeLivePortal({
+  for (const badPortalFloor of ['A', '99']) {
+    const bClean = makeEmptyBuffers(255);
+    writeResidentEntry(bClean, 0, { code: '001', name: 'ALICE', phone: '5550100' });
+    const clean = projectBoardToCloudState(bClean, decodeBoard(bClean));
+    const portalFloor = makeLivePortal({
+      overrides: {
+        residents: [
+          makePortalResident({ directoryCode: '001', phone: '555-0100', floor: badPortalFloor }),
+        ],
+      },
+    });
+    const portalPlan = planCloudSteps(clean, clean, portalFloor, {
+      blankLevel: '1',
+      vocab: CAPTURED_VOCAB,
+    });
+    assert.equal(
+      hasCode(portalPlan.blockers, 'CLOUD_PORTAL_UNKNOWN'),
+      true,
+      `portal floor ${badPortalFloor} must block`,
+    );
+  }
+});
+
+test('resident and vendor floors plan, replay, normalize, and verify on both surfaces', () => {
+  // Add resident and vendor with floor.
+  const baseBufs = makeEmptyBuffers(255);
+  writeResidentEntry(baseBufs, 0, {
+    code: '001',
+    name: 'ALICE',
+    phone: '5550100',
+    floor: 5,
+  });
+  writeResidentEntry(baseBufs, 1, {
+    code: '002',
+    name: 'BOB',
+    phone: '5550200',
+  });
+  const base = projectBoardToCloudState(baseBufs, decodeBoard(baseBufs));
+  const portalBase = makeLivePortal({
     overrides: {
-      residents: [makePortalResident({ directoryCode: '001', phone: '555-0100', floor: '5' })],
+      residents: [
+        makePortalResident({
+          directoryCode: '001',
+          name: 'ALICE',
+          phone: '555-0100',
+          floor: ' 05 ',
+        }),
+        makePortalResident({ directoryCode: '002', name: 'BOB', phone: '555-0200' }),
+      ],
     },
   });
-  const portalPlan = planCloudSteps(clean, clean, portalFloor, {
+
+  // Portal text " 05 " equals board 5; existing floor does not block unrelated send.
+  const workUnrelatedBufs = cloneBuffers(baseBufs);
+  writeResidentEntry(workUnrelatedBufs, 1, { code: '002', name: 'BOBBY', phone: '5550200' });
+  const unrelatedPlan = planCloudSteps(
+    base,
+    projectBoardToCloudState(workUnrelatedBufs, decodeBoard(workUnrelatedBufs)),
+    portalBase,
+    { blankLevel: '1', vocab: CAPTURED_VOCAB },
+  );
+  assert.deepEqual(unrelatedPlan.blockers, []);
+  assert.equal(unrelatedPlan.portalMatchesBase, true);
+
+  // Add resident and vendor with floor; update sets, changes, clears floor.
+  const workBufs = makeEmptyBuffers(255);
+  writeResidentEntry(workBufs, 0, { code: '001', name: 'ALICE', phone: '5550100' }); // cleared
+  writeResidentEntry(workBufs, 1, { code: '002', name: 'BOB', phone: '5550200', floor: 12 }); // set
+  writeResidentEntry(workBufs, 2, { code: '003', name: 'CAROL', phone: '5550300', floor: 7 }); // add
+  writeResidentEntry(workBufs, 3, { code: '900', name: 'ACME', vendor: true, floor: 3 }); // add vendor
+  const work = projectBoardToCloudState(workBufs, decodeBoard(workBufs));
+  const plan = planCloudSteps(base, work, portalBase, { blankLevel: '1', vocab: CAPTURED_VOCAB });
+  assert.deepEqual(plan.blockers, []);
+  const byStep = new Map(
+    plan.steps.map((s) => {
+      if (s.kind === 'add_resident' || s.kind === 'add_vendor') {
+        return [`${s.kind}:${s.data.directoryCode}`, s.data.floor];
+      }
+      if (s.kind === 'update_resident' || s.kind === 'update_vendor') {
+        return [`${s.kind}:${s.directoryCode}`, s.data.floor];
+      }
+      return [s.kind, undefined];
+    }),
+  );
+  assert.equal(byStep.get('update_resident:001'), '');
+  assert.equal(byStep.get('update_resident:002'), '12');
+  assert.equal(byStep.get('add_resident:003'), '7');
+  assert.equal(byStep.get('add_vendor:900'), '3');
+
+  // Replay preserves floor when update omits data.floor and updates it when present.
+  const replayed = applyStepsToPortal(portalBase, plan.steps);
+  assert.equal(replayed.residents.find((r) => r.directoryCode === '001')?.floor, '');
+  assert.equal(replayed.residents.find((r) => r.directoryCode === '002')?.floor, '12');
+  assert.equal(replayed.residents.find((r) => r.directoryCode === '003')?.floor, '7');
+  assert.equal(replayed.vendors.find((v) => v.directoryCode === '900')?.floor, '3');
+  // Real name-only update plan omits floor when normalized board and portal floors match.
+  const nameOnlyBufs = cloneBuffers(baseBufs);
+  writeResidentEntry(nameOnlyBufs, 0, {
+    code: '001',
+    name: 'ALICE RENAMED',
+    phone: '5550100',
+    floor: 5,
+  });
+  const nameOnlyPlan = planCloudSteps(
+    base,
+    projectBoardToCloudState(nameOnlyBufs, decodeBoard(nameOnlyBufs)),
+    portalBase,
+    { blankLevel: '1', vocab: CAPTURED_VOCAB },
+  );
+  assert.deepEqual(nameOnlyPlan.blockers, []);
+  const nameOnlyStep = nameOnlyPlan.steps.find(
+    (s) => s.kind === 'update_resident' && s.directoryCode === '001',
+  );
+  assert.ok(nameOnlyStep && nameOnlyStep.kind === 'update_resident');
+  assert.equal(Object.hasOwn(nameOnlyStep.data, 'floor'), false);
+  const keepFloorReplay = applyStepsToPortal(portalBase, nameOnlyPlan.steps);
+  assert.equal(keepFloorReplay.residents.find((r) => r.directoryCode === '001')?.floor, ' 05 ');
+
+  // Website changed only floor -> post-apply conflict names field 'floor'.
+  const portalFloorDrift = makeLivePortal({
+    overrides: {
+      residents: [
+        makePortalResident({ directoryCode: '001', name: 'ALICE', phone: '555-0100', floor: '9' }),
+        makePortalResident({ directoryCode: '002', name: 'BOB', phone: '555-0200', floor: '12' }),
+        makePortalResident({ directoryCode: '003', name: 'CAROL', phone: '555-0300', floor: '7' }),
+      ],
+      vendors: [makePortalVendor({ directoryCode: '900', name: 'ACME', floor: '3' })],
+    },
+  });
+  const postApply = verifyPostApplyIntent(work, portalFloorDrift, {
     blankLevel: '1',
     vocab: CAPTURED_VOCAB,
   });
-  assert.equal(hasCode(portalPlan.blockers, 'CLOUD_PORTAL_UNKNOWN'), true);
+  assert.equal(postApply.ok, false);
+  assert.deepEqual(
+    postApply.conflicts.map((c) => ({ code: c.directoryCode, fields: c.fields })),
+    [{ code: '001', fields: ['floor'] }],
+  );
+
+  // Post-send board verification fails if only the floor differs.
+  const pulledDriftBufs = cloneBuffers(workBufs);
+  writeResidentEntry(pulledDriftBufs, 1, {
+    code: '002',
+    name: 'BOB',
+    phone: '5550200',
+    floor: 13,
+  });
+  const postSend = verifyCloudSend({
+    pulledFiles: buffersToFiles(pulledDriftBufs),
+    frozenWorkingFiles: buffersToFiles(workBufs),
+    frozenWorkingMode: 255,
+    decodeWorking: decodeS30,
+    modeEvidence: () => 255,
+    checkRoundTrip: () => ({ ok: true, problems: [] }),
+  });
+  assert.equal(postSend.ok, false);
+  assert.deepEqual(
+    postSend.conflicts.map((c) => ({ code: c.directoryCode, fields: c.fields })),
+    [{ code: '002', fields: ['floor'] }],
+  );
 });
 
 test('every written value passes cannotWrite', () => {
@@ -2659,9 +2820,9 @@ test('U-9: existing 48-char message differing from portal is overwrite conflict;
 });
 
 test('U-11: base-only owner hazards, blank portal row equality, deduped issues, empty replay, and preflight identity', () => {
-  // Base-only floor cleared in working must still be refused (N R-6 / A R3-9).
+  // Base-only out-of-range floor cleared in working must still be refused.
   const floorBase = makeEmptyBuffers(255);
-  writeResidentEntry(floorBase, 0, { code: '001', name: 'ALICE', phone: '5550100', floor: 5 });
+  writeResidentEntry(floorBase, 0, { code: '001', name: 'ALICE', phone: '5550100', floor: 200 });
   const floorWork = makeEmptyBuffers(255);
   writeResidentEntry(floorWork, 0, { code: '001', name: 'ALICE', phone: '5550100' });
   const fb = projectBoardToCloudState(floorBase, decodeBoard(floorBase));
@@ -4673,11 +4834,11 @@ test('M-6 (Y-9): exhaustive coverage of every editable GATE_SETTING_FIELDS entry
 });
 
 test('Y-10: working-only hazards are edit-level with change; other-board Tracker off stays gate-level; unverified Tracker advises turning on', () => {
-  // Working-only floor.
+  // Working-only out-of-range floor.
   const bClean = makeEmptyBuffers(255);
   writeResidentEntry(bClean, 0, { code: '001', name: 'ALICE', phone: '5550100' });
   const wFloor = cloneBuffers(bClean);
-  writeResidentEntry(wFloor, 0, { code: '001', name: 'ALICE', phone: '5550100', floor: 2 });
+  writeResidentEntry(wFloor, 0, { code: '001', name: 'ALICE', phone: '5550100', floor: 200 });
   const floorBlocker = cloudPortalSendBlockers(
     projectBoardToCloudState(bClean, decodeBoard(bClean)),
     projectBoardToCloudState(wFloor, decodeBoard(wFloor)),
@@ -6517,13 +6678,13 @@ test('AA-9: no marker name, note, phone, card, or code leaks into blockers or co
     code: MARKER_CODE_A,
     name: MARKER_NAME_A,
     phone: MARKER_PHONE,
-    floor: 3,
+    floor: 0,
   });
   writeResidentEntry(twoFloorBufs, 1, {
     code: MARKER_CODE_B,
     name: MARKER_NAME_B,
     phone: MARKER_PHONE,
-    floor: 5,
+    floor: 200,
   });
   const twoFloorBlockers = cloudPortalSendBlockers(
     base,
@@ -7794,7 +7955,7 @@ test('CC-9: every DK Cloud blocker field marker is strictly set or empty', () =>
         entryCode: '',
         securityLevel: '1',
         elevatorRef: '1',
-        floor: '',
+        floor: '200',
         cards: ['00111'],
       },
       '002': {
@@ -7821,6 +7982,7 @@ test('CC-9: every DK Cloud blocker field marker is strictly set or empty', () =>
     'CLOUD_DUPLICATE_CARD',
     'CLOUD_EXTRA_BYTES_CHANGED',
     'CLOUD_APB_EXCLUSIVE',
+    'CLOUD_FLOOR_UNSUPPORTED',
   ];
   for (const code of expectedCodes) {
     assert.ok(
@@ -7828,6 +7990,9 @@ test('CC-9: every DK Cloud blocker field marker is strictly set or empty', () =>
       `expected blocker ${code}`,
     );
   }
+  const floorBlocker = blockers.find((b) => b.code === 'CLOUD_FLOOR_UNSUPPORTED');
+  assert.ok(floorBlocker);
+  assert.equal(floorBlocker.message.includes('200'), false);
   const allowed = new Set(['set', 'empty']);
   for (const blocker of blockers) {
     for (const f of blocker.change?.fields ?? []) {

@@ -26,6 +26,7 @@ import {
   hasValidBlankSecurityLevel,
   isAccessTupleRepresentable,
   isBlankDirectoryEntry,
+  isValidFloor,
   normalizeCardNumber,
   normalizeDirectoryCode,
   parsePortalTime12h,
@@ -1279,7 +1280,7 @@ function blankAccessDiffs(base: CloudState, working: CloudState): string[] {
 export function diffDirectoryEntry(
   want: CloudDirectoryEntry | undefined,
   have: CloudDirectoryEntry | undefined,
-  options?: { surface?: 'board' | 'portal'; includeFloor?: boolean },
+  options?: { surface?: 'board' | 'portal' },
 ): string[] {
   if (!want && !have) return [];
   if (!want || !have) return ['directoryCode'];
@@ -1297,7 +1298,7 @@ export function diffDirectoryEntry(
   if (want.entryCode !== have.entryCode) fields.push('entryCode');
   if (want.securityLevel !== have.securityLevel) fields.push('securityLevel');
   if (want.elevatorRef !== have.elevatorRef) fields.push('elevatorRef');
-  if (options?.includeFloor && want.floor !== have.floor) fields.push('floor');
+  if (want.floor !== have.floor) fields.push('floor');
   if (!sameMultiset(want.cards, have.cards)) fields.push('cards');
   return fields;
 }
@@ -1339,7 +1340,7 @@ function collectUnknownPortalFields(
     fields.add('blankAccess');
   }
   for (const entry of Object.values(portalState.entries)) {
-    if (entry.floor !== '') fields.add('floor');
+    if (!isValidFloor(entry.floor)) fields.add('floor');
   }
   if (portal.systemMessage.mode === '8 Line') {
     fields.add('displayLine1..8');
@@ -1424,15 +1425,16 @@ function collectDirectoryBlockers(
     const bEntry = base.entries[code];
     const wEntry = working.entries[code];
     const floorBlocker = classifyBlocker(
-      bEntry !== undefined && bEntry.floor !== '',
-      wEntry !== undefined && wEntry.floor !== '',
-      () => gateBlocker('CLOUD_FLOOR_UNSUPPORTED', `a floor on directory code ${code}`),
+      bEntry !== undefined && !isValidFloor(bEntry.floor),
+      wEntry !== undefined && !isValidFloor(wEntry.floor),
       () =>
-        editBlocker('CLOUD_FLOOR_UNSUPPORTED', `Floor on directory code ${code}`, {
+        gateBlocker('CLOUD_FLOOR_UNSUPPORTED', `an unsupported floor on directory code ${code}`),
+      () =>
+        editBlocker('CLOUD_FLOOR_UNSUPPORTED', `Unsupported floor on directory code ${code}`, {
           key: `directory:${code}:floor`,
           label: `Directory code ${code} floor`,
           change: 'changed',
-          fields: [{ field: 'Floor', from: 'empty', to: 'set' }],
+          fields: [{ field: 'Floor', from: bEntry?.floor ? 'set' : 'empty', to: 'set' }],
         }),
     );
     if (floorBlocker) out.push(floorBlocker);
@@ -1965,7 +1967,7 @@ function encodeSecurityLevelForPortal(level: string, vocab: PortalVocabulary): s
 function toStagedResidentInput(
   entry: CloudDirectoryEntry,
   vocab: PortalVocabulary,
-  options?: { notes?: string; includeDirectoryCode?: boolean },
+  options?: { notes?: string; includeDirectoryCode?: boolean; includeFloor?: boolean },
 ): StagedResidentInput {
   return {
     name: entry.name,
@@ -1975,6 +1977,7 @@ function toStagedResidentInput(
     ...(options?.includeDirectoryCode !== false ? { directoryCode: entry.directoryCode } : {}),
     entryCode: entry.entryCode,
     securityLevel: encodeSecurityLevelForPortal(entry.securityLevel, vocab),
+    ...(options?.includeFloor !== false ? { floor: entry.floor } : {}),
     elevatorRefno: entry.elevatorRef,
     ...(options?.notes !== undefined ? { notes: options.notes } : {}),
   };
@@ -1983,13 +1986,14 @@ function toStagedResidentInput(
 function toStagedVendorInput(
   entry: CloudDirectoryEntry,
   vocab: PortalVocabulary,
-  options?: { notes?: string; includeDirectoryCode?: boolean },
+  options?: { notes?: string; includeDirectoryCode?: boolean; includeFloor?: boolean },
 ): StagedVendorInput {
   return {
     name: entry.name,
     ...(options?.includeDirectoryCode !== false ? { directoryCode: entry.directoryCode } : {}),
     entryCode: entry.entryCode,
     securityLevel: encodeSecurityLevelForPortal(entry.securityLevel, vocab),
+    ...(options?.includeFloor !== false ? { floor: entry.floor } : {}),
     elevatorRefno: entry.elevatorRef,
     ...(options?.notes !== undefined ? { notes: options.notes } : {}),
   };
@@ -2410,6 +2414,7 @@ function buildDirectorySteps(
       hasValidBlankSecurityLevel(vocab) &&
       rawRow.securityLevel !== encodeSecurityLevelForPortal('', vocab);
     if (scalarChanged || blankCardSaveNeedsOwnerUpdate) {
+      const includeFloor = want.floor !== have.floor;
       recordOwnerBefore(want.tab, code);
       if (want.tab === 'resident') {
         const resRow = portalResidents.get(code);
@@ -2418,7 +2423,10 @@ function buildDirectorySteps(
             stepId: nextId('upd_res'),
             kind: 'update_resident',
             directoryCode: resRow.directoryCode,
-            data: toStagedResidentInput(want, vocab, { includeDirectoryCode: false }),
+            data: toStagedResidentInput(want, vocab, {
+              includeDirectoryCode: false,
+              includeFloor,
+            }),
           });
         }
       } else {
@@ -2428,7 +2436,10 @@ function buildDirectorySteps(
             stepId: nextId('upd_ven'),
             kind: 'update_vendor',
             directoryCode: venRow.directoryCode,
-            data: toStagedVendorInput(want, vocab, { includeDirectoryCode: false }),
+            data: toStagedVendorInput(want, vocab, {
+              includeDirectoryCode: false,
+              includeFloor,
+            }),
           });
         }
       }
@@ -3133,7 +3144,7 @@ function applyStep(portal: PortalContent, step: CloudStep, dir?: ReplayDirectory
         deviceType: 'Card',
         device: '',
         multiDevice: '',
-        floor: '',
+        floor: step.data.floor ?? '',
         elevatorRefno: step.data.elevatorRefno ?? '',
         notes: step.data.notes ?? '',
         extraDevices: '',
@@ -3156,7 +3167,7 @@ function applyStep(portal: PortalContent, step: CloudStep, dir?: ReplayDirectory
         deviceType: 'Card',
         device: '',
         multiDevice: '',
-        floor: '',
+        floor: step.data.floor ?? '',
         elevatorRefno: step.data.elevatorRefno ?? '',
         notes: step.data.notes ?? '',
         extraDevices: '',
@@ -3175,6 +3186,7 @@ function applyStep(portal: PortalContent, step: CloudStep, dir?: ReplayDirectory
       if (step.data.phone !== undefined) nextRow.phone = step.data.phone;
       if (step.data.entryCode !== undefined) nextRow.entryCode = step.data.entryCode;
       if (step.data.securityLevel !== undefined) nextRow.securityLevel = step.data.securityLevel;
+      if (step.data.floor !== undefined) nextRow.floor = step.data.floor;
       if (step.data.elevatorRefno !== undefined) nextRow.elevatorRefno = step.data.elevatorRefno;
       if (step.data.notes !== undefined) nextRow.notes = step.data.notes;
       return {
@@ -3191,6 +3203,7 @@ function applyStep(portal: PortalContent, step: CloudStep, dir?: ReplayDirectory
       if (step.data.name !== undefined) nextRow.name = step.data.name;
       if (step.data.entryCode !== undefined) nextRow.entryCode = step.data.entryCode;
       if (step.data.securityLevel !== undefined) nextRow.securityLevel = step.data.securityLevel;
+      if (step.data.floor !== undefined) nextRow.floor = step.data.floor;
       if (step.data.elevatorRefno !== undefined) nextRow.elevatorRefno = step.data.elevatorRefno;
       if (step.data.notes !== undefined) nextRow.notes = step.data.notes;
       return {
@@ -3463,7 +3476,6 @@ function compareStates(
   target: CloudState,
   actual: CloudState,
   surface: 'board' | 'portal',
-  includeFloor: boolean,
 ): CloudConflictItem[] {
   const conflicts: CloudConflictItem[] = [];
   const allCodes = [
@@ -3482,7 +3494,7 @@ function compareStates(
     ) {
       continue;
     }
-    const fields = diffDirectoryEntry(want, have, { surface, includeFloor });
+    const fields = diffDirectoryEntry(want, have, { surface });
     if (fields.length > 0) {
       conflicts.push({ kind: (want ?? have)?.tab ?? 'resident', directoryCode: code, fields });
     }
@@ -4050,10 +4062,6 @@ export function validatePlannedSteps(
       const code =
         step.data.directoryCode ?? (step.kind === 'update_resident' ? step.directoryCode : '');
       const norm = normalizeDirectoryCode(code, padWidth);
-      const entry = working.entries[norm];
-      if (entry && entry.floor !== '') {
-        out.push(gateBlocker('CLOUD_FLOOR_UNSUPPORTED', `a floor on directory code ${norm}`));
-      }
       if (step.data.securityLevel?.trim() === '' && vocab.blankSecurityLevel === null) {
         out.push(blankSecurityLevelBlocker(norm));
       }
@@ -4062,9 +4070,6 @@ export function validatePlannedSteps(
         step.data.directoryCode ?? (step.kind === 'update_vendor' ? step.directoryCode : '');
       const norm = normalizeDirectoryCode(code, padWidth);
       const entry = working.entries[norm];
-      if (entry && entry.floor !== '') {
-        out.push(gateBlocker('CLOUD_FLOOR_UNSUPPORTED', `a floor on directory code ${norm}`));
-      }
       if (entry && (entry.phone !== '' || entry.areaCode !== '')) {
         out.push(
           gateBlocker('CLOUD_VENDOR_FIELD_UNSUPPORTED', `phone or area code on vendor ${norm}`),
@@ -4203,7 +4208,7 @@ export function planCloudSteps(
   const portalMatchesBase =
     portalState.directoryIssues.length === 0 &&
     unknownPortal.length === 0 &&
-    compareStates(baseForCompare, portalState, 'portal', false).length === 0 &&
+    compareStates(baseForCompare, portalState, 'portal').length === 0 &&
     sameMultiset(baseForCompare.unassignedCards, portalState.unassignedCards);
   const transferMode = 'full' as const;
 
@@ -5005,7 +5010,7 @@ export function verifyPostApplyIntent(
     resolvedTracker !== frozenWorking.tracker
       ? { ...frozenWorking, tracker: resolvedTracker }
       : frozenWorking;
-  const conflicts = compareStates(target, portalState, 'portal', false);
+  const conflicts = compareStates(target, portalState, 'portal');
   if (conflicts.length > 0) {
     return { ok: false, reason: 'post_apply_mismatch', conflicts };
   }
@@ -5110,7 +5115,7 @@ export function verifyCloudSend(input: VerifyCloudSendInput): VerifyCloudSendRes
     };
   }
 
-  const conflicts = compareStates(expectedState, pulledState, 'board', true);
+  const conflicts = compareStates(expectedState, pulledState, 'board');
   if (expectedState.dirDigits !== pulledState.dirDigits) {
     conflicts.push({ kind: 'setting', fields: ['dirDigits'] });
   }
