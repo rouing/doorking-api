@@ -10,7 +10,7 @@ Gate administrators configure gate-level security, integrations, and hardware li
 - `GET /login` (Admin, web only) returns masked credential status, `systemFamily`, `boardInfo`, `boardModel`, `boardRevision`, `memPlus`, `connType`, `capabilities`, `profileCheck`, `relayHolds`, `firmwareRange`, and connection target fields (`dksPhone`, `netHost`, `netPort`, `serialDevice`, `serialBaud`, `bridge`). Secrets are never returned.
 - `PUT /login` updates DKS login credentials, profile metadata, or connection target fields:
   - `systemFamily` is immutable (`400` if changed).
-  - Profile edits apply immediately inside the gate lock (`409` if removing an active APB, Tracker, 255-AC setting, selected `serialBaud`, or held relay).
+  - Profile edits apply immediately inside the gate lock (`409` if removing an active APB, Tracker, 255-AC setting, selected `serialBaud`, or held relay). Unrelated `PUT /login` edits keep an already-stored `serialBaud` when `connType` is unchanged.
   - Changing DKS login alone validates synchronously (`200`). Changing `masterCode`, `connType`, or target fields triggers an asynchronous verification pull (`202 { checking: true }`).
   - Changing `masterCode` on `local_serial` requires `POST /login/local-serial` (`512 KB` limit, step-up, with `verifiedImageB64`).
 
@@ -34,7 +34,7 @@ Gate API keys (`dkg_<12-hex>_<43-base64url>`) belong to **one gate**, never to a
 
 - **Branding (`/logo`, `/logo/settings`):** Upload `PNG`, `JPEG`, or `WebP` (`1.5 MB` JSON body limit) for `icon`, `icon_dark`, `banner`, or `banner_dark` slots (normalized to PNG via `ffmpeg`, served at `GET /api/branding/{token}`). Set `logoMode` (`with_name` or `replace_name`) and URL `slug`.
 - **Custom Domain (`/domain`, `/domain/verify`):** Bind an ASCII FQDN and verify DNS ownership before activating On-Demand TLS, `Host`/`Origin`, WebAuthn RP ID, and OIDC callbacks (rate-limited 10 per 15 m). See [Multi-Tenancy](/architecture/multi-tenancy) for host validation and verification rules.
-- **Outbound Email (`/email`, `/email/test`, `/emails`):** Switch between `default` (platform SMTP) and per-gate `smtp` (`25`, `465`, `587`, `2525`; DNS-pinned public unicast host; AES-256-GCM encrypted password; step-up). Test sends to the admin's verified account email (5 per 15 m).
+- **Outbound Email (`/email`, `/email/test`, `/emails`):** Switch between `default` (platform SMTP) and per-gate `smtp` (`25`, `465`, `587`, `2525`; DNS-pinned public unicast host; AES-256-GCM encrypted password; step-up). Switching back to `mode: "default"` pauses rather than deletes custom SMTP: `GET/PUT /email` still return the stored `smtp` metadata with a `MODE_INACTIVE` note, runtime mail never uses SMTP while in default mode, and `DELETE /email` wipes the stored SMTP settings. Test sends to the admin's verified account email (5 per 15 m).
 
 ## Outbound Webhooks, Alerts & Audit
 

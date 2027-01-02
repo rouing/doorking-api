@@ -5,7 +5,10 @@
  */
 import fs from 'node:fs';
 import * as dk from '../../index.ts';
-import type { GatePrefs, GateTracker } from '../../src/types.ts';
+import { publicTrackerSwitches } from '../../src/cloud-state.ts';
+import { collectPrefsDormancyNotes } from '../../src/prefs.ts';
+import type { GatePrefs } from '../../src/types.ts';
+import type { Gate } from '../context.ts';
 import type { Modules } from '../modules.ts';
 import { G, type Route, route, webOnly } from '../routing.ts';
 import { logger } from '../../src/logging.ts';
@@ -13,18 +16,8 @@ import { RESET_SUMMARY, RESTORE_SUMMARY_PREFIX } from '../editing.ts';
 import { REVERT_SEND_RUNNING_TEXT } from '../jobs.ts';
 import { computePrefsRevision, parseExpectedRevision } from '../jobs/helpers.ts';
 
-/**
- * The Tracker switches as the prefs replies give them: the remembered strike times belong to the server, which puts
- * them back itself.
- *
- * @param tracker - The stored Tracker prefs.
- * @returns The three switches.
- */
-function trackerReply(tracker?: Partial<GateTracker>): Partial<GateTracker> | undefined {
-  if (!tracker) return undefined;
-  const { enabled, tracker1, tracker2 } = tracker;
-  return { enabled, tracker1, tracker2 };
-}
+const DELEGATED_PREFS_FIELDS = ['tracker', 'features', 'gateConfig', 'relayLabels'] as const;
+const DELEGATED_PREFS_KEYS = new Set<string>([...DELEGATED_PREFS_FIELDS, 'expectedRevision']);
 
 /**
  * Working copy routes.
@@ -33,8 +26,17 @@ function trackerReply(tracker?: Partial<GateTracker>): Partial<GateTracker> | un
  * @returns Registered route definitions for this area.
  */
 export function workingCopyRoutes(modules: Modules): Route[] {
-  const { asGate, effectiveRelayLabels, GATE_CONFIG_KEYS, logged, prefsOf, serial, store } =
-    modules.context;
+  const {
+    asGate,
+    capsOf,
+    effectiveRelayLabels,
+    GATE_CONFIG_KEYS,
+    logged,
+    openableRelaysFor,
+    prefsOf,
+    serial,
+    store,
+  } = modules.context;
   const { gateAlert } = modules.mail;
   const {
     gateSettings,
@@ -52,11 +54,8 @@ export function workingCopyRoutes(modules: Modules): Route[] {
   const { forgetSnapRun, snapRunOf, snapshotWorkFor } = modules.snapshots;
   const { dropQueuedSchedules, forgetJob, holdUnlessSending, scheduleRunningFor, withGateDelete } =
     modules.jobs;
-  /** The prefs as both prefs routes reply: Tracker as its switches, the effective relay labels, normalised alerts. */
-  async function prefsReply(
-    gate: { phoneNumber: string; systemFamily: dk.SystemFamily },
-    prefs: GatePrefs,
-  ): Promise<Record<string, unknown>> {
+  /** The prefs as both prefs routes reply: Tracker as public switches only, effective relay labels, normalized alerts, and dormancy notes. */
+  async function prefsReply(gate: Gate, prefs: GatePrefs): Promise<Record<string, unknown>> {
     const relayLabels = dk.getFamilyAdapter(gate.systemFamily).relays.labelsNeedWorkingFiles
       ? await effectiveRelayLabels(gate, { prefs })
       : prefs.relayLabels;
@@ -68,14 +67,26 @@ export function workingCopyRoutes(modules: Modules): Route[] {
           ).map((key) => [key, storedConfig[key]]),
         )
       : undefined;
+    const switches = publicTrackerSwitches(prefs.tracker);
     const publicPrefs = { ...prefs };
     delete publicPrefs.trackerUnsent;
+    delete publicPrefs.tracker;
+    const savedBuzz = prefs.residentPortal?.buzzRelays;
+    const openableRelays =
+      Array.isArray(savedBuzz) && savedBuzz.length > 0
+        ? await openableRelaysFor(gate, prefs)
+        : undefined;
     return {
       ...publicPrefs,
       ...(gateConfig && { gateConfig }),
-      ...(prefs.tracker && { tracker: trackerReply(prefs.tracker) }),
+      ...(switches && { tracker: switches }),
       ...(relayLabels !== undefined && { relayLabels }),
       alerts: dk.normalizeGateAlertSettings(prefs.alerts),
+      notes: collectPrefsDormancyNotes({
+        caps: capsOf(gate),
+        prefs,
+        ...(openableRelays && { openableRelays }),
+      }),
       revision: computePrefsRevision(store.key, prefs),
     };
   }
@@ -144,6 +155,34 @@ export function workingCopyRoutes(modules: Modules): Route[] {
     route('PUT', `${G}/prefs`, 'gate-editor', ({ session, gate, body }) =>
       serial(gate.phoneNumber, async () => {
         const { expectedRevision: rawExpectedRevision, ...prefBody } = body;
+        if (session.mcpGrant) {
+          const disallowed = Object.keys(body).filter((key) => !DELEGATED_PREFS_KEYS.has(key));
+          if (disallowed.length > 0) {
+            return [
+              403,
+              {
+                error: `This AI client cannot modify preference field(s): ${disallowed.join(', ')}.`,
+              },
+            ];
+          }
+          const hasAllowedField = DELEGATED_PREFS_FIELDS.some(
+            (key) => Object.hasOwn(body, key) && body[key] !== undefined,
+          );
+          if (!hasAllowedField) {
+            return [
+              400,
+              {
+                error: `Provide at least one allowed preference field (${DELEGATED_PREFS_FIELDS.join(', ')}).`,
+              },
+            ];
+          }
+          if (rawExpectedRevision === undefined) {
+            return [
+              400,
+              { error: 'expectedRevision is required for delegated preference updates.' },
+            ];
+          }
+        }
         const expectedRevision = parseExpectedRevision(rawExpectedRevision);
         const afterCommit: (() => void)[] = [];
         const result = await dk.transaction(store, async (tx) => {
@@ -162,15 +201,23 @@ export function workingCopyRoutes(modules: Modules): Route[] {
           );
           const saved: GatePrefs = savedRow ? savedRow.data : {};
           const before = await workingFiles(liveGate.phoneNumber, liveGate.systemFamily, tx);
+          const wasSwitches = publicTrackerSwitches(saved.tracker);
           const was: Record<string, unknown> = { ...saved };
+          delete was.tracker;
+          if (wasSwitches) was.tracker = wasSwitches;
           const out = await savePrefs(liveGate, prefBody, saved, tx, { expectedRevision });
           const savedOut = out[1] as GatePrefs;
+          const mergedSwitches = publicTrackerSwitches(savedOut.tracker);
           const merged: Record<string, unknown> = { ...savedOut };
+          delete merged.tracker;
+          if (mergedSwitches) merged.tracker = mergedSwitches;
           const keys = Object.keys(PREF_LABELS).filter((k) => !same(was[k], merged[k]));
           const prefs = keys.length ? { before: pick(was, keys), after: pick(merged, keys) } : null;
           const summary = `Changed ${keys.map((k) => PREF_LABELS[k]).join(', ') || PREF_LABELS.gateConfig}`;
           await logChange(session, gate, { summary }, before, prefs, undefined, tx, {
             deferLog: (fn) => afterCommit.push(fn),
+            beforePrefs: saved,
+            afterPrefs: savedOut,
           });
           return { out, keys, savedOut };
         });
@@ -264,6 +311,7 @@ export function workingCopyRoutes(modules: Modules): Route[] {
             gate.phoneNumber,
             built,
             state.areaCodeMode,
+            adapter.layout === 'series30-triad' ? { explicitRelays: [1, 2] } : undefined,
           );
           ctx.afterFiles = built;
           ctx.afterMode = state.areaCodeMode;

@@ -80,6 +80,8 @@ export {
   isSoapConnType,
   isClientConnType,
   isSystemFamily,
+  settingDormancy,
+  collectSettingDormancyNotes,
 } from './src/types.ts';
 export type {
   ConnType,
@@ -95,11 +97,16 @@ export type {
   BoardRevision,
   MemPlus,
   RelayHold,
+  DormantNote,
+  DormantReasonCode,
+  DormantScope,
   GateCapabilities,
   GateLoginInfo,
   GateSettingKind,
   GateSettingOption,
   SendBlocker,
+  SettingDormancy,
+  SettingDormancyContext,
   TransportsInfo,
 } from './src/types.ts';
 export * from './src/families/index.ts';

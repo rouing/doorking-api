@@ -88,14 +88,30 @@ export function checkSerialDevice(device: unknown): string {
 }
 
 /**
- * Checks a serial baud rate.
+ * Checks a serial baud rate. Pass `{ preserveStored: true }` when carrying forward an omitted stored value
+ * (`null` for absent/blank, or a stored positive integer unchanged); opening a serial link must still validate
+ * the effective rate without `preserveStored`.
  *
- * @param baud - The rate (blank = fallback).
+ * @param baud - The rate (blank = fallback, or `null` when preserving).
  * @param [fallback] - The rate of a blank value (default DEFAULT_SERIAL_BAUD).
- * @returns 9600 or 19200.
+ * @returns 9600 or 19200 (or preserved stored value / `null` when `preserveStored` is true).
  * @throws HTTP 400 for any other rate.
  */
-export function checkSerialBaud(baud: unknown, fallback: number = DEFAULT_SERIAL_BAUD): number {
+export function checkSerialBaud(baud: unknown, fallback?: number): number;
+export function checkSerialBaud(
+  baud: unknown,
+  fallback: number | undefined,
+  options: { preserveStored: boolean },
+): number | null;
+export function checkSerialBaud(
+  baud: unknown,
+  fallback: number = DEFAULT_SERIAL_BAUD,
+  options?: { preserveStored?: boolean },
+): number | null {
+  if (options?.preserveStored) {
+    if (baud === undefined || baud === null || baud === '') return null;
+    if (typeof baud === 'number' && Number.isInteger(baud) && baud > 0) return baud;
+  }
   return optionalBodyInt(baud, 'serialBaud', fallback, {
     allowed: SERIAL_BAUDS,
     message: 'The serial baud rate must be 9600 or 19200',

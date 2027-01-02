@@ -90,6 +90,7 @@ export interface CloudOperationRecord {
   baseMode: AreaCodeMode | null;
   workingMode: AreaCodeMode | null;
   nonBinaryIntent: TrackerIntent | null;
+  maskedRelays: (1 | 2)[];
   stepPlan: CloudStep[];
   appliedSteps: AppliedStepRecord[];
   /** Admin-only portal owner and card notes retained across unfinished operations; cleared with `step_plan` on `verified`. */
@@ -160,6 +161,8 @@ export interface SettleFromEvidenceInput {
   transmitFenceUntil?: Date;
   /** Marks `apply_completed = true` monotonically when authoritative apply completion was observed. */
   applyCompleted?: boolean;
+  /** Invoked inside the `settleZeroWrite` transaction only when the zero-write transition succeeds. */
+  retireTrackerZeroSent?: (tx: Store, attemptId: string) => Promise<void>;
 }
 
 /** Input for {@link endOperationForBindingChange}. */
@@ -300,6 +303,13 @@ function parseTrackerIntent(raw: unknown): TrackerIntent | null {
   return null;
 }
 
+function parseMaskedRelays(raw: unknown): (1 | 2)[] {
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return [];
+  const relays = (raw as Record<string, unknown>).maskedRelays;
+  if (!Array.isArray(relays)) return [];
+  return relays.filter((r): r is 1 | 2 => r === 1 || r === 2);
+}
+
 function serializeTrackerIntent(intent: TrackerIntent | null | undefined): Record<string, boolean> {
   if (!intent) return {};
   return { ...canonicalTrackerIntent(intent) };
@@ -341,6 +351,7 @@ function mapOperationRow(row: OperationRow): CloudOperationRecord {
     baseMode: row.base_mode === 10 || row.base_mode === 255 ? row.base_mode : null,
     workingMode: row.working_mode === 10 || row.working_mode === 255 ? row.working_mode : null,
     nonBinaryIntent: parseTrackerIntent(row.non_binary_intent),
+    maskedRelays: parseMaskedRelays(row.non_binary_intent),
     stepPlan: Array.isArray(row.step_plan) ? (row.step_plan as CloudStep[]) : [],
     appliedSteps: Array.isArray(row.applied_steps)
       ? (row.applied_steps as AppliedStepRecord[])
@@ -748,6 +759,7 @@ export interface BeginApplyingInput {
   baseMode: AreaCodeMode | null;
   workingMode: AreaCodeMode | null;
   nonBinaryIntent: TrackerIntent | null;
+  maskedRelays?: readonly (1 | 2)[];
   stepPlan: CloudStep[];
   /** Admin-only carried owner and device notes computed via `carryNotes(live, previous)`. */
   carriedNotes?: CarriedNotes;
@@ -760,8 +772,21 @@ export interface BeginApplyingInput {
     projection: PortalContent;
   };
   retention?: number;
-  /** Optional hook executed inside the same transaction (for example overwrite History). */
+  /** Optional hook executed inside the same transaction (for example overwrite History and Tracker zeroSent mark). */
   onCommit?: (tx: Store, snapshot: CloudSnapshotSummary) => Promise<void>;
+}
+
+/** Locks the parent `managed_gates` row before `gate_cloud_operations` to match write-side lock order. */
+async function lockGateForOperation(tx: Store, operationId: string): Promise<string | null> {
+  const opMeta = await one<{ phone: string }>(
+    tx,
+    'SELECT phone FROM gate_cloud_operations WHERE operation_id = $1',
+    [operationId],
+  );
+  if (opMeta) {
+    await one(tx, 'SELECT 1 FROM managed_gates WHERE phone = $1 FOR UPDATE', [opMeta.phone]);
+  }
+  return opMeta?.phone ?? null;
 }
 
 /**
@@ -774,6 +799,7 @@ export async function beginApplying(
 ): Promise<{ operation: CloudOperationRecord; snapshot: CloudSnapshotSummary }> {
   const retention = input.retention ?? DEFAULT_SNAPSHOT_RETENTION;
   return transaction(store, async (tx) => {
+    await lockGateForOperation(tx, input.operationId);
     const row = await one<OperationRow>(
       tx,
       `UPDATE gate_cloud_operations
@@ -803,7 +829,14 @@ export async function beginApplying(
         input.jobOrigin,
         input.baseMode,
         input.workingMode,
-        JSON.stringify(serializeTrackerIntent(input.nonBinaryIntent)),
+        JSON.stringify(
+          input.nonBinaryIntent && input.maskedRelays?.length
+            ? {
+                ...serializeTrackerIntent(input.nonBinaryIntent),
+                maskedRelays: [...input.maskedRelays],
+              }
+            : serializeTrackerIntent(input.nonBinaryIntent),
+        ),
         JSON.stringify(input.stepPlan),
         JSON.stringify(input.carriedNotes ?? { owners: {}, devices: {} }),
         JSON.stringify(serializeTrackerIntent(input.beforeChainTracker)),
@@ -1092,6 +1125,7 @@ export async function settleFromEvidence(
         'APPLY_FAILED',
         detail,
         true,
+        input.retireTrackerZeroSent,
       );
     }
     return markPartialApply(store, operationId, {
@@ -1161,6 +1195,7 @@ export async function settleFromEvidence(
           'TRANSMIT_FAILED',
           baseDetail,
           true,
+          input.retireTrackerZeroSent,
         );
       }
       return markTransmitNotTriggered(
@@ -2359,6 +2394,7 @@ function settleZeroWrite(
   defaultFailedCode: string,
   errorDetail: Record<string, unknown>,
   evidenceComplete: boolean,
+  retireTrackerZeroSent?: (tx: Store, attemptId: string) => Promise<void>,
 ): Promise<CloudOperationRecord> {
   if (phase === 'failed') {
     const nextStatus = errorCode === 'CLOUD_STATE_CONFLICT' ? 'conflict' : 'failed';
@@ -2370,6 +2406,7 @@ function settleZeroWrite(
       errorCode ?? defaultFailedCode,
       errorDetail,
       evidenceComplete,
+      retireTrackerZeroSent,
     );
   }
   return transitionZeroWrite(
@@ -2380,6 +2417,7 @@ function settleZeroWrite(
     errorCode ?? (phase === 'cancelled' ? 'OPERATION_CANCELLED' : 'OPERATION_INTERRUPTED'),
     errorDetail,
     evidenceComplete,
+    retireTrackerZeroSent,
   );
 }
 
@@ -2391,35 +2429,37 @@ async function transitionZeroWrite(
   errorCode: string,
   errorDetail?: Record<string, unknown> | null,
   evidenceComplete = false,
+  retireTrackerZeroSent?: (tx: Store, attemptId: string) => Promise<void>,
 ): Promise<CloudOperationRecord> {
-  const row = await one<OperationRow>(
-    store,
-    `UPDATE gate_cloud_operations
-     SET status = $3,
-         evidence_complete = $6,
-         error_code = $4,
-         error_detail = $5::jsonb,
-         updated_at = now()
-     WHERE operation_id = $1
-       AND status = $2
-       AND jsonb_array_length(applied_steps) = 0
-     RETURNING ${OPERATION_COLUMNS}`,
-    [
-      operationId,
-      expectedStatus,
-      nextStatus,
-      errorCode,
-      errorDetail ? JSON.stringify(errorDetail) : null,
-      evidenceComplete,
-    ],
-  );
-  if (!row) {
-    return throwTransitionError(
-      store,
-      operationId,
-      [expectedStatus],
-      'applied_steps must be empty',
+  return transaction(store, async (tx) => {
+    await lockGateForOperation(tx, operationId);
+    const row = await one<OperationRow>(
+      tx,
+      `UPDATE gate_cloud_operations
+       SET status = $3,
+           evidence_complete = $6,
+           error_code = $4,
+           error_detail = $5::jsonb,
+           updated_at = now()
+       WHERE operation_id = $1
+         AND status = $2
+         AND jsonb_array_length(applied_steps) = 0
+       RETURNING ${OPERATION_COLUMNS}`,
+      [
+        operationId,
+        expectedStatus,
+        nextStatus,
+        errorCode,
+        errorDetail ? JSON.stringify(errorDetail) : null,
+        evidenceComplete,
+      ],
     );
-  }
-  return mapOperationRow(row);
+    if (!row) {
+      return throwTransitionError(tx, operationId, [expectedStatus], 'applied_steps must be empty');
+    }
+    if (retireTrackerZeroSent) {
+      await retireTrackerZeroSent(tx, operationId);
+    }
+    return mapOperationRow(row);
+  });
 }

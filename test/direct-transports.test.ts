@@ -1203,6 +1203,118 @@ test(
 );
 
 test(
+  'routes: omitting serialBaud on PUT /login preserves stored null and non-offered rates when connType is unchanged',
+  { timeout: 60000 },
+  () =>
+    withServer(async ({ store, call }) => {
+      // Link-open validation remains strict.
+      assert.throws(() => dk.checkSerialBaud(4800), status(400));
+
+      // Add an rs232 1833 rev K gate (offers only 9600) and a network_tcp gate.
+      const res = await call('POST', '/api/gates', {
+        systemFamily: 'series30',
+        masterCode: '1234',
+        gateConfig: {},
+        connType: 'rs232',
+        serialDevice: '/dev/ttyUSB0',
+        boardModel: '1833',
+        boardRevision: 'K',
+      });
+      assert.equal(res.status, 202, JSON.stringify(res.body));
+      const phone = String(res.body.phoneNumber);
+      await verified(store, call, phone);
+
+      // 1. Stored NULL serialBaud stays NULL in DB on unrelated login/profile edit (loginInfo still returns effective default).
+      await dk.run(store, 'UPDATE managed_gates SET serial_baud = NULL WHERE phone = $1', [phone]);
+      const nullEdit = await call('PUT', `/api/gates/${phone}/login`, { boardModel: '1835' });
+      assert.equal(nullEdit.status, 200, JSON.stringify(nullEdit.body));
+      assert.equal(must(await dk.getGate(store, phone)).serialBaud, undefined);
+      assert.equal(nullEdit.body.serialBaud, dk.DEFAULT_SERIAL_BAUD);
+
+      // 2. Stored non-offered rate (19200 on rev K) survives unrelated login/profile edit.
+      await dk.run(store, 'UPDATE managed_gates SET serial_baud = 19200 WHERE phone = $1', [phone]);
+      const nonOfferedEdit = await call('PUT', `/api/gates/${phone}/login`, { boardModel: '1833' });
+      assert.equal(nonOfferedEdit.status, 200, JSON.stringify(nonOfferedEdit.body));
+      assert.equal(must(await dk.getGate(store, phone)).serialBaud, 19200);
+      assert.equal(nonOfferedEdit.body.serialBaud, 19200);
+
+      // 3. Stored out-of-list rate (4800) survives unrelated login/profile edit (no link opened).
+      await dk.run(store, 'UPDATE managed_gates SET serial_baud = 4800 WHERE phone = $1', [phone]);
+      const exoticEdit = await call('PUT', `/api/gates/${phone}/login`, { boardModel: '1835' });
+      assert.equal(exoticEdit.status, 200, JSON.stringify(exoticEdit.body));
+      assert.equal(must(await dk.getGate(store, phone)).serialBaud, 4800);
+
+      // 4. Explicit unsupported serialBaud is still refused (409 for non-offered, 400 for invalid).
+      assert.equal(
+        (await call('PUT', `/api/gates/${phone}/login`, { serialBaud: 19200 })).status,
+        409,
+      );
+      assert.equal(
+        (await call('PUT', `/api/gates/${phone}/login`, { serialBaud: 4800 })).status,
+        400,
+      );
+
+      // 5. Profile change that newly drops a previously offered rate (rev M @ 19200 -> rev K) is refused (409).
+      await dk.run(
+        store,
+        "UPDATE managed_gates SET board_model = '1833', board_revision = 'M', serial_baud = 19200 WHERE phone = $1",
+        [phone],
+      );
+      const dropRefused = await call('PUT', `/api/gates/${phone}/login`, { boardRevision: 'K' });
+      assert.equal(dropRefused.status, 409, JSON.stringify(dropRefused.body));
+      assert.equal(must(await dk.getGate(store, phone)).boardRevision, 'M');
+
+      // 6. Switching into rs232 with an unsupported rate is refused (409/400).
+      const tcpRes = await call('POST', '/api/gates', {
+        systemFamily: 'series30',
+        masterCode: '1234',
+        gateConfig: {},
+        connType: 'network_tcp',
+        netHost: '192.168.1.50',
+        boardModel: '1833',
+        boardRevision: 'K',
+      });
+      assert.equal(tcpRes.status, 202, JSON.stringify(tcpRes.body));
+      const tcpPhone = String(tcpRes.body.phoneNumber);
+      await verified(store, call, tcpPhone);
+      assert.equal(
+        (
+          await call('PUT', `/api/gates/${tcpPhone}/login`, {
+            connType: 'rs232',
+            serialDevice: '/dev/ttyUSB0',
+            serialBaud: 19200,
+          })
+        ).status,
+        409,
+      );
+      assert.equal(
+        (
+          await call('PUT', `/api/gates/${tcpPhone}/login`, {
+            connType: 'rs232',
+            serialDevice: '/dev/ttyUSB0',
+            serialBaud: 4800,
+          })
+        ).status,
+        400,
+      );
+
+      // 7. Stored NULL serialBaud on local_serial stays NULL in DB on unrelated login/profile edit.
+      const localRes = await call('PUT', `/api/gates/${tcpPhone}/login`, {
+        connType: 'local_serial',
+        serialBaud: 9600,
+      });
+      assert.equal(localRes.status, 200, JSON.stringify(localRes.body));
+      await dk.run(store, 'UPDATE managed_gates SET serial_baud = NULL WHERE phone = $1', [
+        tcpPhone,
+      ]);
+      const localEdit = await call('PUT', `/api/gates/${tcpPhone}/login`, { boardModel: '1835' });
+      assert.equal(localEdit.status, 200, JSON.stringify(localEdit.body));
+      assert.equal(must(await dk.getGate(store, tcpPhone)).serialBaud, undefined);
+      assert.equal(localEdit.body.serialBaud, dk.DEFAULT_SERIAL_BAUD);
+    }),
+);
+
+test(
   'routes: direct-link failures keep their 403/503 status and never show the target to non-admins or job logs',
   { timeout: 60000 },
   () =>

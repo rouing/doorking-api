@@ -1362,7 +1362,7 @@ test(
 );
 
 test(
-  'server: a scheduled send is skipped while a revert has brought back Anti-Pass Back on a board without it',
+  'server: a scheduled send is skipped while a revert has brought back Tracker on a board without it',
   withServer(async ({ store, call, dks }) => {
     const phone = GATE_A.phoneNumber;
     const { cookie, login } = await gateLoginAs(store, call, phone);
@@ -1371,19 +1371,23 @@ test(
     const G = `/api/gates/${phone}`;
     await dk.setPrefs(store, phone, {
       gateConfig: { areaCodes: '255 Area Codes', antiPassBack: 'Y' },
+      tracker: { enabled: true, tracker1: true, tracker2: false },
     });
     assert.strictEqual(
       (
         await call('PUT', `${G}/prefs`, {
           cookie,
-          body: { gateConfig: { areaCodes: '255 Area Codes', antiPassBack: 'N' } },
+          body: {
+            gateConfig: { areaCodes: '255 Area Codes', antiPassBack: 'N' },
+            tracker: { enabled: false },
+          },
         })
       ).status,
       200,
     );
     assert.strictEqual((await login({ boardModel: '1834' })).status, 200);
     const event = must(
-      (await dk.listHistory(store, phone)).find((e) => e.summary === 'Changed Gate configuration'),
+      (await dk.listHistory(store, phone)).find((e) => e.summary.includes('Tracker')),
     );
     assert.strictEqual(
       (await call('POST', `${G}/history/${event.id}/revert`, { cookie, body: {} })).status,
@@ -1392,6 +1396,18 @@ test(
     assert.strictEqual(
       (await call('PUT', `${G}/settings`, { cookie, body: { talkTime: '2:00' } })).status,
       200,
+    );
+    const preview = await call('GET', `${G}/send`, { cookie });
+    assert.strictEqual(preview.status, 200);
+    assert.ok(
+      Array.isArray(preview.body.notes) &&
+        preview.body.notes.some(
+          (n: { scope?: string; code?: string; key?: string }) =>
+            n.scope === 'gateConfig' &&
+            n.code === 'CAPABILITY_UNSUPPORTED' &&
+            n.key === 'antiPassBack',
+        ),
+      JSON.stringify(preview.body.notes),
     );
     const pulled = syntheticGate();
     const board = {
@@ -1424,7 +1440,7 @@ test(
       [finished.lastResult, finished.lastError],
       [
         'done',
-        'Send skipped: The 1834 does not have Anti-Pass Back. If the model is wrong, change it in Gate login.',
+        'Send skipped: The 1834 does not have Tracker expansion. If the model is wrong, change it in Gate login.',
       ],
     );
     assert.notStrictEqual((await call('GET', `${G}/job`, { cookie })).body.what, 'send');
@@ -1495,7 +1511,7 @@ test(
 // The gate's send job, once it has ended.
 
 test(
-  'server: Anti-Pass Back brought back by a History revert on a board without it blocks every send until turned off',
+  'server: Anti-Pass Back brought back by a History revert on a board without it emits a DormantNote instead of blocking send',
   withServer(async ({ store, call, dks }) => {
     const phone = GATE_A.phoneNumber;
     const { cookie, login } = await gateLoginAs(store, call, phone);
@@ -1523,43 +1539,21 @@ test(
       (await call('PUT', `${G}/settings`, { cookie, body: { talkTime: '2:00' } })).status,
       200,
     );
+    const prefsGot = await call('GET', `${G}/prefs`, { cookie });
+    assert.strictEqual(prefsGot.status, 200);
+    const isApbDormant = (notes: unknown): boolean =>
+      Array.isArray(notes) &&
+      notes.some(
+        (n: { scope?: string; code?: string; key?: string }) =>
+          n.scope === 'gateConfig' &&
+          n.code === 'CAPABILITY_UNSUPPORTED' &&
+          n.key === 'antiPassBack',
+      );
+    assert.ok(isApbDormant(prefsGot.body.notes), JSON.stringify(prefsGot.body.notes));
     const preview = await call('GET', `${G}/send`, { cookie });
     assert.strictEqual(preview.status, 200);
-    assert.deepStrictEqual(preview.body.sendBlockers, [
-      {
-        source: 'board_profile',
-        code: 'SEND_BLOCKED_PROFILE',
-        change: {
-          key: 'antiPassBack',
-          label: 'Gate configuration',
-          change: 'changed',
-          fields: [{ field: 'Anti-Pass Back', from: '', to: 'Y' }],
-        },
-        message:
-          'The 1834 does not have Anti-Pass Back. If the model is wrong, change it in Gate login.',
-      },
-    ]);
-    const send = await call('POST', `${G}/send`, { cookie, body: { confirm: true } });
-    assert.deepStrictEqual(
-      [send.status, send.body.error],
-      [
-        409,
-        "These unsent changes need what this gate's board does not have: " +
-          'Gate configuration. The 1834 does not have Anti-Pass Back. If the model is wrong, change it in Gate login. Undo them before sending.',
-      ],
-    );
-    const forced = await call('POST', `${G}/send`, {
-      cookie,
-      body: { confirm: true, forceOverwrite: true },
-    });
-    assert.strictEqual(forced.status, 409);
-    assert.notStrictEqual((await call('GET', `${G}/job`, { cookie })).body.what, 'send');
-
-    assert.strictEqual(
-      (await prefs({ areaCodes: '255 Area Codes', antiPassBack: 'N' })).status,
-      200,
-    );
-    assert.deepStrictEqual((await call('GET', `${G}/send`, { cookie })).body.sendBlockers, []);
+    assert.deepStrictEqual(preview.body.sendBlockers, []);
+    assert.ok(isApbDormant(preview.body.notes), JSON.stringify(preview.body.notes));
     const bufs = await working(store);
     dks.setResidentFiles({
       'names.bin': bufs.names,
@@ -1701,7 +1695,7 @@ test(
 );
 
 test(
-  'server: a send blocked by Anti-Pass Back and Tracker names both, and gives the reason of each',
+  'server: stored Anti-Pass Back Y is dormant (not a send blocker) while Tracker blocks on 1834',
   withServer(async ({ store, call }) => {
     const phone = GATE_A.phoneNumber;
     const { cookie } = await gateLoginAs(store, call, phone);
@@ -1721,21 +1715,32 @@ test(
       boardRevision: null,
       memPlus: null,
     });
+    const preview = await call('GET', `${G}/send`, { cookie });
+    assert.strictEqual(preview.status, 200);
+    assert.ok(
+      Array.isArray(preview.body.notes) &&
+        preview.body.notes.some(
+          (n: { scope?: string; code?: string; key?: string }) =>
+            n.scope === 'gateConfig' &&
+            n.code === 'CAPABILITY_UNSUPPORTED' &&
+            n.key === 'antiPassBack',
+        ),
+      JSON.stringify(preview.body.notes),
+    );
     const send = await call('POST', `${G}/send`, { cookie, body: { confirm: true } });
     assert.deepStrictEqual(
       [send.status, send.body.error],
       [
         409,
         "These unsent changes need what this gate's board does not have: " +
-          'Gate configuration; Tracker. The 1834 does not have Anti-Pass Back. If the model is wrong, change it in Gate login. ' +
-          'The 1834 does not have Tracker expansion. Undo them before sending.',
+          'Tracker. The 1834 does not have Tracker expansion. If the model is wrong, change it in Gate login. Undo them before sending.',
       ],
     );
   }),
 );
 
 test(
-  'server: a send blocked by a resident change and by Anti-Pass Back lists the configuration first, and gives both reasons',
+  'server: a send blocked by a resident change and by Tracker lists the configuration first, and gives both reasons',
   withServer(async ({ store, call }) => {
     const phone = GATE_A.phoneNumber;
     const { cookie } = await gateLoginAs(store, call, phone);
@@ -1744,6 +1749,7 @@ test(
     const G = `/api/gates/${phone}`;
     await dk.setPrefs(store, phone, {
       gateConfig: { areaCodes: '255 Area Codes', antiPassBack: 'Y' },
+      tracker: { enabled: true, tracker1: true, tracker2: false },
     });
     assert.strictEqual(
       (await call('PUT', `${G}/residents/101`, { cookie, body: { cards: ['00508', '00777'] } }))
@@ -1761,8 +1767,8 @@ test(
       [
         409,
         "These unsent changes need what this gate's board does not have: " +
-          'Gate configuration; Resident 101 (Smith, J). The 1834 does not have cards. If the model is wrong, change it in Gate login. ' +
-          'The 1834 does not have Anti-Pass Back. Undo them before sending.',
+          'Tracker; Resident 101 (Smith, J). The 1834 does not have cards. If the model is wrong, change it in Gate login. ' +
+          'The 1834 does not have Tracker expansion. Undo them before sending.',
       ],
     );
   }),

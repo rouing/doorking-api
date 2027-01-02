@@ -13,12 +13,14 @@
  */
 import crypto from 'node:crypto';
 import { addEvent } from '../audit.ts';
+import { decodeGateSettings } from '../gate-settings.ts';
 import { blankSecurityLevel, type BoardBuffers } from '../residents-edit.ts';
 import {
   carryNotes,
   checkPortalConflicts,
   cloudPortalSendBlockers,
   cloudSendBlockers,
+  collectCloudDormancyNotes,
   expectedPortalAfter,
   mergeCardNotes,
   nextBeforeChainTracker,
@@ -90,6 +92,7 @@ import type {
   BoardFiles,
   CloudConflictItem,
   CloudRecoveryAction,
+  DormantNote,
   GateCapabilities,
   GatePrefs,
   JobErrorCode,
@@ -348,6 +351,8 @@ export interface PreparedSendFiles {
   storedFiles: BoardFiles;
   storedBaseFiles: BoardFiles;
   baseMode: AreaCodeMode | null;
+  intendedFiles?: BoardFiles;
+  maskedRelays?: (1 | 2)[];
 }
 
 /** Callback wrapping `gate-cache.ts`'s `prepareSend()`. */
@@ -394,6 +399,7 @@ export interface CloudSendMeta {
   checkGateFirst?: boolean;
   accountFenceUntil?: string;
   clockWarning: boolean;
+  capabilities?: GateCapabilities;
 }
 
 /** Plan returned by `GateTransport.planSend()`. */
@@ -1049,6 +1055,8 @@ async function endOperationBeforeNextCommand(input: {
   alreadyLost?: boolean;
   /** Ignore `CloudOperationStateError` if another worker settled the row first (recovery). */
   ignoreStateError?: boolean;
+  /** Invoked inside `settleZeroWrite` transaction when this operation proves zero portal writes. */
+  retireTrackerZeroSent: ((tx: Store, attemptId: string) => Promise<void>) | undefined;
 }): Promise<EndOperationResult> {
   const {
     store,
@@ -1102,6 +1110,9 @@ async function endOperationBeforeNextCommand(input: {
           expectedStatus,
           evidence: finalEvidence,
           ...(completedObserved ? { applyCompleted: true } : {}),
+          ...(input.retireTrackerZeroSent
+            ? { retireTrackerZeroSent: input.retireTrackerZeroSent }
+            : {}),
         }),
       );
       return { kind: 'settled', operation: op, evidence: finalEvidence };
@@ -1222,6 +1233,7 @@ async function readCardNotesAsync(input: {
   now: () => number;
   onStatus?: (line: string) => void;
   signal?: AbortSignal;
+  retireTrackerZeroSent: ((tx: Store, attemptId: string) => Promise<void>) | undefined;
 }): Promise<CardNotesReadOutcome> {
   const {
     store,
@@ -1267,6 +1279,7 @@ async function readCardNotesAsync(input: {
       phase,
       overrideError,
       alreadyLost,
+      retireTrackerZeroSent: input.retireTrackerZeroSent,
     });
     if (ended.kind !== 'settled') {
       throw new Error('Unexpected pending outcome while ending card-notes read.');
@@ -1653,6 +1666,7 @@ export class DkCloudOverlayTransport implements GateTransport {
         ...(checkGateFirst && { checkGateFirst: true }),
         ...(activeFenceUntil && { accountFenceUntil: activeFenceUntil }),
         clockWarning: true,
+        capabilities: ctx.caps,
       },
     };
   }
@@ -1725,6 +1739,16 @@ export class DkCloudOverlayTransport implements GateTransport {
       deps.decodeWorking(storedFiles, workingMode),
       trackerPrefs(nonBinaryIntent),
     );
+    const intendedNames = plan.intendedFiles?.['names.bin'];
+    const storedNames = storedFiles['names.bin'];
+    const preflightNoteSettings: Readonly<Record<string, string>> =
+      !intendedNames || (storedNames && intendedNames.equals(storedNames))
+        ? workingState.settings
+        : Object.fromEntries(
+            decodeGateSettings(intendedNames)
+              .filter((setting) => !setting.secret)
+              .map((setting) => [setting.key, setting.value]),
+          );
     const onStatus = options.onStatus;
 
     // 1. Persist preflight row + start sidecar preflight (202)
@@ -1806,6 +1830,7 @@ export class DkCloudOverlayTransport implements GateTransport {
         now,
         waitUntilFence: true,
         phase: 'preflight_ready',
+        retireTrackerZeroSent: undefined,
         ...opts,
       });
       if (ended.kind !== 'settled') {
@@ -1905,6 +1930,25 @@ export class DkCloudOverlayTransport implements GateTransport {
           },
         });
         throw mapSidecarError(err, 'CLOUD_STATE_CONFLICT', 'retry', operationId);
+      }
+
+      // Emit preflight notes as soon as the projection is available, before any conflict/refusal throw.
+      const currentPrefs = await runDb(() => getPrefs(store, phone));
+      const { tracker: _currentTracker, ...restPrefs } = currentPrefs;
+      const notePrefs: GatePrefs = nonBinaryIntent
+        ? { ...restPrefs, tracker: { ...nonBinaryIntent } }
+        : restPrefs;
+      const preflightNotes: DormantNote[] = collectCloudDormancyNotes({
+        settings: preflightNoteSettings,
+        portal: preflightProjection,
+        capabilities: cloudMeta.capabilities,
+        prefs: notePrefs,
+      });
+      if (preflightNotes.length > 0) {
+        options.onNotes?.(preflightNotes);
+        for (const note of preflightNotes) {
+          onStatus?.(note.message);
+        }
       }
 
       // 2. Active send slots, Tracker target, conflict check, and ordered step planning (0 writes)
@@ -2035,6 +2079,7 @@ export class DkCloudOverlayTransport implements GateTransport {
           now,
           onStatus,
           signal: options.signal,
+          retireTrackerZeroSent: undefined,
         });
         if (noteOutcome.kind !== 'done') {
           handedOff = true;
@@ -2103,6 +2148,7 @@ export class DkCloudOverlayTransport implements GateTransport {
           baseMode,
           workingMode,
           nonBinaryIntent: storedTrackerIntent,
+          maskedRelays: plan.maskedRelays,
           stepPlan: planned.steps,
           carriedNotes,
           beforeChainTracker,
@@ -2112,20 +2158,26 @@ export class DkCloudOverlayTransport implements GateTransport {
             reason: forceOverwrite ? 'pre_overwrite' : 'pre_apply',
             projection: mergedPreflight,
           },
-          onCommit: forceOverwrite
-            ? async (tx, snapshot) => {
-                const clockNote = ' (full send; sets the gate clock)';
-                await addEvent(tx, phone, {
-                  user: actor,
-                  action: 'send',
-                  what: 'send',
-                  summary: `Overwrite chosen (DK Cloud): snapshot #${snapshot.id}${clockNote}`,
-                  forceOverwrite: true,
-                  snapshotId: snapshot.id,
-                  transferMode: planned.transferMode,
-                });
-              }
-            : undefined,
+          onCommit:
+            forceOverwrite || options.markTrackerZeroSent
+              ? async (tx, snapshot) => {
+                  if (forceOverwrite) {
+                    const clockNote = ' (full send; sets the gate clock)';
+                    await addEvent(tx, phone, {
+                      user: actor,
+                      action: 'send',
+                      what: 'send',
+                      summary: `Overwrite chosen (DK Cloud): snapshot #${snapshot.id}${clockNote}`,
+                      forceOverwrite: true,
+                      snapshotId: snapshot.id,
+                      transferMode: planned.transferMode,
+                    });
+                  }
+                  if (options.markTrackerZeroSent) {
+                    await options.markTrackerZeroSent(tx, operationId);
+                  }
+                }
+              : undefined,
         }),
       );
       session.setStatus('applying');
@@ -2185,6 +2237,7 @@ export class DkCloudOverlayTransport implements GateTransport {
           state: applyOutcome.state,
           phase: 'applied',
           confirmedEvidence,
+          retireTrackerZeroSent: options.retireTrackerZeroSent,
         });
         if (ended.kind !== 'settled') {
           throw new Error('Unexpected pending outcome while ending apply.');
@@ -2217,6 +2270,9 @@ export class DkCloudOverlayTransport implements GateTransport {
             expectedStatus: 'applying',
             evidence: persistedEvidence,
             ...(session.snapshot().applyCompletedObserved ? { applyCompleted: true } : {}),
+            ...(options.retireTrackerZeroSent
+              ? { retireTrackerZeroSent: options.retireTrackerZeroSent }
+              : {}),
           }),
         );
         handedOff = true;
@@ -2234,6 +2290,24 @@ export class DkCloudOverlayTransport implements GateTransport {
                 appliedSteps.length > 0 ? 'post_apply' : 'preflight',
               )
             : null;
+        const trackerZeroRelays = planned.steps
+          .filter((s) => s.kind === 'update_relays')
+          .flatMap((s) => s.relays)
+          .filter(
+            (r): r is { index: 1 | 2; time: string } =>
+              (r.index === 1 || r.index === 2) &&
+              r.time === '00' &&
+              Boolean(trackerTarget?.enabled) &&
+              (r.index === 1
+                ? trackerTarget?.tracker1 === true && (baseState.settings.relay1Time ?? '0') !== '0'
+                : trackerTarget?.tracker2 === true &&
+                  (baseState.settings.relay2Time ?? '0') !== '0'),
+          )
+          .map((r) => r.index);
+        const trackerZeroNote =
+          trackerZeroRelays.length > 0
+            ? ` Tracker forces Relay ${[...new Set(trackerZeroRelays)].sort().join('/')} strike time to 0; turn Tracker off in settings or save 0 on the DoorKing website.`
+            : '';
         const rawConflicts = sanitizeConflicts(applyEvidence.errorDetail?.conflicts);
         const conflicts = panelMessages ? [] : rawConflicts;
         const recovery: CloudRecoveryAction = panelMessages
@@ -2260,7 +2334,7 @@ export class DkCloudOverlayTransport implements GateTransport {
               ? 'DK Cloud sidecar lost contact during apply. Retry to reconcile the portal.'
               : applyEvidence.phase === 'cancelled'
                 ? 'DK Cloud send was cancelled after portal changes were applied. Retry to reconcile.'
-                : 'DK Cloud applied only part of the changes before failing. Retry to reconcile.'),
+                : `DK Cloud applied only part of the changes before failing. Retry to reconcile.${trackerZeroNote}`),
           zeroWriteMessage: (() => {
             if (panelMessages) return panelMessages.message;
             if (statsMessages) return statsMessages.message;
@@ -2272,12 +2346,12 @@ export class DkCloudOverlayTransport implements GateTransport {
             ) {
               return 'DK Cloud cannot complete this change yet because a required portal check is not verified. No changes were sent or saved in DK Cloud.';
             }
-            return (
+            const baseZeroMsg =
               applyOutcome.state?.error?.message ??
               (applyEvidence.kind === 'authoritative' && applyEvidence.phase === 'cancelled'
                 ? 'DK Cloud send was cancelled before any portal changes were made.'
-                : 'DK Cloud apply failed before any portal write.')
-            );
+                : 'DK Cloud apply failed before any portal write.');
+            return `${baseZeroMsg}${trackerZeroNote}`;
           })(),
         });
       }
@@ -2327,6 +2401,7 @@ export class DkCloudOverlayTransport implements GateTransport {
           now,
           onStatus,
           signal: options.signal,
+          retireTrackerZeroSent: options.retireTrackerZeroSent,
         });
         if (postOutcome.kind !== 'done') {
           handedOff = true;
@@ -2398,13 +2473,29 @@ export class DkCloudOverlayTransport implements GateTransport {
             conflicts,
           },
         });
+        const forcedZeroConflictRelays: number[] = [];
+        for (const r of [1, 2] as const) {
+          const locked =
+            Boolean(trackerTarget?.enabled) &&
+            (r === 1 ? trackerTarget?.tracker1 === true : trackerTarget?.tracker2 === true);
+          const key = `relay${r}Time`;
+          if (
+            locked &&
+            (baseState.settings[key] ?? '0') !== '0' &&
+            conflicts.some((c) => c.kind === 'setting' && c.fields.includes(key))
+          ) {
+            forcedZeroConflictRelays.push(r);
+          }
+        }
+        const trackerZeroSuffix =
+          forcedZeroConflictRelays.length > 0
+            ? ` Tracker forces Relay ${forcedZeroConflictRelays.join('/')} strike time to 0; turn Tracker off in settings or save 0 on the DoorKing website.`
+            : '';
         throw nonVerifiedError(settled, {
           operationId,
           conflicts,
-          partialMessage:
-            'DK Cloud portal did not match the prepared changes after apply. Transmit was stopped.',
-          zeroWriteMessage:
-            'DK Cloud portal did not match the prepared changes. Transmit was stopped before any portal write.',
+          partialMessage: `DK Cloud portal did not match the prepared changes after apply. Transmit was stopped.${trackerZeroSuffix}`,
+          zeroWriteMessage: `DK Cloud portal did not match the prepared changes. Transmit was stopped before any portal write.${trackerZeroSuffix}`,
         });
       }
 
@@ -2423,6 +2514,9 @@ export class DkCloudOverlayTransport implements GateTransport {
           expectedStatus: 'applying',
           evidence: session.mergeEvidence(applyEvidence),
           transmitFenceUntil: transmitDeadlines.accountFenceUntil,
+          ...(options.retireTrackerZeroSent
+            ? { retireTrackerZeroSent: options.retireTrackerZeroSent }
+            : {}),
         }),
       );
       session.setStatus('transmit_pending');
@@ -2484,6 +2578,9 @@ export class DkCloudOverlayTransport implements GateTransport {
           operationId,
           expectedStatus: session.status(),
           evidence: txEvidence,
+          ...(options.retireTrackerZeroSent
+            ? { retireTrackerZeroSent: options.retireTrackerZeroSent }
+            : {}),
         }),
       );
       const accepted = hasAcceptanceEvidence(transmitOutcome.state) || matchedSessionLog;
@@ -2573,6 +2670,8 @@ export class DkCloudOverlayTransport implements GateTransport {
               now,
               waitUntilFence: true,
               phase: curStatus === 'preflight' ? 'preflight_ready' : 'applied',
+              retireTrackerZeroSent:
+                curStatus === 'applying' ? options.retireTrackerZeroSent : undefined,
             });
           } catch (cleanupErr) {
             // Settlement hit a DB error: log it, still cancel sidecar, and let the original error propagate.
@@ -2616,6 +2715,8 @@ export interface RecoverCloudOperationInput {
   pollIntervalMs?: number;
   /** Runs a SOAP residents pull + round-trip check when recovering `verifying` (needs no sidecar). */
   verifyWithSoapPull: (operation: CloudOperationRecord) => Promise<void>;
+  /** Retires `zeroSentN` markers owned by `attemptId` inside the `settleZeroWrite` transaction. */
+  retireTrackerZeroSent: (tx: Store, attemptId: string) => Promise<void>;
 }
 
 async function settleRecovery(
@@ -2623,6 +2724,7 @@ async function settleRecovery(
   opId: string,
   expectedStatus: 'preflight' | 'applying' | 'transmit_pending' | 'transmitting',
   evidence: CloudEvidence,
+  retireTrackerZeroSent: (tx: Store, attemptId: string) => Promise<void>,
   applyCompleted?: boolean,
 ): Promise<CloudOperationRecord | null> {
   try {
@@ -2630,6 +2732,7 @@ async function settleRecovery(
       operationId: opId,
       expectedStatus,
       evidence,
+      retireTrackerZeroSent,
       ...(applyCompleted ? { applyCompleted: true } : {}),
     });
   } catch (err) {
@@ -2772,6 +2875,7 @@ export async function recoverCloudOperation(
       phase: activeStatus === 'preflight' ? 'preflight_ready' : 'applied',
       confirmedEvidence: recoveryEvidence,
       ignoreStateError: true,
+      retireTrackerZeroSent: input.retireTrackerZeroSent,
     });
     return ended.operation;
   }
@@ -2781,6 +2885,7 @@ export async function recoverCloudOperation(
     opId,
     activeStatus,
     recoveryEvidence,
+    input.retireTrackerZeroSent,
     recoveryCompleted,
   );
   if (settled?.status === 'verifying') {

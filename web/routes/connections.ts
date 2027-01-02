@@ -97,6 +97,7 @@ export function connectionsRoutes(modules: Modules): Route[] {
         sendBlockers: rawSendBlockers,
         changes: rawChanges,
         diffHash,
+        notes: preparedNotes,
         cloud,
       } = await prepareGateSend(gate, { preview: true });
       let sendBlockers = rawSendBlockers;
@@ -121,6 +122,8 @@ export function connectionsRoutes(modules: Modules): Route[] {
       const changes = appendTrackerPreviewRow(rawChanges, cloud);
       const bridgeUnsafeSection =
         connType === 'serial_bridge' ? scanBridgeFilesForTrigger(files) : null;
+      // prepareGateSend already includes board and prefs dormancy notes; notes[] stays outside diffHash.
+      const notes = preparedNotes ?? [];
       return [
         200,
         {
@@ -129,6 +132,7 @@ export function connectionsRoutes(modules: Modules): Route[] {
           changes,
           sendBlockers,
           diffHash,
+          notes,
           portalReconcilePending: cloud?.portalReconcilePending ?? false,
           nonBinaryPending: cloud?.nonBinaryPending ?? false,
           ...(cloud?.checkGateFirst && { checkGateFirst: true }),

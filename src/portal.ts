@@ -258,13 +258,13 @@ const fromLoginAuditRow = (row: LoginAuditRow): LoginAuditEntry => ({
 });
 
 /**
- * Normalizes gate `residentPortal` preferences with safe family-aware bounds. A `buzzRelays` list that is present is
- * kept as filtered, also when that leaves it empty.
+ * Normalizes gate `residentPortal` preferences with safe family-aware bounds. An explicit `buzzRelays` list is
+ * range-checked (`0..maxRelay`), deduplicated, and sorted without stripping relays absent from `openable`
+ * (use-time filtering still governs which relays can be pulsed).
  *
  * @param raw - The stored or submitted preferences.
  * @param [systemFamily] - The gate's family (bounds the relay numbers).
- * @param [openable] - The gate's openable relays: given, a listed relay that is not openable is dropped, and a missing
- * list becomes the first openable relay (none when there is none).
+ * @param [openable] - The gate's openable relays: when `buzzRelays` is omitted, defaults to the first openable relay.
  * @returns The normalized preferences.
  */
 export function normalizeResidentPortalPrefs(
@@ -274,10 +274,14 @@ export function normalizeResidentPortalPrefs(
 ): ResidentPortalPrefs {
   const input = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
   const maxRelay = maxRelaysForFamily(systemFamily) - 1;
-  const offered = (n: number) =>
-    Number.isInteger(n) && n >= 0 && n <= maxRelay && (!openable || openable.includes(n));
   const relays = Array.isArray(input.buzzRelays)
-    ? [...new Set(input.buzzRelays.map(Number).filter(offered))].sort((a, b) => a - b)
+    ? [
+        ...new Set(
+          input.buzzRelays
+            .map(Number)
+            .filter((n) => Number.isInteger(n) && n >= 0 && n <= maxRelay),
+        ),
+      ].sort((a, b) => a - b)
     : openable
       ? openable.slice(0, 1)
       : DEFAULT_RESIDENT_PORTAL_PREFS.buzzRelays;

@@ -285,7 +285,13 @@ export function createLocalSync(
         createdAt: now,
         expiresAt: Math.min(now + ttlMs, hardDeadline),
         hardDeadline,
-        ...(preparedSend && { preparedSend, cutoff: preparedSend.preparedAt }),
+        ...(preparedSend && {
+          preparedSend: {
+            ...preparedSend,
+            maskedRelays: preparedSend.maskedRelays ?? [],
+          },
+          cutoff: preparedSend.preparedAt,
+        }),
       };
       const job: JobState = {
         id: crypto.randomUUID(),
@@ -332,6 +338,16 @@ export function createLocalSync(
         .info`Gate ${gate.phoneNumber}: started local RS-232 ${what} lease by ${session.user}`;
       emitJobAndStatus(gate);
       if (forceOverwrite) await recordForceOverwrite(gate, tag);
+      if (what === 'send' && preparedSend?.maskedRelays?.length) {
+        try {
+          await dk.markTrackerZeroSent(store, gate.phoneNumber, preparedSend.maskedRelays, leaseId);
+        } catch (err) {
+          await clearLeaseTimer(gate.phoneNumber, 'cancelled');
+          jobs.delete(gate.phoneNumber);
+          emitJobAndStatus(gate);
+          throw err;
+        }
+      }
       return {
         leaseId,
         what,
@@ -557,6 +573,7 @@ export function createLocalSync(
         throw dk.httpError('Missing send verification data.', 409);
       const files = residentsFiles;
       const prepared = lease.preparedSend;
+      const sendNotes = prepared.notes;
       const cutoff = lease.cutoff ?? prepared.preparedAt;
       log(
         `Changed blocks: ${Object.entries(prepared.changedBlocks)
@@ -627,6 +644,7 @@ export function createLocalSync(
             summary: 'Send to gate failed',
             result: 'failed',
             error: mismatchError,
+            ...(sendNotes?.length && { notes: sendNotes }),
           })
           .catch(logged('server', 'History not saved'));
         return [
@@ -648,6 +666,7 @@ export function createLocalSync(
         prepared.mode,
         cutoff,
         log,
+        prepared.maskedRelays,
       );
       await clearLeaseTimer(gate.phoneNumber, 'done');
       job.state = 'done';
@@ -684,6 +703,7 @@ export function createLocalSync(
           summary,
           result: 'done',
           details,
+          ...(sendNotes?.length && { notes: sendNotes }),
         })
         .catch(logged('server', 'History not saved'));
       return [
@@ -730,6 +750,7 @@ export function createLocalSync(
           'gateFailures',
         ).catch(logged('email', 'Gate alert not sent'));
       }
+      const failedSendNotes = lease.what === 'send' ? lease.preparedSend?.notes : undefined;
       await dk
         .addEvent(store, gate.phoneNumber, {
           user: gate.actor,
@@ -738,6 +759,7 @@ export function createLocalSync(
           summary,
           result: 'failed',
           error: safeMsg,
+          ...(failedSendNotes?.length && { notes: failedSendNotes }),
         })
         .catch(logged('server', 'History not saved'));
       throw err;
@@ -890,6 +912,7 @@ export function createLocalSync(
         job.finishedAt = new Date();
         delete job.lease;
         emitJobAndStatus(gate);
+        const abortSendNotes = lease.what === 'send' ? lease.preparedSend?.notes : undefined;
         await dk
           .addEvent(store, gate.phoneNumber, {
             user: gate.actor,
@@ -898,6 +921,7 @@ export function createLocalSync(
             summary: baseSummary,
             result: 'failed',
             error: errorText,
+            ...(abortSendNotes?.length && { notes: abortSendNotes }),
           })
           .catch(logged('server', 'History not saved'));
         if (sendInDanger) {

@@ -3,6 +3,7 @@
  *
  * Gate pulls, sends, verification, round-trip recording, and job progress reporting.
  */
+import crypto from 'node:crypto';
 import * as dk from '../../index.ts';
 import {
   clearBoardWaitingForUser,
@@ -30,7 +31,6 @@ import {
   type PhoneQueueHold,
   type PullSteps,
 } from '../context.ts';
-import { antiPassBackOn } from '../editing.ts';
 import { logger } from '../../src/logging.ts';
 import type { AccountHold, LockManager } from './lock-manager.ts';
 import type { JobsDeps, TransfersCore } from './transfers-core.ts';
@@ -39,6 +39,7 @@ import {
   OUT_OF_BAND_NOTICE,
   SEND_PREVIEW_CHANGED_CODE,
   SEND_PREVIEW_CHANGED_MESSAGE,
+  collectSendDormancyNotes,
   computeSendDiffHash,
   namesInWireShape,
   normalizeSessionConfig,
@@ -407,14 +408,19 @@ export function createPullSend(deps: JobsDeps, connections: LockManager, core: T
     gate: Gate,
     files: dk.BoardFiles,
     mode: dk.AreaCodeMode | null,
-    sent: Pick<PreparedSend, 'storedFiles' | 'mode'>,
+    sent: Pick<PreparedSend, 'storedFiles' | 'mode' | 'maskedRelays'>,
     differentBlocks: Awaited<ReturnType<typeof dk.verifySend>>['differentBlocks'],
     log: (line: string) => void,
   ): Promise<string> {
     const head = `Check pull differs from what was sent: ${JSON.stringify(differentBlocks)}.`;
     const result = await applyResidentsPull(gate, files, mode, log, {
       outOfBandNotice: false,
-      sent: { files: sent.storedFiles, mode: sent.mode, verified: false },
+      sent: {
+        files: sent.storedFiles,
+        mode: sent.mode,
+        verified: false,
+        ...(sent.maskedRelays?.length && { maskedRelays: sent.maskedRelays }),
+      },
     });
     if (result.outcome !== 'dropped' || !result.dropped)
       return `${head} What the gate doesn't hold is still unsent.`;
@@ -612,10 +618,19 @@ export function createPullSend(deps: JobsDeps, connections: LockManager, core: T
     sentMode: dk.AreaCodeMode | null,
     cutoff: Date,
     log: (line: string) => void,
+    maskedRelays?: readonly dk.TrackerMaskedRelay[],
   ): Promise<(dk.PullResult & { status: dk.CacheStatus }) | null> {
     const beforeCache = await dk.readCacheFiles(store, gate.phoneNumber).catch(() => null);
     const later = await serial(gate.phoneNumber, () =>
-      dk.acceptSentPull(store, gate.phoneNumber, files, mode, storedFiles, sentMode),
+      dk.acceptSentPull(
+        store,
+        gate.phoneNumber,
+        files,
+        mode,
+        storedFiles,
+        sentMode,
+        maskedRelays?.length ? { maskedRelays } : undefined,
+      ),
     );
     await dk
       .markRerollsSynced(store, gate.phoneNumber, cutoff)
@@ -820,6 +835,7 @@ export function createPullSend(deps: JobsDeps, connections: LockManager, core: T
             resolvedMode,
             frozenWorkingFiles,
             frozenWorkingMode,
+            targetOp.maskedRelays.length ? { maskedRelays: targetOp.maskedRelays } : undefined,
           );
           await dk.markRerollsSynced(tx, targetOp.phone, targetOp.preparedAt);
           return accepted;
@@ -1032,7 +1048,7 @@ export function createPullSend(deps: JobsDeps, connections: LockManager, core: T
           const caps = capsOf(liveGate);
           const transport = dk.isClientConnType(liveGate.connType) ? null : transportFor(liveGate);
           const prefs = await dk.getPrefs(tx, liveGate.phoneNumber);
-          const sessionConfig = normalizeSessionConfig(liveGate, prefs, defaults);
+          const sessionConfig = normalizeSessionConfig(liveGate, prefs, defaults, caps);
           const prepared: dk.TransportSendPlan = transport?.planSend
             ? await transport.planSend({
                 store: tx,
@@ -1089,14 +1105,6 @@ export function createPullSend(deps: JobsDeps, connections: LockManager, core: T
           };
           if (triad) {
             const baseCaps = baseCapsOf(liveGate);
-            if (baseCaps.supportsApb && !caps.supportsApb && antiPassBackOn(prefs.gateConfig)) {
-              pushConfigBlocker('supportsApb', {
-                key: 'antiPassBack',
-                label: 'Gate configuration',
-                change: 'changed',
-                fields: [{ field: 'Anti-Pass Back', from: '', to: 'Y' }],
-              });
-            }
             if (baseCaps.supportsTracker && !caps.supportsTracker && prefs.tracker?.enabled) {
               pushConfigBlocker('supportsTracker', {
                 key: 'tracker',
@@ -1161,9 +1169,21 @@ export function createPullSend(deps: JobsDeps, connections: LockManager, core: T
               code,
             );
           }
+          const intendedFiles = prepared.intendedFiles ?? storedFiles;
+          const maskedRelays: dk.TrackerMaskedRelay[] = prepared.maskedRelays ?? [];
+          const notes = collectSendDormancyNotes({
+            systemFamily: liveGate.systemFamily,
+            adapter,
+            intendedFiles,
+            baseFiles: storedBaseFiles,
+            caps,
+            prefs,
+          });
           const counts = adapter.directory.soapResidentCounts?.(storedFiles, mode) ?? [0, 0];
           return {
             ...prepared,
+            intendedFiles,
+            maskedRelays,
             connType: liveGate.connType,
             counts,
             preparedAt,
@@ -1171,6 +1191,7 @@ export function createPullSend(deps: JobsDeps, connections: LockManager, core: T
             changes,
             sessionConfig,
             diffHash,
+            ...(notes.length > 0 && { notes }),
             ...(prepared.cloud && { cloud: prepared.cloud }),
           };
         },
@@ -1234,6 +1255,7 @@ export function createPullSend(deps: JobsDeps, connections: LockManager, core: T
         let activePrepared = prepared;
         const confirmedDiffHash = prepared.diffHash;
         const isCloudSend = Boolean(activePrepared.cloud);
+        const attemptId = crypto.randomUUID();
         let settleUnknownOperation: dk.PushOptions['settleUnknownOperation'];
         if (isCloudSend) {
           const entrySystemId = activePrepared.cloud?.entrySystemId ?? '';
@@ -1422,6 +1444,10 @@ export function createPullSend(deps: JobsDeps, connections: LockManager, core: T
         const baseNames = caps.supportsDownloadStamps
           ? (activePrepared.storedBaseFiles['names.bin'] ?? null)
           : null;
+        const maskedRelays = activePrepared.maskedRelays ?? [];
+        if (!isCloudSend && maskedRelays.length) {
+          await dk.markTrackerZeroSent(store, gate.phoneNumber, maskedRelays, attemptId);
+        }
         // Clear the pre-push default before entering push() so untyped errors after writes begin
         // never falsely claim stoppedBeforeSend; explicit preflight and zero-write exits restore it.
         owner.setSendResult?.(undefined);
@@ -1429,6 +1455,7 @@ export function createPullSend(deps: JobsDeps, connections: LockManager, core: T
           files: activePrepared.files,
           maps: activePrepared.maps,
           onStatus: log,
+          onNotes: (notes) => owner.addNotes?.(notes),
           oldSendStamp: baseNames ? dk.oldSendStamp(baseNames) : '',
           expectedStamps: baseNames && !forceOverwrite ? dk.readDownloadStamps(baseNames) : null,
           ...(isCloudSend && {
@@ -1439,6 +1466,10 @@ export function createPullSend(deps: JobsDeps, connections: LockManager, core: T
             signal: owner.signal,
             plan: activePrepared,
             ...(settleUnknownOperation && { settleUnknownOperation }),
+            markTrackerZeroSent: (tx, opId) =>
+              dk.markTrackerZeroSent(tx, gate.phoneNumber, maskedRelays, opId),
+            retireTrackerZeroSent: (tx, opId) =>
+              dk.retireTrackerZeroSent(tx, gate.phoneNumber, opId),
           }),
         });
         log(
@@ -1541,7 +1572,14 @@ export function createPullSend(deps: JobsDeps, connections: LockManager, core: T
         );
         if (!check.matches)
           throw new Error(
-            await applyFailedCheckPull(gate, files, mode, prepared, check.differentBlocks, log),
+            await applyFailedCheckPull(
+              gate,
+              files,
+              mode,
+              activePrepared,
+              check.differentBlocks,
+              log,
+            ),
           );
         await handleSendVerified(
           gate,
@@ -1551,11 +1589,13 @@ export function createPullSend(deps: JobsDeps, connections: LockManager, core: T
           activePrepared.mode,
           cutoff,
           log,
+          activePrepared.maskedRelays,
         );
         return undefined;
       },
       {
         ...info,
+        ...(prepared.notes?.length && { notes: prepared.notes }),
         ...(prepared.cloud && { initialSendResult: 'stoppedBeforeSend' as const }),
         details: Object.entries(prepared.changedBlocks)
           .filter(([, b]) => b.length)

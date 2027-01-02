@@ -10,13 +10,14 @@ import net from 'node:net';
 import ipaddr from 'ipaddr.js';
 import nodemailer from 'nodemailer';
 import { getGateLogoByPhone } from './branding.ts';
-import { decrypt, encrypt, one, phoneDigits, run, type Store } from './db.ts';
+import { decrypt, encrypt, one, phoneDigits, run, transaction, type Store } from './db.ts';
 import { renderHtmlEmail, type EmailAttachment, type Mailer } from './email.ts';
 import { httpError } from './errors.ts';
 import { isBlockedIp } from './net-safety.ts';
 import { checkEmail } from './users.ts';
 import { isValidDnsLabel } from './text.ts';
 import type {
+  DormantNote,
   GateEmailMode,
   GateEmailSettingsInfo,
   GateEmailTestResult,
@@ -474,17 +475,34 @@ function rowToPublicInfo(
       updatedAt: null,
       platformEmailEnabled,
       platformFromAddress,
+      notes: [],
     };
   }
   const mode: GateEmailMode = row.mode === 'smtp' ? 'smtp' : 'default';
   const security: GateSmtpSecurity =
     row.smtp_security === 'smtps' || row.smtp_security === 'auto' ? row.smtp_security : 'starttls';
+  const hasStoredSmtp = Boolean(
+    row.smtp_host || row.from_address || row.smtp_user || row.smtp_password,
+  );
+  const notes: DormantNote[] =
+    mode === 'default' && hasStoredSmtp
+      ? [
+          {
+            scope: 'email',
+            code: 'MODE_INACTIVE',
+            key: 'smtp',
+            label: 'Custom SMTP',
+            message:
+              'Saved custom SMTP settings are paused while Platform default is active. Use Reset to remove them.',
+          },
+        ]
+      : [];
   return {
     mode,
     fromName: row.from_name || '',
     replyTo: row.reply_to || '',
     smtp:
-      mode === 'smtp'
+      mode === 'smtp' || hasStoredSmtp
         ? {
             host: row.smtp_host || '',
             port: Number(row.smtp_port) || 587,
@@ -499,6 +517,7 @@ function rowToPublicInfo(
     updatedAt: isoOrNull(row.updated_at),
     platformEmailEnabled,
     platformFromAddress,
+    notes,
   };
 }
 
@@ -655,25 +674,17 @@ export async function upsertGateEmailSettings(
 
   const replyTo = validateSingleEmail(body.replyTo, 'Reply-To address', false);
 
-  const existing = await one<GateEmailRow>(
-    store,
-    `SELECT phone, mode, from_name, reply_to, smtp_host, smtp_port, smtp_security,
-            smtp_user, smtp_password, from_address, tested_at, updated_by, updated_at
-     FROM gate_email_settings WHERE phone = $1`,
-    [phoneKey],
-  );
+  // Validate SMTP fields and resolve DNS before opening the database transaction.
+  let parsedSmtp: {
+    host: string;
+    port: number;
+    security: GateSmtpSecurity;
+    fromAddress: string;
+    username: string;
+    rawPassword: string;
+  } | null = null;
 
-  let smtpHost = '';
-  let smtpPort = 587;
-  let smtpSecurity: GateSmtpSecurity = 'starttls';
-  let smtpUser = '';
-  let smtpPassword = '';
-  let fromAddress = '';
-  let nextTestedAt: string | null;
-
-  if (mode === 'default') {
-    nextTestedAt = existing && existing.mode === 'default' ? isoOrNull(existing.tested_at) : null;
-  } else {
+  if (mode === 'smtp') {
     if (!body.smtp || typeof body.smtp !== 'object' || Array.isArray(body.smtp)) {
       throw httpError('smtp configuration object is required when mode is "smtp"', 400);
     }
@@ -682,7 +693,6 @@ export async function upsertGateEmailSettings(
     if (typeof smtp.host !== 'string') throw httpError('SMTP host is required', 400);
     assertNoHeaderInjection(smtp.host, 'SMTP host');
     const resolved = await resolveSafeSmtpHost(smtp.host, opts);
-    smtpHost = resolved.originalHost;
 
     if (
       typeof smtp.port !== 'number' ||
@@ -691,7 +701,6 @@ export async function upsertGateEmailSettings(
     ) {
       throw httpError('SMTP port must be one of: 25, 465, 587, 2525', 400);
     }
-    smtpPort = smtp.port;
 
     if (
       typeof smtp.security !== 'string' ||
@@ -699,15 +708,15 @@ export async function upsertGateEmailSettings(
     ) {
       throw httpError('SMTP security must be "smtps", "starttls", or "auto"', 400);
     }
-    smtpSecurity = smtp.security as GateSmtpSecurity;
 
-    fromAddress = validateSingleEmail(smtp.fromAddress, 'SMTP From address', true);
+    const fromAddress = validateSingleEmail(smtp.fromAddress, 'SMTP From address', true);
 
+    let username = '';
     if (smtp.username !== undefined && smtp.username !== null) {
       if (typeof smtp.username !== 'string') throw httpError('SMTP username must be a string', 400);
       assertNoControlChars(smtp.username, 'SMTP username');
-      smtpUser = smtp.username.trim();
-      if (smtpUser.length > MAX_SMTP_USER_LEN) {
+      username = smtp.username.trim();
+      if (username.length > MAX_SMTP_USER_LEN) {
         throw httpError(`SMTP username must be at most ${MAX_SMTP_USER_LEN} characters`, 400);
       }
     }
@@ -722,84 +731,139 @@ export async function upsertGateEmailSettings(
       rawPassword = smtp.password;
     }
 
-    let passwordChanged: boolean;
-    if (!smtpUser) {
-      // Unauthenticated relay: clear any previously saved password.
-      smtpPassword = '';
-      passwordChanged = Boolean(existing?.smtp_password);
-    } else if (rawPassword.length > 0) {
-      smtpPassword = encrypt(store, rawPassword);
-      passwordChanged = true;
-    } else {
-      // Anti-exfiltration rule: only reuse the stored encrypted password when host, port, security, AND username are unchanged.
-      const canPreserve = Boolean(
-        existing &&
-        existing.mode === 'smtp' &&
-        existing.smtp_password &&
-        existing.smtp_host === smtpHost &&
-        Number(existing.smtp_port) === smtpPort &&
-        existing.smtp_security === smtpSecurity &&
-        existing.smtp_user === smtpUser,
-      );
-      if (!canPreserve) {
-        throw httpError(
-          'Enter the SMTP password when setting up or changing the SMTP host, port, security mode, or username.',
-          400,
-        );
-      }
-      if (!existing) throw httpError('Existing SMTP settings not found.', 409);
-      smtpPassword = existing.smtp_password;
-      passwordChanged = false;
-    }
-
-    const transportChanged =
-      !existing ||
-      existing.mode !== 'smtp' ||
-      existing.smtp_host !== smtpHost ||
-      Number(existing.smtp_port) !== smtpPort ||
-      existing.smtp_security !== smtpSecurity ||
-      existing.smtp_user !== smtpUser ||
-      passwordChanged ||
-      existing.from_address !== fromAddress;
-    nextTestedAt = transportChanged ? null : isoOrNull(existing.tested_at);
+    parsedSmtp = {
+      host: resolved.originalHost,
+      port: smtp.port,
+      security: smtp.security as GateSmtpSecurity,
+      fromAddress,
+      username,
+      rawPassword,
+    };
   }
 
-  await run(
-    store,
-    `INSERT INTO gate_email_settings (
-       phone, mode, from_name, reply_to, smtp_host, smtp_port, smtp_security,
-       smtp_user, smtp_password, from_address, tested_at, updated_by, updated_at
-     ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, now())
-     ON CONFLICT (phone) DO UPDATE SET
-       mode = EXCLUDED.mode,
-       from_name = EXCLUDED.from_name,
-       reply_to = EXCLUDED.reply_to,
-       smtp_host = EXCLUDED.smtp_host,
-       smtp_port = EXCLUDED.smtp_port,
-       smtp_security = EXCLUDED.smtp_security,
-       smtp_user = EXCLUDED.smtp_user,
-       smtp_password = EXCLUDED.smtp_password,
-       from_address = EXCLUDED.from_address,
-       tested_at = EXCLUDED.tested_at,
-       updated_by = EXCLUDED.updated_by,
-       updated_at = now()`,
-    [
-      phoneKey,
-      mode,
-      fromName,
-      replyTo,
-      smtpHost,
-      smtpPort,
-      smtpSecurity,
-      smtpUser,
-      smtpPassword,
-      fromAddress,
-      nextTestedAt,
-      updatedBy,
-    ],
-  );
+  return transaction(store, async (tx) => {
+    const parent = await one<{ ok: number }>(
+      tx,
+      'SELECT 1 AS ok FROM managed_gates WHERE phone = $1 FOR UPDATE',
+      [phoneKey],
+    );
+    if (!parent) throw httpError('Gate not found', 404);
 
-  return getGateEmailSettings(store, phoneKey, platformCtx);
+    const existing = await one<GateEmailRow>(
+      tx,
+      `SELECT phone, mode, from_name, reply_to, smtp_host, smtp_port, smtp_security,
+              smtp_user, smtp_password, from_address, tested_at, updated_by, updated_at
+       FROM gate_email_settings WHERE phone = $1`,
+      [phoneKey],
+    );
+
+    let smtpHost = '';
+    let smtpPort = 587;
+    let smtpSecurity: GateSmtpSecurity = 'starttls';
+    let smtpUser = '';
+    let smtpPassword = '';
+    let fromAddress = '';
+    let nextTestedAt: string | null;
+
+    if (!parsedSmtp) {
+      if (existing) {
+        // Preserve paused custom SMTP columns until explicit Reset (DELETE /email).
+        smtpHost = existing.smtp_host || '';
+        smtpPort = Number(existing.smtp_port) || 587;
+        smtpSecurity =
+          existing.smtp_security === 'smtps' || existing.smtp_security === 'auto'
+            ? existing.smtp_security
+            : 'starttls';
+        smtpUser = existing.smtp_user || '';
+        smtpPassword = existing.smtp_password || '';
+        fromAddress = existing.from_address || '';
+      }
+      nextTestedAt = existing && existing.mode === 'default' ? isoOrNull(existing.tested_at) : null;
+    } else {
+      smtpHost = parsedSmtp.host;
+      smtpPort = parsedSmtp.port;
+      smtpSecurity = parsedSmtp.security;
+      smtpUser = parsedSmtp.username;
+      fromAddress = parsedSmtp.fromAddress;
+
+      let passwordChanged: boolean;
+      if (!smtpUser) {
+        // Unauthenticated relay: clear any previously saved password.
+        smtpPassword = '';
+        passwordChanged = Boolean(existing?.smtp_password);
+      } else if (parsedSmtp.rawPassword.length > 0) {
+        smtpPassword = encrypt(tx, parsedSmtp.rawPassword);
+        passwordChanged = true;
+      } else {
+        // Anti-exfiltration rule: only reuse the stored encrypted password when host, port, security, AND username are unchanged.
+        const canPreserve = Boolean(
+          existing &&
+          existing.smtp_password &&
+          existing.smtp_host === smtpHost &&
+          Number(existing.smtp_port) === smtpPort &&
+          existing.smtp_security === smtpSecurity &&
+          existing.smtp_user === smtpUser,
+        );
+        if (!canPreserve) {
+          throw httpError(
+            'Enter the SMTP password when setting up or changing the SMTP host, port, security mode, or username.',
+            400,
+          );
+        }
+        if (!existing) throw httpError('Existing SMTP settings not found.', 409);
+        smtpPassword = existing.smtp_password;
+        passwordChanged = false;
+      }
+
+      const transportChanged =
+        !existing ||
+        existing.mode !== 'smtp' ||
+        existing.smtp_host !== smtpHost ||
+        Number(existing.smtp_port) !== smtpPort ||
+        existing.smtp_security !== smtpSecurity ||
+        existing.smtp_user !== smtpUser ||
+        passwordChanged ||
+        existing.from_address !== fromAddress;
+      nextTestedAt = transportChanged ? null : isoOrNull(existing.tested_at);
+    }
+
+    await run(
+      tx,
+      `INSERT INTO gate_email_settings (
+         phone, mode, from_name, reply_to, smtp_host, smtp_port, smtp_security,
+         smtp_user, smtp_password, from_address, tested_at, updated_by, updated_at
+       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, now())
+       ON CONFLICT (phone) DO UPDATE SET
+         mode = EXCLUDED.mode,
+         from_name = EXCLUDED.from_name,
+         reply_to = EXCLUDED.reply_to,
+         smtp_host = EXCLUDED.smtp_host,
+         smtp_port = EXCLUDED.smtp_port,
+         smtp_security = EXCLUDED.smtp_security,
+         smtp_user = EXCLUDED.smtp_user,
+         smtp_password = EXCLUDED.smtp_password,
+         from_address = EXCLUDED.from_address,
+         tested_at = EXCLUDED.tested_at,
+         updated_by = EXCLUDED.updated_by,
+         updated_at = now()`,
+      [
+        phoneKey,
+        mode,
+        fromName,
+        replyTo,
+        smtpHost,
+        smtpPort,
+        smtpSecurity,
+        smtpUser,
+        smtpPassword,
+        fromAddress,
+        nextTestedAt,
+        updatedBy,
+      ],
+    );
+
+    return getGateEmailSettings(tx, phoneKey, platformCtx);
+  });
 }
 
 /**
@@ -816,13 +880,21 @@ export async function deleteGateEmailSettings(
   platformCtx: PlatformEmailContext,
 ): Promise<{ deleted: boolean; email: GateEmailSettingsInfo }> {
   const phoneKey = phoneDigits(phone);
-  const deleted = phoneKey
-    ? (await run(store, 'DELETE FROM gate_email_settings WHERE phone = $1', [phoneKey])) > 0
-    : false;
-  return {
-    deleted,
-    email: await getGateEmailSettings(store, phoneKey, platformCtx),
-  };
+  if (!phoneKey) return { deleted: false, email: rowToPublicInfo(null, platformCtx) };
+  return transaction(store, async (tx) => {
+    const parent = await one<{ ok: number }>(
+      tx,
+      'SELECT 1 AS ok FROM managed_gates WHERE phone = $1 FOR UPDATE',
+      [phoneKey],
+    );
+    if (!parent) return { deleted: false, email: rowToPublicInfo(null, platformCtx) };
+    const deleted =
+      (await run(tx, 'DELETE FROM gate_email_settings WHERE phone = $1', [phoneKey])) > 0;
+    return {
+      deleted,
+      email: await getGateEmailSettings(tx, phoneKey, platformCtx),
+    };
+  });
 }
 
 /**
@@ -834,15 +906,23 @@ export async function deleteGateEmailSettings(
  */
 export async function markGateEmailTested(store: Store, phone: string): Promise<string> {
   const phoneKey = phoneDigits(phone);
-  const row = await one<{ tested_at: string | Date }>(
-    store,
-    `INSERT INTO gate_email_settings (phone, tested_at)
-     VALUES ($1, now())
-     ON CONFLICT (phone) DO UPDATE SET tested_at = now()
-     RETURNING tested_at`,
-    [phoneKey],
-  );
-  return isoOrNull(row?.tested_at) ?? new Date().toISOString();
+  return transaction(store, async (tx) => {
+    const parent = await one<{ ok: number }>(
+      tx,
+      'SELECT 1 AS ok FROM managed_gates WHERE phone = $1 FOR UPDATE',
+      [phoneKey],
+    );
+    if (!parent) throw httpError('Gate not found', 404);
+    const row = await one<{ tested_at: string | Date }>(
+      tx,
+      `INSERT INTO gate_email_settings (phone, tested_at)
+       VALUES ($1, now())
+       ON CONFLICT (phone) DO UPDATE SET tested_at = now()
+       RETURNING tested_at`,
+      [phoneKey],
+    );
+    return isoOrNull(row?.tested_at) ?? new Date().toISOString();
+  });
 }
 
 export interface SendGateTestEmailParams extends GateEmailOptions {

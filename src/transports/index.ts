@@ -26,6 +26,7 @@ import {
   unpackFullHttpBin,
 } from '../board-files.ts';
 import type { CloudOperationRecord } from '../cloud-operations.ts';
+import type { Store } from '../db.ts';
 import type { DksCloudClient } from '../dks-cloud.ts';
 import { httpError, liveRelaysError } from '../errors.ts';
 import {
@@ -57,6 +58,7 @@ import {
   type BoardFiles,
   type BoardInfo,
   type ConnType,
+  type DormantNote,
   type SystemFamily,
 } from '../types.ts';
 import type {
@@ -209,6 +211,8 @@ export interface PushOptions {
   files: BoardFiles;
   maps?: Record<string, Buffer>;
   onStatus?: OnStatus;
+  /** Attempt-scoped sink for operational/dormancy notes, invoked before any post-preflight throw. */
+  onNotes?: (notes: DormantNote[]) => void;
   /** DKS Cloud: the OldSendStamp of the base copy (used on DKS Cellular and IM Server Modem while deps.sendOldStamp is on). */
   oldSendStamp?: string;
   /** Direct links: the stamps the board must still report before anything is written. */
@@ -226,6 +230,10 @@ export interface PushOptions {
     errorCode?: string | null;
     errorDetail?: Record<string, unknown> | null;
   };
+  /** Invoked inside a transport's write-boundary transaction (e.g. DK Cloud `beginApplying`) to mark masked Tracker relays with `attemptId`. */
+  markTrackerZeroSent?: (tx: Store, attemptId: string) => Promise<void>;
+  /** Invoked inside a transport's zero-write settlement transaction (`settleZeroWrite`) to retire `zeroSentN === attemptId`. */
+  retireTrackerZeroSent?: (tx: Store, attemptId: string) => Promise<void>;
 }
 
 /** A link to one gate. */

@@ -6,6 +6,8 @@
 import crypto from 'node:crypto';
 import * as dk from '../../index.ts';
 import type { RecordChange } from '../../src/audit.ts';
+import { publicTrackerSwitches } from '../../src/cloud-state.ts';
+import { collectPrefsDormancyNotes } from '../../src/prefs.ts';
 import type { CloudSendMeta } from '../../src/transports/dk-cloud.ts';
 import type {
   GateConfig,
@@ -37,6 +39,7 @@ export function normalizeSessionConfig(
   gate: Pick<dk.GateRecord, 'connType' | 'boardModel' | 'memPlus'>,
   prefs: Partial<{ gateConfig?: Partial<GateConfig> }>,
   defaults: Partial<Record<keyof typeof dk.GATE_DEFAULTS, string>>,
+  caps: Pick<dk.GateCapabilities, 'supportsApb'>,
 ): FrozenSessionConfig {
   const cfg = prefs.gateConfig ?? {};
   const chosen: Record<string, string> = {};
@@ -61,7 +64,7 @@ export function normalizeSessionConfig(
     siteName: merged.siteName ?? dk.GATE_DEFAULTS.siteName,
     memorySize: merged.memorySize ?? dk.GATE_DEFAULTS.memorySize,
     areaCodes: merged.areaCodes ?? dk.GATE_DEFAULTS.areaCodes,
-    antiPassBack: merged.antiPassBack ?? dk.GATE_DEFAULTS.antiPassBack,
+    antiPassBack: caps.supportsApb ? (merged.antiPassBack ?? dk.GATE_DEFAULTS.antiPassBack) : 'N',
     interface1816: merged.interface1816 ?? dk.GATE_DEFAULTS.interface1816,
     dialDelay: merged.dialDelay ?? meta.defaultDialDelay,
     modelNumber: merged.modelNumber ?? dk.GATE_DEFAULTS.modelNumber,
@@ -70,7 +73,7 @@ export function normalizeSessionConfig(
 }
 
 /** sendBlockers: reasons a send is currently blocked (board profile or DK Cloud; refused while any). */
-export type PreparedSend = Awaited<ReturnType<typeof dk.prepareSend>> & {
+export type PreparedSend = dk.PreparedSendFiles & {
   connType: dk.ConnType;
   counts: number[];
   preparedAt: Date;
@@ -78,8 +81,86 @@ export type PreparedSend = Awaited<ReturnType<typeof dk.prepareSend>> & {
   changes: RecordChange[];
   sessionConfig: FrozenSessionConfig;
   diffHash: string;
+  notes?: dk.DormantNote[];
   cloud?: CloudSendMeta;
 };
+
+/** Deduplicates sanitized dormancy/operational notes while preserving insertion order. */
+export function mergeDormantNotes(
+  ...groups: (readonly dk.DormantNote[] | undefined)[]
+): dk.DormantNote[] {
+  const seen = new Set<string>();
+  const out: dk.DormantNote[] = [];
+  for (const group of groups) {
+    if (!group) continue;
+    for (const note of group) {
+      const key = `${note.scope}:${note.code}:${note.key}:${note.message}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push(note);
+    }
+  }
+  return out;
+}
+
+/** Projects non-secret decoded settings for dormancy checks, treating erased 1812 `0xFF` `emailDisabled` as `'1'`. */
+export function projectDormancySettings(
+  layout: dk.GateFamilyAdapter['layout'],
+  rawSettings: readonly dk.GateSetting[],
+  override?: (setting: dk.GateSetting) => string | undefined,
+): Record<string, string> {
+  const settings: Record<string, string> = {};
+  for (const setting of rawSettings) {
+    if (setting.secret) continue;
+    const custom = override?.(setting);
+    if (custom !== undefined) {
+      settings[setting.key] = custom;
+    } else if (
+      layout === '1812-flat' &&
+      setting.key === 'emailDisabled' &&
+      setting.value === '? (0xff)'
+    ) {
+      // Wave 1 Decoder Note #1: preserve '? (0xff)' on the field while treating erased 0xFF as disabled for dormancy.
+      settings[setting.key] = '1';
+    } else {
+      settings[setting.key] = setting.value;
+    }
+  }
+  return settings;
+}
+
+/** Collects board and prefs dormancy notes for sends (no secrets, no portal network calls). */
+export function collectSendDormancyNotes(input: {
+  systemFamily: dk.SystemFamily;
+  adapter: dk.GateFamilyAdapter;
+  intendedFiles: dk.BoardFiles;
+  baseFiles: dk.BoardFiles;
+  caps: dk.GateCapabilities;
+  prefs: GatePrefs;
+}): dk.DormantNote[] {
+  const settings = projectDormancySettings(
+    input.adapter.layout,
+    input.adapter.settings.decodeSettings(input.intendedFiles),
+  );
+  const savedBuzz = input.prefs.residentPortal?.buzzRelays;
+  const openableRelays =
+    Array.isArray(savedBuzz) && savedBuzz.length > 0
+      ? input.adapter.relays.openableRelays(input.baseFiles, input.prefs, input.caps)
+      : undefined;
+  return mergeDormantNotes(
+    dk.collectSettingDormancyNotes({
+      systemFamily: input.systemFamily,
+      settings,
+      capabilities: input.caps,
+      prefs: input.prefs,
+    }),
+    collectPrefsDormancyNotes({
+      caps: input.caps,
+      prefs: input.prefs,
+      openableRelays,
+    }),
+  );
+}
 
 const BASE64_RE = /^[A-Za-z0-9+/]*={0,2}$/;
 const MAX_CLIENT_LOG_LINES = 200;
@@ -254,6 +335,9 @@ export function computeLoginRevision(
 export function computePrefsRevision(secretKey: Buffer, prefs: GatePrefs): string {
   const revisionPrefs = { ...prefs };
   delete revisionPrefs.trackerUnsent;
+  const trackerSwitches = publicTrackerSwitches(revisionPrefs.tracker);
+  if (trackerSwitches) revisionPrefs.tracker = trackerSwitches;
+  else delete revisionPrefs.tracker;
   return computeKeyedHash(secretKey, 'prefs-revision-v1', revisionPrefs);
 }
 

@@ -525,6 +525,7 @@ export function gatesRoutes(modules: Modules): Route[] {
     connType: dk.ConnType,
     serialBaud: number | null,
     db: dk.Store = store,
+    serialBaudExplicit = true,
   ): Promise<string | null> {
     const before = capsOf(gate);
     const after = capsOf({ ...gate, ...profile });
@@ -553,10 +554,12 @@ export function gatesRoutes(modules: Modules): Route[] {
         );
       }
     }
-    if (
-      serialBaud !== null &&
-      !capsOf({ ...gate, ...profile, connType }).serialBauds.includes(serialBaud)
-    ) {
+    const afterBauds = capsOf({ ...gate, ...profile, connType }).serialBauds;
+    const checkBaud =
+      serialBaudExplicit ||
+      connType !== gate.connType ||
+      (serialBaud !== null && before.serialBauds.includes(serialBaud));
+    if (serialBaud !== null && checkBaud && !afterBauds.includes(serialBaud)) {
       reasons.push(dk.profileUnsupportedMessage({ ...gate, ...profile }, 'serialBauds'));
     }
     // The relays the current capabilities offer and the new ones do not.
@@ -1214,14 +1217,9 @@ export function gatesRoutes(modules: Modules): Route[] {
           ];
         }
         const target = linkFields(link);
-        if (direct)
-          await dk.validateGateTarget(
-            { phoneNumber: gate.phoneNumber, systemFamily: gate.systemFamily, connType, ...target },
-            config.transports,
-            transportHooks,
-          );
-        const loginChanged =
-          !direct && !clientLocal && (link.user !== gate.dksUser || link.pw !== gate.dksPassword);
+        const serialBaudExplicit = body.serialBaud !== undefined;
+        const typeChanged = connType !== gate.connType;
+        const baudPreserved = !serialBaudExplicit && !typeChanged;
         const next = {
           masterCode,
           connType,
@@ -1231,12 +1229,31 @@ export function gatesRoutes(modules: Modules): Route[] {
           ...(nextDkCloudEntrySystemId && { dkCloudEntrySystemId: nextDkCloudEntrySystemId }),
           ...target,
         };
-        const nextBaud = link.serialBaud ?? dk.DEFAULT_SERIAL_BAUD;
-        const typeChanged = connType !== gate.connType;
+        const nextBaud = link.serialBaud ?? (baudPreserved ? null : dk.DEFAULT_SERIAL_BAUD);
         const baudChanged = (gate.serialBaud ?? null) !== nextBaud;
         const targetChanged = (
           ['dksPhone', 'netHost', 'netPort', 'serialDevice', 'serialBaud', 'bridgeDevice'] as const
         ).some((key) => (next[key] ?? null) !== (gate[key] ?? null));
+        if (direct) {
+          const skipStoredBaudCheck =
+            connType === 'rs232' &&
+            baudPreserved &&
+            !targetChanged &&
+            masterCode === gate.masterCode;
+          await dk.validateGateTarget(
+            {
+              phoneNumber: gate.phoneNumber,
+              systemFamily: gate.systemFamily,
+              connType,
+              ...target,
+              ...(skipStoredBaudCheck && { serialBaud: undefined }),
+            },
+            config.transports,
+            transportHooks,
+          );
+        }
+        const loginChanged =
+          !direct && !clientLocal && (link.user !== gate.dksUser || link.pw !== gate.dksPassword);
         const overlayChanged =
           nextDkCloudEnabled !== gate.dkCloudEnabled ||
           nextDkCloudEntrySystemId !== (gate.dkCloudEntrySystemId ?? null);
@@ -1336,8 +1353,14 @@ export function gatesRoutes(modules: Modules): Route[] {
                 );
                 await requireSameConnection(gate, { boardProfile: true }, lockedGate);
                 const refusal =
-                  (await profileChangeRefusal(gate, profile, connType, link.serialBaud, tx)) ??
-                  (await connTypeChangeRefusal(gate, connType, tx));
+                  (await profileChangeRefusal(
+                    gate,
+                    profile,
+                    connType,
+                    link.serialBaud,
+                    tx,
+                    serialBaudExplicit,
+                  )) ?? (await connTypeChangeRefusal(gate, connType, tx));
                 if (refusal) return { ok: false, refusal };
                 const bindingTouched = dk.isCloudBindingChanged(gate, {
                   dkCloudEnabled: nextDkCloudEnabled,
@@ -1363,7 +1386,7 @@ export function gatesRoutes(modules: Modules): Route[] {
                     gate.phoneNumber,
                     {
                       connType,
-                      serialBaud: nextBaud,
+                      ...(baudPreserved ? {} : { serialBaud: nextBaud ?? undefined }),
                       dkCloudEnabled: false,
                       dkCloudEntrySystemId: null,
                     },

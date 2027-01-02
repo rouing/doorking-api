@@ -1285,6 +1285,7 @@ test(
     const gate = syntheticGate();
     const names = Buffer.from(gate.names);
     names.set([1, 2, 3, 4], 0);
+    names[0x04] = 0; // relay1Time = 0 so Tracker 1 toggle alone leaves derived binary files unedited.
     await applyPull(
       store,
       GATE_1_PHONE,

@@ -1157,3 +1157,150 @@ test('OpenAPI contract: MCP OAuth 2.1 public endpoints, diffHash pattern, and gu
     ).errors.some((e) => e.includes('extra')),
   );
 });
+
+test('OpenAPI contract: Stage 3 dormancy schemas, PUT /prefs security, Tracker & PHONE_INVALID docs', () => {
+  const components = OPENAPI_SPEC.components;
+  assert.ok(isJsonNode(components) && isJsonNode(components.schemas));
+  const compSchemas = components.schemas;
+
+  const dormantScope = compSchemas.DormantScope;
+  assert.ok(isJsonNode(dormantScope));
+  assert.deepEqual(dormantScope.enum, [
+    'setting',
+    'resident',
+    'gateConfig',
+    'tracker',
+    'portal',
+    'email',
+    'domain',
+    'login',
+    'camera',
+    'schedule',
+    'bridge',
+  ]);
+
+  const dormantReason = compSchemas.DormantReasonCode;
+  assert.ok(isJsonNode(dormantReason));
+  assert.deepEqual(dormantReason.enum, [
+    'PARENT_DISABLED',
+    'MODE_INACTIVE',
+    'CAPABILITY_UNSUPPORTED',
+    'TRACKER_OFF',
+    'TRACKER_LOCKED',
+    'RELAY_NOT_OPENABLE',
+    'PORTAL_CAPABILITY_OFF',
+    'RAW_UNRECOGNIZED',
+    'SLOT_INAPPLICABLE',
+  ]);
+
+  const settingDormancy = compSchemas.SettingDormancy;
+  assert.ok(isJsonNode(settingDormancy) && isJsonNode(settingDormancy.properties));
+  assert.deepEqual(settingDormancy.required, ['code', 'extent', 'controlledBy', 'reason']);
+  assert.equal(settingDormancy.additionalProperties, undefined);
+  assert.deepEqual(
+    validateSchema(
+      settingDormancy,
+      {
+        code: 'TRACKER_LOCKED',
+        extent: 'whole',
+        controlledBy: 'tracker.tracker1',
+        reason: 'Locked while Tracker 1 is active.',
+        storedValue: '05',
+      },
+      '$',
+    ).errors,
+    [],
+  );
+
+  const dormantNote = compSchemas.DormantNote;
+  assert.ok(isJsonNode(dormantNote) && isJsonNode(dormantNote.properties));
+  assert.deepEqual(dormantNote.required, ['scope', 'code', 'key', 'label', 'message']);
+  assert.equal(dormantNote.additionalProperties, undefined);
+  assert.deepEqual(
+    validateSchema(
+      dormantNote,
+      {
+        scope: 'email',
+        code: 'MODE_INACTIVE',
+        key: 'smtp',
+        label: 'Custom SMTP',
+        message: 'Stored SMTP settings are inactive while mode is default.',
+        keys: ['smtp'],
+      },
+      '$',
+    ).errors,
+    [],
+  );
+
+  const settingField = compSchemas.SettingField;
+  assert.ok(isJsonNode(settingField) && isJsonNode(settingField.properties));
+  assert.deepEqual(settingField.properties.dormant, {
+    $ref: '#/components/schemas/SettingDormancy',
+  });
+
+  for (const name of [
+    'SettingsReply',
+    'SendPreview',
+    'HistoryEvent',
+    'Prefs',
+    'GateEmailSettingsInfo',
+  ] as const) {
+    const schema = compSchemas[name];
+    assert.ok(isJsonNode(schema) && isJsonNode(schema.properties), `missing ${name}`);
+    assert.deepEqual(
+      schema.properties.notes,
+      {
+        type: 'array',
+        description: (schema.properties.notes as JsonNode).description,
+        items: { $ref: '#/components/schemas/DormantNote' },
+      },
+      `${name}.notes must be DormantNote[]`,
+    );
+  }
+
+  const emailInfo = compSchemas.GateEmailSettingsInfo;
+  assert.ok(isJsonNode(emailInfo) && isJsonNode(emailInfo.properties));
+  assert.ok(isJsonNode(emailInfo.properties.smtp));
+  assert.match(
+    String(emailInfo.properties.smtp.description),
+    /DELETE \/api\/gates\/\{phone\}\/email/,
+  );
+
+  const paths = OPENAPI_SPEC.paths;
+  assert.ok(isJsonNode(paths));
+  const prefsPath = paths['/api/gates/{phone}/prefs'];
+  assert.ok(isJsonNode(prefsPath) && isJsonNode(prefsPath.put) && isJsonNode(prefsPath.get));
+  assert.deepEqual(prefsPath.put.security, prefsPath.get.security);
+
+  const prefsSchema = compSchemas.Prefs;
+  const prefsReqSchema = compSchemas.PrefsUpdateRequest;
+  assert.ok(isJsonNode(prefsSchema) && isJsonNode(prefsSchema.properties));
+  assert.ok(isJsonNode(prefsReqSchema) && isJsonNode(prefsReqSchema.properties));
+  for (const desc of [
+    prefsPath.put.description,
+    (prefsSchema.properties.tracker as JsonNode).description,
+    (prefsReqSchema.properties.tracker as JsonNode).description,
+  ]) {
+    assert.equal(typeof desc, 'string');
+    assert.doesNotMatch(String(desc), /already-inactive|reads 00/i);
+    assert.match(String(desc), /prevTime1/);
+    assert.match(String(desc), /zeroSent1/);
+  }
+  assert.match(String(prefsPath.put.description), /doorking:stage/);
+  assert.match(String(prefsPath.put.description), /SETTINGS_CHANGED/);
+
+  for (const [method, routePath] of [
+    ['post', '/api/gates/{phone}/residents'],
+    ['put', '/api/gates/{phone}/residents/{code}'],
+  ] as const) {
+    const item: unknown = paths[routePath];
+    assert.ok(isJsonNode(item) && isJsonNode(item[method]));
+    const responses = item[method].responses;
+    assert.ok(isJsonNode(responses) && isJsonNode(responses['409']));
+    assert.match(String(responses['409'].description), /PHONE_INVALID/);
+  }
+
+  const loginReq = requestSchemaOf('PUT', '/api/gates/{phone}/login');
+  assert.ok(isJsonNode(loginReq.properties) && isJsonNode(loginReq.properties.serialBaud));
+  assert.match(String(loginReq.properties.serialBaud.description), /connType/);
+});

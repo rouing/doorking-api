@@ -425,9 +425,11 @@ export function checkGateLink(
   connType: ConnType,
   systemFamily: SystemFamily,
   serialBauds?: readonly number[],
+  options?: { preserveStoredSerialBaud?: boolean },
 ): GateLink {
   checkConnTypeForFamily(connType, systemFamily);
   const baudFallback = highestSerialBaud(serialBauds);
+  const baudOptions = { preserveStored: Boolean(options?.preserveStoredSerialBaud) };
   const none = {
     user: '',
     pw: '',
@@ -449,14 +451,14 @@ export function checkGateLink(
     return {
       ...none,
       serialDevice: checkSerialDevice(input.serialDevice),
-      serialBaud: checkSerialBaud(input.serialBaud, baudFallback),
+      serialBaud: checkSerialBaud(input.serialBaud, baudFallback, baudOptions),
     };
   }
   if (connType === 'serial_bridge') {
     return { ...none, bridgeDevice: normalizeDeviceId(input.bridgeDevice) };
   }
   if (isClientConnType(connType))
-    return { ...none, serialBaud: checkSerialBaud(input.serialBaud, baudFallback) };
+    return { ...none, serialBaud: checkSerialBaud(input.serialBaud, baudFallback, baudOptions) };
   const login = checkDksLogin(input.dksUser, input.dksPassword);
   return {
     ...none,
@@ -1049,6 +1051,7 @@ export function mergeGateLogin(
   const pick = (value: unknown, saved: unknown): unknown => (value === undefined ? saved : value);
   const code = !blank(change.masterCode) ? checkMasterCode(change.masterCode) : gate.masterCode;
   const type = change.connType === undefined ? gate.connType : checkConnType(change.connType);
+  const preserveStoredSerialBaud = change.serialBaud === undefined && type === gate.connType;
   const link = checkGateLink(
     {
       dksUser:
@@ -1066,6 +1069,7 @@ export function mergeGateLogin(
     type,
     gate.systemFamily,
     serialBauds,
+    { preserveStoredSerialBaud },
   );
   if (link.dksPhone === gate.phoneNumber) link.dksPhone = null;
   const overlay = checkDkCloudOverlay(

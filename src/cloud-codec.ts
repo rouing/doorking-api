@@ -67,12 +67,16 @@ import type {
 } from './cloud-wire.ts';
 import type { WorkingState } from './gate-state.ts';
 import type { BoardBuffers } from './residents-edit.ts';
-import type {
-  AreaCodeMode,
-  BoardFiles,
-  CloudConflictItem,
-  SendBlocker,
-  SendChange,
+import {
+  collectSettingDormancyNotes,
+  type AreaCodeMode,
+  type BoardFiles,
+  type CloudConflictItem,
+  type DormantNote,
+  type GateCapabilities,
+  type GatePrefs,
+  type SendBlocker,
+  type SendChange,
 } from './types.ts';
 
 /** Result of reading a single setting from a DK Cloud portal projection. */
@@ -1595,6 +1599,44 @@ function collectCardBlockers(base: CloudState, working: CloudState): SendBlocker
   return out;
 }
 
+/**
+ * Collects sanitized dormancy and capability-mismatch notes for a DK Cloud preflight projection.
+ * Reports `prefs.gateConfig.antiPassBack === 'Y'` vs `portal.systemInfo.antiPassBackEnabled === false`
+ * only when portal context is present (never in `GET /send`).
+ */
+export function collectCloudDormancyNotes(input: {
+  settings: Readonly<Record<string, string>>;
+  portal: PortalContent;
+  capabilities?: GateCapabilities;
+  prefs?: GatePrefs | null;
+}): DormantNote[] {
+  const portalApb = input.portal.systemInfo.antiPassBackEnabled;
+  const notes: DormantNote[] = input.capabilities
+    ? collectSettingDormancyNotes({
+        systemFamily: 'series30',
+        settings: input.settings,
+        capabilities: input.capabilities,
+        prefs: input.prefs,
+        portalAntiPassBackEnabled: portalApb,
+      })
+    : [];
+  if (
+    portalApb === false &&
+    input.prefs?.gateConfig?.antiPassBack === 'Y' &&
+    !notes.some((n) => n.scope === 'gateConfig' && n.key === 'antiPassBack')
+  ) {
+    notes.push({
+      scope: 'gateConfig',
+      code: 'PORTAL_CAPABILITY_OFF',
+      key: 'antiPassBack',
+      label: 'Anti-Pass Back',
+      message:
+        'Anti-Pass Back is enabled in gate settings, but disabled for this system in DK Cloud.',
+    });
+  }
+  return notes;
+}
+
 function collectSettingBlockers(
   base: CloudState,
   working: CloudState,
@@ -1627,6 +1669,52 @@ function collectSettingBlockers(
       }),
   );
   if (apbBlocker) out.push(apbBlocker);
+
+  if (portal && !portal.systemInfo.antiPassBackEnabled) {
+    const baseDiffApb = new Set<string>();
+    const workDiffApb: string[] = [];
+    for (const key of APB_SETTING_KEYS) {
+      const codec = CODEC_BY_KEY.get(key);
+      if (!codec) continue;
+      if (
+        inspectSettingWithPortal(codec, base.settings[key] ?? '', portal, vocab).status ===
+        'different'
+      ) {
+        baseDiffApb.add(key);
+      }
+      if (
+        inspectSettingWithPortal(codec, working.settings[key] ?? '', portal, vocab).status ===
+        'different'
+      ) {
+        workDiffApb.push(key);
+      }
+    }
+    if (workDiffApb.length > 0) {
+      const label = workDiffApb.join(', ');
+      const firstKey = workDiffApb[0] ?? 'apbMode';
+      const apbOffBlocker = classifyBlocker(
+        workDiffApb.some((k) => baseDiffApb.has(k)),
+        true,
+        () =>
+          gateBlocker(
+            'SEND_UNSUPPORTED_DK_CLOUD',
+            `${label} (Anti-Pass Back is disabled in DK Cloud)`,
+            'Enable Anti-Pass Back in DK Cloud, or disable DK Cloud and send directly.',
+          ),
+        () => ({
+          source: 'dk_cloud',
+          code: 'SEND_UNSUPPORTED_DK_CLOUD',
+          change: settingChange(
+            firstKey,
+            base.settings[firstKey] ?? '',
+            working.settings[firstKey] ?? '',
+          ),
+          message: `${label} can't be changed because Anti-Pass Back is disabled in DK Cloud. Undo this change to send the rest.`,
+        }),
+      );
+      if (apbOffBlocker) out.push(apbOffBlocker);
+    }
+  }
 
   for (const codec of CLOUD_SETTING_CODECS) {
     const from = base.settings[codec.key] ?? '';

@@ -167,6 +167,7 @@ const MCP_SCOPE_ROUTES: Record<string, Set<string>> = {
     `DELETE ${G}/directory-codes/:code`,
     `PUT ${G}/residents/:code/note`,
     `PUT ${G}/settings`,
+    `PUT ${G}/prefs`,
     `DELETE ${G}/working-copy`,
     `POST ${G}/working-copy/conflicts`,
     `POST ${G}/resident-requests/:id/review`,

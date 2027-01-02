@@ -16,7 +16,12 @@ import type {
   PullSteps,
   SessionRequest,
 } from '../context.ts';
-import { MAX_JOB_LOG, normalizeSessionConfig, type FrozenSessionConfig } from './helpers.ts';
+import {
+  MAX_JOB_LOG,
+  mergeDormantNotes,
+  normalizeSessionConfig,
+  type FrozenSessionConfig,
+} from './helpers.ts';
 import type { ContextModule } from '../context.ts';
 import type { EditingModule } from '../editing.ts';
 import type { MailModule } from '../mail.ts';
@@ -36,6 +41,7 @@ export interface ClaimOwner {
   signal: AbortSignal;
   confirm: () => Promise<void>;
   setSendResult?: (result: JobState['sendResult']) => void;
+  addNotes?: (notes: dk.DormantNote[]) => void;
 }
 
 export type JobsDeps = ContextModule &
@@ -338,6 +344,8 @@ export function createTransfersCore(
               : expiredLease.what === 'relays'
                 ? `Local RS-232 relay command${tag}`
                 : `Pulled ${expiredLease.what}${tag}`;
+          const expiredSendNotes =
+            expiredLease.what === 'send' ? expiredLease.preparedSend?.notes : undefined;
           await dk
             .addEvent(store, phone, {
               user: expiredLease.actor,
@@ -346,6 +354,7 @@ export function createTransfersCore(
               summary,
               result: 'failed',
               error: failedJob.error,
+              ...(expiredSendNotes?.length && { notes: expiredSendNotes }),
             })
             .catch(logged('server', 'History not saved'));
           void sendGateSyncPush(phone, 'job_done');
@@ -420,7 +429,8 @@ export function createTransfersCore(
         409,
       );
     const resolved =
-      frozenConfig ?? normalizeSessionConfig(gate, await prefsOf(gate.phoneNumber), defaults);
+      frozenConfig ??
+      normalizeSessionConfig(gate, await prefsOf(gate.phoneNumber), defaults, capsOf(gate));
     return dk.buildSessionRequest(what, {
       siteName: resolved.siteName,
       memorySize: resolved.memorySize,
@@ -465,7 +475,7 @@ export function createTransfersCore(
       error?: string;
       errorCode?: JobState['errorCode'];
     }>,
-    info: JobInfo = {},
+    info: JobInfo & { notes?: dk.DormantNote[] } = {},
   ): Promise<JobState> {
     if (isDeleting(gate.phoneNumber)) {
       void releaseAccountAsync(claim, 'failed');
@@ -515,8 +525,12 @@ export function createTransfersCore(
     let runSendResult: JobState['sendResult'] = info.initialSendResult;
     let outcomeError: string | undefined;
     let outcomeErrorCode: JobState['errorCode'];
+    let outcomeNotes: dk.DormantNote[] = [];
     const setSendResult = (result: JobState['sendResult']) => {
       runSendResult = result;
+    };
+    const addNotes = (notes: dk.DormantNote[]) => {
+      if (notes.length > 0) outcomeNotes = mergeDormantNotes(outcomeNotes, notes);
     };
     // Every log line of the connection, here and in src/, carries its job id and gate (LogTape context).
     return withLogContext({ job: id.slice(0, 8), gate: gate.phoneNumber, what }, () =>
@@ -525,7 +539,7 @@ export function createTransfersCore(
         log(
           `Starting ${info.scheduled ? 'scheduled ' : ''}${what === 'send' ? 'send' : `${what} pull`} by ${gate.actor}: ${JSON.stringify(dk.maskRequest(request, gate.user))}`,
         );
-        const result = await run(log, request, { signal, confirm, setSendResult });
+        const result = await run(log, request, { signal, confirm, setSendResult, addNotes });
         if (result?.sendResult !== undefined) {
           runSendResult = result.sendResult;
           if (result.error !== undefined) outcomeError = result.error;
@@ -720,8 +734,11 @@ export function createTransfersCore(
               residentSelfService: _residentSelfService,
               initialSendResult: _initialSendResult,
               details: infoDetails,
+              notes: infoNotes,
               ...rest
             } = info;
+            const isSendOutcome = what === 'send' || checkedLastSend;
+            const historyNotes = isSendOutcome ? mergeDormantNotes(infoNotes, outcomeNotes) : [];
             const action = checkedLastSend || what !== 'send' ? 'pull' : 'send';
             const historyWhat = checkedLastSend ? 'residents' : what;
             const historyResult =
@@ -748,6 +765,7 @@ export function createTransfersCore(
                 ...(sendResult !== 'earlierSendArrivedChangesLeft' &&
                   job.error && { error: job.error }),
                 ...(omitDetails || infoDetails === undefined ? {} : { details: infoDetails }),
+                ...(historyNotes.length > 0 && { notes: historyNotes }),
                 ...rest,
               });
             } catch (err) {

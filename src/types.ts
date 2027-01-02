@@ -11,6 +11,7 @@ import type {
   BoardModel,
   BoardRevision,
   ConnType,
+  DormantNote,
   GateCapabilities,
   GateRole,
   LogoMode,
@@ -25,10 +26,12 @@ export {
   DIRECT_CONN_TYPES,
   SOAP_CONN_TYPES,
   SYSTEM_FAMILIES,
+  collectSettingDormancyNotes,
   isClientConnType,
   isDirectConnType,
   isSoapConnType,
   isSystemFamily,
+  settingDormancy,
   type ApiKeyScope,
   type AreaCodeMode,
   type BoardInfo,
@@ -40,6 +43,9 @@ export {
   type CloudRecoveryAction,
   type ConnType,
   type DirectConnType,
+  type DormantNote,
+  type DormantReasonCode,
+  type DormantScope,
   type GateCapabilities,
   type GateInfo,
   type GateRole,
@@ -55,6 +61,8 @@ export {
   type SendBlocker,
   type SendChange,
   type SendDiffItem,
+  type SettingDormancy,
+  type SettingDormancyContext,
   type SoapConnType,
   type SystemFamily,
 } from '@rouing/doorking-protocol/contracts';
@@ -137,15 +145,20 @@ export interface GateFeatures {
  * Tracker expansion boards, as in DoorKing32: the System Info "Tracker" box, and on the Relays screen "Additional
  * Relays For Tracker 1" (relays 11-18, commanded by relay 1) and "... Tracker 2" (relays 3-10, commanded by relay 2).
  * Page only: DoorKing32 keeps them in ACCOUNT.DAT (0x312, 0x449, 0x44a), not on the gate; missing = off.
- * prevTime1/prevTime2: written only by the server: the command relay's strike time read when its switch was turned on,
- * put back when it is turned off if the time still reads 0; never taken from a request, and not in the prefs replies.
+ * Stored switch fields (`enabled`, `tracker1`, `tracker2`) are optional so a server-only marker object (retaining
+ * `prevTime1/2` / `zeroSent1/2` after reverting to unset) stays distinct from an explicitly saved preference.
+ * `prevTime1`/`prevTime2` (remembered intended strike time) and `zeroSent1`/`zeroSent2` (attempt id or `'base'`
+ * marking that the gate may hold our derived `'0'`) are written only by the server, never accepted from requests,
+ * omitted from replies, and excluded from `computePrefsRevision`.
  */
 export interface GateTracker {
-  enabled: boolean;
-  tracker1: boolean;
-  tracker2: boolean;
+  enabled?: boolean;
+  tracker1?: boolean;
+  tracker2?: boolean;
   prevTime1?: string;
   prevTime2?: string;
+  zeroSent1?: string;
+  zeroSent2?: string;
 }
 
 export type SessionAuthClass = 'full' | 'social_resident';
@@ -404,6 +417,7 @@ export interface HistoryEvent {
   result?: string;
   error?: string;
   details?: { key: string; label: string; change: string; fields: SendDiffField[] }[];
+  notes?: DormantNote[];
   revertOf?: string;
   revertible: boolean;
   revertedBy: { id: string; user: string; time: string } | null;
@@ -774,6 +788,7 @@ export interface GateEmailSettingsInfo {
   updatedAt: string | null;
   platformEmailEnabled: boolean;
   platformFromAddress: string;
+  notes?: DormantNote[];
 }
 
 /** Result of POST `/api/gates/:phone/email/test`. */

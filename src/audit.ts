@@ -10,7 +10,40 @@ import crypto from 'node:crypto';
 import zlib from 'node:zlib';
 import { all, run, type Store, phoneDigits } from './db.ts';
 import { toText } from './text.ts';
-import type { EntryChange, HistoryEvent } from './types.ts';
+import type { DormantNote, EntryChange, HistoryEvent } from './types.ts';
+
+const PRIVATE_TRACKER_FIELDS: Record<string, true> = {
+  prevTime1: true,
+  prevTime2: true,
+  zeroSent1: true,
+  zeroSent2: true,
+};
+
+function stripLegacyTrackerDetails(details: HistoryEvent['details']): {
+  changed: boolean;
+  details: HistoryEvent['details'];
+} {
+  if (!Array.isArray(details)) return { changed: false, details };
+  let changed = false;
+  const out: NonNullable<HistoryEvent['details']> = [];
+  for (const entry of details) {
+    if (entry.key !== 'tracker' || !Array.isArray(entry.fields)) {
+      out.push(entry);
+      continue;
+    }
+    const fields = entry.fields.filter(
+      (f) =>
+        !PRIVATE_TRACKER_FIELDS[f.field] && (!f.fieldKey || !PRIVATE_TRACKER_FIELDS[f.fieldKey]),
+    );
+    if (fields.length !== entry.fields.length) {
+      changed = true;
+      if (fields.length > 0) out.push({ ...entry, fields });
+      continue;
+    }
+    out.push(entry);
+  }
+  return { changed, details: out };
+}
 
 export type Patch =
   | { whole: true; before: string; after: string }
@@ -171,10 +204,13 @@ export async function addEvent(
   phone: string,
   event: Record<string, unknown>,
 ): Promise<StoredEvent> {
+  const { notes, ...eventRest } = event;
+  const keepNotes = Array.isArray(notes) && notes.length > 0;
   const stored: StoredEvent = {
     id: crypto.randomBytes(8).toString('hex'),
     time: new Date().toISOString(),
-    ...event,
+    ...eventRest,
+    ...(keepNotes && { notes }),
   };
   await run(store, 'INSERT INTO history (id, phone, data) VALUES ($1, $2, $3)', [
     stored.id,
@@ -253,7 +289,11 @@ export async function listHistory(
   const revertsOf = await reverts(store, phoneKey);
   return rows.map(({ data: event, patched }): HistoryEvent => {
     const by = revertsOf.get(event.id);
-    const { user, action, summary, result, error, details, ...rest } = event;
+    const { user, action, summary, result, error, details, notes, ...rest } = event;
+    const stripped = stripLegacyTrackerDetails(details as HistoryEvent['details']);
+    const nextDetails = stripped.details;
+    const includeDetails =
+      nextDetails !== undefined && (!stripped.changed || nextDetails.length > 0);
     return {
       ...rest,
       user: toText(user),
@@ -261,7 +301,8 @@ export async function listHistory(
       summary: toText(summary),
       ...(result !== undefined && { result: toText(result) }),
       ...(error !== undefined && { error: toText(error) }),
-      ...(details !== undefined && { details: details as HistoryEvent['details'] }),
+      ...(includeDetails && { details: nextDetails }),
+      ...(Array.isArray(notes) && { notes: notes as DormantNote[] }),
       revertible: patched && !by,
       revertedBy: by ? { id: by.id, user: toText(by.user), time: by.time } : null,
     };

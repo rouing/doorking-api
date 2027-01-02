@@ -4651,6 +4651,7 @@ test('keyed HMAC diffHash covers full file bytes (201 edits beyond cap), profile
         gateRec,
         await dk.getPrefs(srv.store, GATE_PHONE),
         dk.GATE_DEFAULTS,
+        dk.capabilitiesFor(gateRec, { enable1812Writes: false }),
       ),
     });
     assert.notEqual(otherKeyHash, hash1);

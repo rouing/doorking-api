@@ -20,6 +20,7 @@ import { bridgeGatePrecheck, scanBridgeFilesForTrigger } from './bridges.ts';
 import {
   CLOUD_SETTING_CODECS,
   compareSettingWithPortal,
+  inspectSettingWithPortal,
   projectPortalState,
 } from '../../src/cloud-codec.ts';
 import {
@@ -1161,6 +1162,9 @@ export function portalRoutes(modules: Modules): Route[] {
                 { error: 'There is no editable base copy. Pull residents from the gate.' },
               ];
             }
+            const working = dk.extractFiles(adapter, work, 'data');
+            const workingMode = dk.extractMode(adapter, work, 'data');
+            const workingState = adapter.directory.decodeWorking(working, workingMode);
             const baseState = adapter.directory.decodeWorking(base, baseMode);
             const baseByCode = new Map(baseState.residents.map((row) => [row.directoryCode, row]));
             const baseCardsByCode = new Map<string, string[]>();
@@ -1637,6 +1641,7 @@ export function portalRoutes(modules: Modules): Route[] {
             }
 
             const settings: Record<string, string> = { ...baseState.settings };
+            const explicitRelays: (1 | 2)[] = [];
             let restoredSettings = 0;
             for (const codec of CLOUD_SETTING_CODECS) {
               const read = codec.readPortal(snapshot.projection, PORTAL_LABELS);
@@ -1656,6 +1661,8 @@ export function portalRoutes(modules: Modules): Route[] {
                 notRestored.push(codec.key);
                 continue;
               }
+              if (codec.key === 'relay1Time') explicitRelays.push(1);
+              if (codec.key === 'relay2Time') explicitRelays.push(2);
               const cmp = compareSettingWithPortal(
                 codec,
                 baseVal,
@@ -1676,8 +1683,17 @@ export function portalRoutes(modules: Modules): Route[] {
             }
             if (restoredSettings > 0) restored.push('settings');
             if (portalState.displayMode === '8 Line') notRestored.push('displayLine1..8');
-            if (Object.keys(baseState.extra ?? {}).length > 0) {
-              notRestored.push('extraHeaderBytes');
+            if (
+              !snapshot.projection.antiPassBack.resetFacilityCounter &&
+              snapshot.projection.antiPassBack.facilityCounter.trim() !== ''
+            ) {
+              notRestored.push('apbCounterReset');
+            }
+            if (
+              !snapshot.projection.antiPassBack.enableResyncList &&
+              snapshot.projection.antiPassBack.resyncList.some((item) => item.trim() !== '')
+            ) {
+              notRestored.push('apbResyncList');
             }
             const prefs = await dk.getPrefs(ctx.tx, gate.phoneNumber);
             const savedTracker = trackerIntentFromPrefs(prefs);
@@ -1727,7 +1743,59 @@ export function portalRoutes(modules: Modules): Route[] {
                 };
               }
             }
-            const saved = await dk.writeCacheFiles(ctx.tx, gate.phoneNumber, built, areaCodeMode);
+            const finalState = adapter.directory.decodeWorking(built, areaCodeMode);
+            const finalByCode = new Map(
+              finalState.residents.map((row) => [row.directoryCode, row]),
+            );
+            for (const wRow of workingState.residents) {
+              if (wRow.type !== 'Vendor') continue;
+              const bRow = baseByCode.get(wRow.directoryCode);
+              const fRow = finalByCode.get(wRow.directoryCode);
+              if (bRow && wRow.phone !== bRow.phone && fRow?.phone === bRow.phone) {
+                notRestored.push(
+                  `Vendor ${wRow.directoryCode}: unsent phone edit was reverted to base.`,
+                );
+              }
+              if (bRow && wRow.areaCode !== bRow.areaCode && fRow?.areaCode === bRow.areaCode) {
+                notRestored.push(
+                  `Vendor ${wRow.directoryCode}: unsent area code edit was reverted to base.`,
+                );
+              }
+            }
+            for (const codec of CLOUD_SETTING_CODECS) {
+              const wVal = workingState.settings[codec.key] ?? '';
+              const bVal = baseState.settings[codec.key] ?? '';
+              const fVal = finalState.settings[codec.key] ?? '';
+              const bits3to7Reverted =
+                (codec.key === 'relayPostalSwitch' || codec.key === 'relayRotaryDial9') &&
+                wVal.slice(3) !== bVal.slice(3) &&
+                fVal.slice(3) === bVal.slice(3);
+              if (
+                bits3to7Reverted ||
+                (wVal !== bVal &&
+                  wVal !== fVal &&
+                  inspectSettingWithPortal(codec, wVal, snapshot.projection, PORTAL_LABELS)
+                    .status === 'absent')
+              ) {
+                notRestored.push(codec.key);
+              }
+            }
+            const workingExtra = workingState.extra ?? {};
+            const baseExtra = baseState.extra ?? {};
+            const finalExtra = finalState.extra ?? {};
+            const allExtraKeys = new Set([...Object.keys(workingExtra), ...Object.keys(baseExtra)]);
+            const extraNotRestored =
+              Object.keys(baseExtra).length > 0 ||
+              [...allExtraKeys].some((key) => {
+                const bVal = baseExtra[key] ?? '';
+                return (workingExtra[key] ?? '') !== bVal && (finalExtra[key] ?? '') === bVal;
+              });
+            if (extraNotRestored) {
+              notRestored.push('extraHeaderBytes');
+            }
+            const saved = await dk.writeCacheFiles(ctx.tx, gate.phoneNumber, built, areaCodeMode, {
+              explicitRelays,
+            });
             ctx.afterFiles = built;
             ctx.afterMode = areaCodeMode;
             const { projection: _projection, ...summary } = snapshot;

@@ -7,7 +7,12 @@ import {
 } from './board-offsets.ts';
 import { settingRequires } from './board-profiles.ts';
 import { httpError } from './errors.ts';
-import type { GateCapabilities, GateSettingKind, GateSettingOption } from './types.ts';
+import type {
+  GateCapabilities,
+  GateSettingKind,
+  GateSettingOption,
+  SettingDormancy,
+} from './types.ts';
 
 /**
  * Gate settings read directly from names.bin (positions from DoorKing32's send builder, FUN_004aad40).
@@ -61,6 +66,8 @@ export interface GateSetting {
   help?: string;
   /** The capability the gate needs for this setting; clients hide the field when it is false. */
   requires?: keyof GateCapabilities;
+  /** Pure dormancy annotation when this setting's stored value is currently inactive. */
+  dormant?: SettingDormancy;
 }
 
 const toBcd = (value: number): number => (Math.floor(value / 10) << 4) | (value % 10);

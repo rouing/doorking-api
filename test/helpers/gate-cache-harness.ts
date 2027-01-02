@@ -983,19 +983,22 @@ export async function trackerGate(store: dk.Store, call: TestCall, { pull = true
   }
   const cookie = await signIn(call, 'admin', PW);
   const G = `/api/gates/${GATE_A.phoneNumber}`;
-  const relayTimes = async () => {
+  const relayTimeFields = async () => {
     const fields = (await call('GET', `${G}/settings`, { cookie })).body.fields as {
       key: string;
       value: unknown;
+      dormant?: { storedValue?: string };
     }[];
-    return ['relay1Time', 'relay2Time'].map(
-      (key) => fields.find((field) => field.key === key)?.value,
-    );
+    return ['relay1Time', 'relay2Time'].map((key) => fields.find((field) => field.key === key));
   };
+  const relayTimes = async () => (await relayTimeFields()).map((field) => field?.value);
+  const relayStoredTimes = async () =>
+    (await relayTimeFields()).map((field) => field?.dormant?.storedValue);
   return {
     cookie,
     G,
     relayTimes,
+    relayStoredTimes,
     put: (tracker: unknown) => call('PUT', `${G}/prefs`, { cookie, body: { tracker } }),
     settings: (body: unknown) => call('PUT', `${G}/settings`, { cookie, body }),
     stored: async () => (await dk.getPrefs(store, GATE_A.phoneNumber)).tracker,

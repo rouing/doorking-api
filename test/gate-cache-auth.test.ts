@@ -819,6 +819,19 @@ test(
           'owner',
           { enabled: false, from: '' },
         ),
+      (err: unknown) =>
+        err instanceof Error &&
+        'status' in err &&
+        err.status === 404 &&
+        /Gate not found/.test(err.message),
+    );
+    await assert.rejects(
+      () =>
+        dk.run(
+          store,
+          `INSERT INTO gate_email_settings (phone, mode, from_name, reply_to, updated_by, updated_at)
+           VALUES ('5559999', 'default', 'FK Test', '', 'owner', now())`,
+        ),
       (err: unknown) => errCode(err) === '23503',
     );
     await assert.rejects(

@@ -987,7 +987,7 @@ describe('gate-email CRUD, port allowlist & anti-exfiltration password rules', (
         '',
       );
 
-      // Switching back to default clears all SMTP columns in DB and clears tested_at.
+      // Switching back to default preserves SMTP columns (paused) and clears tested_at.
       await dk.markGateEmailTested(store, GATE_A.phoneNumber);
       const backDefault = await dk.upsertGateEmailSettings(
         store,
@@ -998,20 +998,37 @@ describe('gate-email CRUD, port allowlist & anti-exfiltration password rules', (
         { dnsLookup: publicDns },
       );
       assert.strictEqual(backDefault.mode, 'default');
-      assert.strictEqual(backDefault.smtp, null);
+      assert.deepStrictEqual(backDefault.smtp, {
+        host: 'smtp.oakridge.org',
+        port: 25,
+        security: 'auto',
+        username: '',
+        hasPassword: false,
+        fromAddress: 'noreply@oakridge.org',
+      });
       assert.strictEqual(backDefault.testedAt, null);
-      const clearedRow = await dk.one<Record<string, unknown>>(
+      assert.deepStrictEqual(backDefault.notes, [
+        {
+          scope: 'email',
+          code: 'MODE_INACTIVE',
+          key: 'smtp',
+          label: 'Custom SMTP',
+          message:
+            'Saved custom SMTP settings are paused while Platform default is active. Use Reset to remove them.',
+        },
+      ]);
+      const preservedRow = await dk.one<Record<string, unknown>>(
         store,
         'SELECT smtp_host, smtp_port, smtp_security, smtp_user, smtp_password, from_address FROM gate_email_settings WHERE phone = $1',
         [GATE_A.phoneNumber],
       );
-      assert.deepStrictEqual(clearedRow, {
-        smtp_host: '',
-        smtp_port: 587,
-        smtp_security: 'starttls',
+      assert.deepStrictEqual(preservedRow, {
+        smtp_host: 'smtp.oakridge.org',
+        smtp_port: 25,
+        smtp_security: 'auto',
         smtp_user: '',
         smtp_password: '',
-        from_address: '',
+        from_address: 'noreply@oakridge.org',
       });
 
       // Rejects CRLF / NUL in all string fields.
@@ -1059,6 +1076,460 @@ describe('gate-email CRUD, port allowlist & anti-exfiltration password rules', (
           ),
         /line break|null/i,
       );
+    }),
+  );
+});
+
+describe('R-13 paused SMTP preservation, parent-row locking & runtime isolation', () => {
+  const publicDns = makeDnsLookup({
+    'smtp.oakridge.org': [{ address: '93.184.216.34', family: 4 }],
+    'smtp.other.org': [{ address: '8.8.8.8', family: 4 }],
+  });
+  const platformCtx: dk.PlatformEmailContext = {
+    enabled: true,
+    from: 'Platform <noreply@platform.example.com>',
+  };
+
+  /** Wraps `store` so the first `FOR UPDATE` parent lock pauses until `release()` is called. */
+  function pauseAfterParentLock(store: dk.Store) {
+    const locked = Promise.withResolvers<void>();
+    const gate = Promise.withResolvers<void>();
+    let armed = true;
+    const poolProxy = new Proxy(store.pool, {
+      get(target, prop, receiver) {
+        if (prop === 'connect') {
+          return async () => {
+            const client = await target.connect();
+            const origQuery = client.query.bind(client) as (
+              text: string,
+              values?: unknown[],
+            ) => Promise<unknown>;
+            return new Proxy(client, {
+              get(c, cProp, cReceiver) {
+                if (cProp === 'query') {
+                  return async (text: string, values?: unknown[]) => {
+                    const res = await origQuery(text, values);
+                    if (armed && typeof text === 'string' && text.includes('FOR UPDATE')) {
+                      armed = false;
+                      locked.resolve();
+                      await gate.promise;
+                    }
+                    return res;
+                  };
+                }
+                const val: unknown = Reflect.get(c, cProp, cReceiver);
+                return typeof val === 'function' ? (val.bind(c) as unknown) : val;
+              },
+            });
+          };
+        }
+        const val: unknown = Reflect.get(target, prop, receiver);
+        return typeof val === 'function' ? (val.bind(target) as unknown) : val;
+      },
+    });
+    const wrapped: dk.Store = { ...store, pool: poolProxy, db: poolProxy };
+    return { store: wrapped, locked: locked.promise, release: gate.resolve };
+  }
+
+  async function waitForLockWaiter(store: dk.Store) {
+    for (let i = 0; i < 100; i++) {
+      const row = await dk.one<{ count: number }>(
+        store,
+        `SELECT COUNT(*)::int AS count FROM pg_stat_activity
+         WHERE datname = current_database() AND wait_event_type = 'Lock' AND state = 'active'`,
+      );
+      if ((row?.count ?? 0) >= 1) return;
+      // Postgres exposes cross-connection lock-wait state only via pg_stat_activity polling.
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    throw new Error('Timed out waiting for transaction to block on parent row lock');
+  }
+
+  test(
+    'pause -> reactivate reuses encrypted password; changed host requires password; runtime stays isolated while paused',
+    withStore(async (store) => {
+      await seedGates(store);
+      const saved = await dk.upsertGateEmailSettings(
+        store,
+        GATE_A.phoneNumber,
+        {
+          mode: 'smtp',
+          smtp: {
+            host: 'smtp.oakridge.org',
+            port: 465,
+            security: 'smtps',
+            username: 'relay@oakridge.org',
+            password: 'paused-secret-password',
+            fromAddress: 'noreply@oakridge.org',
+          },
+        },
+        'admina',
+        platformCtx,
+        { dnsLookup: publicDns },
+      );
+      assert.strictEqual(saved.mode, 'smtp');
+      assert.deepStrictEqual(saved.notes, []);
+
+      // Pause on platform default: metadata stays visible with MODE_INACTIVE note, runtime SMTP stays off.
+      const paused = await dk.upsertGateEmailSettings(
+        store,
+        GATE_A.phoneNumber,
+        { mode: 'default', fromName: 'Oakridge Default', replyTo: 'reply@oakridge.org' },
+        'admina',
+        platformCtx,
+        { dnsLookup: publicDns },
+      );
+      assert.strictEqual(paused.mode, 'default');
+      assert.deepStrictEqual(paused.smtp, {
+        host: 'smtp.oakridge.org',
+        port: 465,
+        security: 'smtps',
+        username: 'relay@oakridge.org',
+        hasPassword: true,
+        fromAddress: 'noreply@oakridge.org',
+      });
+      assert.strictEqual('password' in (paused.smtp ?? {}), false);
+      assert.strictEqual(paused.notes?.[0]?.code, 'MODE_INACTIVE');
+      assert.strictEqual(paused.notes?.[0]?.key, 'smtp');
+
+      // Runtime isolation while mode === 'default'.
+      const runtime = await dk.getGateEmailSettingsRuntime(store, GATE_A.phoneNumber);
+      assert.strictEqual(runtime?.mode, 'default');
+      assert.strictEqual(runtime?.smtp, null);
+      assert.strictEqual(await dk.hasGateSmtp(store, GATE_A.phoneNumber), false);
+      assert.strictEqual(await dk.hasAnyGateSmtp(store), false);
+
+      // Changed host while paused with blank password is still refused (400).
+      await assert.rejects(
+        () =>
+          dk.upsertGateEmailSettings(
+            store,
+            GATE_A.phoneNumber,
+            {
+              mode: 'smtp',
+              smtp: {
+                host: 'smtp.other.org',
+                port: 465,
+                security: 'smtps',
+                username: 'relay@oakridge.org',
+                fromAddress: 'noreply@oakridge.org',
+              },
+            },
+            'admina',
+            platformCtx,
+            { dnsLookup: publicDns },
+          ),
+        (err: Error & { status?: number }) => err.status === 400,
+      );
+
+      // Reactivating with identical host/port/security/username and blank password reuses stored secret.
+      const reactivated = await dk.upsertGateEmailSettings(
+        store,
+        GATE_A.phoneNumber,
+        {
+          mode: 'smtp',
+          smtp: {
+            host: 'smtp.oakridge.org',
+            port: 465,
+            security: 'smtps',
+            username: 'relay@oakridge.org',
+            fromAddress: 'noreply@oakridge.org',
+          },
+        },
+        'admina',
+        platformCtx,
+        { dnsLookup: publicDns },
+      );
+      assert.strictEqual(reactivated.mode, 'smtp');
+      assert.strictEqual(reactivated.smtp?.hasPassword, true);
+      assert.deepStrictEqual(reactivated.notes, []);
+      assert.strictEqual(
+        (await dk.getGateEmailSettingsRuntime(store, GATE_A.phoneNumber))?.smtp?.password,
+        'paused-secret-password',
+      );
+      assert.strictEqual(await dk.hasGateSmtp(store, GATE_A.phoneNumber), true);
+
+      // Missing gate returns 404 from upsertGateEmailSettings.
+      await assert.rejects(
+        () =>
+          dk.upsertGateEmailSettings(store, '5559999', { mode: 'default' }, 'admina', platformCtx),
+        (err: Error & { status?: number }) => err.status === 404,
+      );
+    }),
+  );
+
+  test(
+    'concurrent first smtp and default saves work cleanly in both orders (fresh and after Reset)',
+    withStore(async (store) => {
+      await seedGates(store);
+      const smtpBody = {
+        mode: 'smtp' as const,
+        smtp: {
+          host: 'smtp.oakridge.org',
+          port: 587,
+          security: 'starttls' as const,
+          username: 'relay@oakridge.org',
+          password: 'race-password-1',
+          fromAddress: 'noreply@oakridge.org',
+        },
+      };
+      const defaultBody = { mode: 'default' as const, fromName: 'Oakridge Default' };
+
+      for (const label of ['fresh', 'after-reset'] as const) {
+        if (label === 'after-reset') {
+          await dk.deleteGateEmailSettings(store, GATE_A.phoneNumber, platformCtx);
+        }
+        // Order 1: SMTP commits first, default waits on parent lock -> SMTP columns survive paused.
+        const holdSmtp = pauseAfterParentLock(store);
+        const smtpFirst = dk.upsertGateEmailSettings(
+          holdSmtp.store,
+          GATE_A.phoneNumber,
+          smtpBody,
+          'admina',
+          platformCtx,
+          { dnsLookup: publicDns },
+        );
+        await holdSmtp.locked;
+        const defaultSecond = dk.upsertGateEmailSettings(
+          store,
+          GATE_A.phoneNumber,
+          defaultBody,
+          'admina',
+          platformCtx,
+        );
+        await waitForLockWaiter(store);
+        holdSmtp.release();
+        await Promise.all([smtpFirst, defaultSecond]);
+
+        const afterOrder1 = await dk.getGateEmailSettings(store, GATE_A.phoneNumber, platformCtx);
+        assert.strictEqual(afterOrder1.mode, 'default', label);
+        assert.strictEqual(afterOrder1.smtp?.host, 'smtp.oakridge.org', label);
+        assert.strictEqual(afterOrder1.smtp?.hasPassword, true, label);
+        assert.strictEqual(afterOrder1.notes?.[0]?.code, 'MODE_INACTIVE', label);
+        assert.strictEqual(await dk.hasGateSmtp(store, GATE_A.phoneNumber), false, label);
+
+        // Order 2: default commits first, SMTP waits on parent lock -> SMTP saves cleanly.
+        await dk.deleteGateEmailSettings(store, GATE_A.phoneNumber, platformCtx);
+        const holdDefault = pauseAfterParentLock(store);
+        const defaultFirst = dk.upsertGateEmailSettings(
+          holdDefault.store,
+          GATE_A.phoneNumber,
+          defaultBody,
+          'admina',
+          platformCtx,
+        );
+        await holdDefault.locked;
+        const smtpSecond = dk.upsertGateEmailSettings(
+          store,
+          GATE_A.phoneNumber,
+          smtpBody,
+          'admina',
+          platformCtx,
+          { dnsLookup: publicDns },
+        );
+        await waitForLockWaiter(store);
+        holdDefault.release();
+        await Promise.all([defaultFirst, smtpSecond]);
+
+        const afterOrder2 = await dk.getGateEmailSettings(store, GATE_A.phoneNumber, platformCtx);
+        assert.strictEqual(afterOrder2.mode, 'smtp', label);
+        assert.strictEqual(afterOrder2.smtp?.host, 'smtp.oakridge.org', label);
+        assert.strictEqual(afterOrder2.smtp?.hasPassword, true, label);
+        assert.strictEqual(
+          (await dk.getGateEmailSettingsRuntime(store, GATE_A.phoneNumber))?.smtp?.password,
+          'race-password-1',
+          label,
+        );
+      }
+    }),
+  );
+
+  test(
+    'markGateEmailTested running alongside a first save preserves consistency in both orders',
+    withStore(async (store) => {
+      await seedGates(store);
+      const smtpBody = {
+        mode: 'smtp' as const,
+        smtp: {
+          host: 'smtp.oakridge.org',
+          port: 587,
+          security: 'starttls' as const,
+          username: 'relay@oakridge.org',
+          password: 'stamp-race-password',
+          fromAddress: 'noreply@oakridge.org',
+        },
+      };
+
+      // markGateEmailTested commits first, first smtp save waits -> SMTP saves cleanly (testedAt reset for new transport).
+      const holdStamp = pauseAfterParentLock(store);
+      const stampFirst = dk.markGateEmailTested(holdStamp.store, GATE_A.phoneNumber);
+      await holdStamp.locked;
+      const smtpAfter = dk.upsertGateEmailSettings(
+        store,
+        GATE_A.phoneNumber,
+        smtpBody,
+        'admina',
+        platformCtx,
+        { dnsLookup: publicDns },
+      );
+      await waitForLockWaiter(store);
+      holdStamp.release();
+      const [stampedAt] = await Promise.all([stampFirst, smtpAfter]);
+      assert.ok(stampedAt);
+      const afterStampFirst = await dk.getGateEmailSettings(store, GATE_A.phoneNumber, platformCtx);
+      assert.strictEqual(afterStampFirst.mode, 'smtp');
+      assert.strictEqual(afterStampFirst.smtp?.hasPassword, true);
+      assert.strictEqual(afterStampFirst.testedAt, null);
+
+      // First smtp save commits first, markGateEmailTested waits -> SMTP columns survive and testedAt is stamped.
+      await dk.deleteGateEmailSettings(store, GATE_A.phoneNumber, platformCtx);
+      const holdSmtp = pauseAfterParentLock(store);
+      const smtpFirst = dk.upsertGateEmailSettings(
+        holdSmtp.store,
+        GATE_A.phoneNumber,
+        smtpBody,
+        'admina',
+        platformCtx,
+        { dnsLookup: publicDns },
+      );
+      await holdSmtp.locked;
+      const stampAfter = dk.markGateEmailTested(store, GATE_A.phoneNumber);
+      await waitForLockWaiter(store);
+      holdSmtp.release();
+      await Promise.all([smtpFirst, stampAfter]);
+      const afterSmtpFirst = await dk.getGateEmailSettings(store, GATE_A.phoneNumber, platformCtx);
+      assert.strictEqual(afterSmtpFirst.mode, 'smtp');
+      assert.strictEqual(afterSmtpFirst.smtp?.hasPassword, true);
+      assert.ok(afterSmtpFirst.testedAt);
+    }),
+  );
+
+  test(
+    'concurrent DELETE Reset during default save stores no SMTP data; during blank-password smtp save returns 400',
+    withStore(async (store) => {
+      await seedGates(store);
+      const seedSmtp = async () =>
+        dk.upsertGateEmailSettings(
+          store,
+          GATE_A.phoneNumber,
+          {
+            mode: 'smtp',
+            smtp: {
+              host: 'smtp.oakridge.org',
+              port: 587,
+              security: 'starttls',
+              username: 'relay@oakridge.org',
+              password: 'reset-race-password',
+              fromAddress: 'noreply@oakridge.org',
+            },
+          },
+          'admina',
+          platformCtx,
+          { dnsLookup: publicDns },
+        );
+
+      // Reset commits first while default save waits -> stores NO SMTP data.
+      await seedSmtp();
+      const holdDel1 = pauseAfterParentLock(store);
+      const del1 = dk.deleteGateEmailSettings(holdDel1.store, GATE_A.phoneNumber, platformCtx);
+      await holdDel1.locked;
+      const defSave = dk.upsertGateEmailSettings(
+        store,
+        GATE_A.phoneNumber,
+        { mode: 'default', fromName: 'After Reset' },
+        'admina',
+        platformCtx,
+      );
+      await waitForLockWaiter(store);
+      holdDel1.release();
+      const [delRes1, defRes] = await Promise.all([del1, defSave]);
+      assert.strictEqual(delRes1.deleted, true);
+      assert.strictEqual(defRes.mode, 'default');
+      assert.strictEqual(defRes.smtp, null);
+      assert.deepStrictEqual(defRes.notes, []);
+
+      // Reset commits first while blank-password smtp save waits -> returns HTTP 400.
+      await seedSmtp();
+      const holdDel2 = pauseAfterParentLock(store);
+      const del2 = dk.deleteGateEmailSettings(holdDel2.store, GATE_A.phoneNumber, platformCtx);
+      await holdDel2.locked;
+      const smtpBlankSave = dk.upsertGateEmailSettings(
+        store,
+        GATE_A.phoneNumber,
+        {
+          mode: 'smtp',
+          smtp: {
+            host: 'smtp.oakridge.org',
+            port: 587,
+            security: 'starttls',
+            username: 'relay@oakridge.org',
+            fromAddress: 'noreply@oakridge.org',
+          },
+        },
+        'admina',
+        platformCtx,
+        { dnsLookup: publicDns },
+      );
+      await waitForLockWaiter(store);
+      holdDel2.release();
+      const [delRes2] = await Promise.all([
+        del2,
+        assert.rejects(
+          () => smtpBlankSave,
+          (err: Error & { status?: number }) => err.status === 400,
+        ),
+      ]);
+      assert.strictEqual(delRes2.deleted, true);
+      assert.strictEqual(
+        (await dk.getGateEmailSettings(store, GATE_A.phoneNumber, platformCtx)).smtp,
+        null,
+      );
+    }),
+  );
+
+  test(
+    'DNS lookup runs outside the database transaction so it does not hold the parent row lock',
+    withStore(async (store) => {
+      await seedGates(store);
+      const dnsStarted = Promise.withResolvers<void>();
+      const dnsRelease = Promise.withResolvers<void>();
+      const blockingDns: dk.SmtpDnsLookupFn = async () => {
+        dnsStarted.resolve();
+        await dnsRelease.promise;
+        return [{ address: '93.184.216.34', family: 4 }];
+      };
+      const smtpSave = dk.upsertGateEmailSettings(
+        store,
+        GATE_A.phoneNumber,
+        {
+          mode: 'smtp',
+          smtp: {
+            host: 'smtp.oakridge.org',
+            port: 587,
+            security: 'starttls',
+            username: 'relay@oakridge.org',
+            password: 'dns-outside-tx-password',
+            fromAddress: 'noreply@oakridge.org',
+          },
+        },
+        'admina',
+        platformCtx,
+        { dnsLookup: blockingDns },
+      );
+      await dnsStarted.promise;
+      // If DNS held the parent row lock, this default save would deadlock waiting on dnsRelease.
+      const concurrentDefault = await dk.upsertGateEmailSettings(
+        store,
+        GATE_A.phoneNumber,
+        { mode: 'default', fromName: 'While DNS Blocked' },
+        'admina',
+        platformCtx,
+      );
+      assert.strictEqual(concurrentDefault.fromName, 'While DNS Blocked');
+      dnsRelease.resolve();
+      const savedSmtp = await smtpSave;
+      assert.strictEqual(savedSmtp.mode, 'smtp');
+      assert.strictEqual(savedSmtp.smtp?.hasPassword, true);
     }),
   );
 });

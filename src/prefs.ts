@@ -10,10 +10,13 @@ import type {
   AlertCategory,
   AlertExtraRecipient,
   DeviceRange,
+  DormantNote,
   GateAlertSettings,
+  GateCapabilities,
   GatePrefs,
   RepeatedDeniedRule,
 } from './types.ts';
+import { publicTrackerSwitches } from './cloud-state.ts';
 import { ALERT_CATEGORIES, checkEmail } from './users.ts';
 import { httpError } from './errors.ts';
 import { bodyText } from './text.ts';
@@ -217,4 +220,79 @@ export function normalizeDeviceAssociation(list: unknown): DeviceRange[] {
     }
   }
   return rows.map(({ name, from, to }) => ({ name, from, to }));
+}
+
+/**
+ * Collects dormancy notes for gate-scoped preferences (`antiPassBack`, `buzzRelays`, and dormant
+ * Tracker switches) without network calls or leaking server-only Tracker fields.
+ */
+export function collectPrefsDormancyNotes(input: {
+  caps: Pick<GateCapabilities, 'supportsApb' | 'supportsTracker'>;
+  prefs: GatePrefs;
+  openableRelays?: readonly number[];
+}): DormantNote[] {
+  const { caps, prefs, openableRelays } = input;
+  const notes: DormantNote[] = [];
+  if (!caps.supportsApb && prefs.gateConfig?.antiPassBack === 'Y') {
+    notes.push({
+      scope: 'gateConfig',
+      code: 'CAPABILITY_UNSUPPORTED',
+      key: 'antiPassBack',
+      label: 'Anti-Pass Back',
+      message: 'Anti-Pass Back is saved as enabled, but this gate profile does not support it.',
+    });
+  }
+  const savedBuzz = prefs.residentPortal?.buzzRelays;
+  if (Array.isArray(savedBuzz) && savedBuzz.length > 0 && openableRelays) {
+    const openable = new Set(openableRelays);
+    const dormantBuzz = savedBuzz.filter((r) => !openable.has(r));
+    if (dormantBuzz.length > 0) {
+      notes.push({
+        scope: 'portal',
+        code: 'RELAY_NOT_OPENABLE',
+        key: 'buzzRelays',
+        label: 'Resident Buzz Relays',
+        message: `Saved buzz relay${dormantBuzz.length === 1 ? '' : 's'} ${dormantBuzz.join(', ')} ${dormantBuzz.length === 1 ? 'is' : 'are'} not currently openable on this gate.`,
+        keys: dormantBuzz.map(String),
+      });
+    }
+  }
+  const switches = publicTrackerSwitches(prefs.tracker);
+  if (switches) {
+    if (!caps.supportsTracker && (switches.enabled || switches.tracker1 || switches.tracker2)) {
+      const keys = [
+        ...(switches.enabled ? ['enabled'] : []),
+        ...(switches.tracker1 ? ['tracker1'] : []),
+        ...(switches.tracker2 ? ['tracker2'] : []),
+      ];
+      notes.push({
+        scope: 'tracker',
+        code: 'CAPABILITY_UNSUPPORTED',
+        key: 'tracker',
+        label: 'Tracker',
+        message:
+          'Tracker settings are saved, but this gate profile does not support Tracker expansion.',
+        keys,
+      });
+    } else if (
+      caps.supportsTracker &&
+      !switches.enabled &&
+      (switches.tracker1 || switches.tracker2)
+    ) {
+      const keys = [
+        ...(switches.tracker1 ? ['tracker1'] : []),
+        ...(switches.tracker2 ? ['tracker2'] : []),
+      ];
+      notes.push({
+        scope: 'tracker',
+        code: 'TRACKER_OFF',
+        key: 'tracker',
+        label: 'Tracker',
+        message:
+          'Tracker child switches are saved as on, but they are inactive while Tracker is off.',
+        keys,
+      });
+    }
+  }
+  return notes;
 }

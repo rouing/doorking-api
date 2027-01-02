@@ -573,6 +573,7 @@ export function createScheduler(
         store,
         operation: fresh,
         client: deps.cloudSidecar,
+        retireTrackerZeroSent: (tx, opId) => dk.retireTrackerZeroSent(tx, fresh.phone, opId),
         verifyWithSoapPull: async (verifyingOp) => {
           const transport = transportFor(gate);
           const pullReq = await transfers.sessionRequest(gate, 'residents');

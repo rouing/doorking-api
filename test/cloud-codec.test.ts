@@ -2343,6 +2343,7 @@ test('property: applying planned steps yields zero replan steps; hazards always 
       tracker: workTracker,
     });
 
+    portal.systemInfo.antiPassBackEnabled = true;
     const plan = planCloudSteps(base, working, portal, {
       blankLevel,
       vocab: CAPTURED_VOCAB,
@@ -4060,6 +4061,7 @@ test('M-3 (X-4): every emitted step obeys active Tracker state over all on/off/s
         tracker1Enabled: from.t1,
         tracker2Enabled: from.t2,
       });
+      portal.systemInfo.antiPassBackEnabled = true;
       for (const r of portal.relaysConfig.relays) {
         if (from.master && from.t1 && r.index === 1) r.time = '00';
         if (from.master && from.t2 && r.index === 2) r.time = '00';
@@ -4741,6 +4743,7 @@ test('M-6 (Y-9): exhaustive coverage of every editable GATE_SETTING_FIELDS entry
     tracker1Enabled: true,
     tracker2Enabled: true,
   });
+  mutableBasePortal.systemInfo.antiPassBackEnabled = true;
   for (const r of mutableBasePortal.relaysConfig.relays) {
     if (r.index <= 2) r.time = '00';
   }
@@ -6800,6 +6803,7 @@ test('BB-6: one-sided expansion relay keys are ignored symmetrically on Tracker 
     tracker: { enabled: true, tracker1: true, tracker2: true },
   });
   const portalOff = makeLivePortal({ trackerEnabled: false });
+  portalOff.systemInfo.antiPassBackEnabled = true;
   const onPlan = planCloudSteps(baseOff, workOn, portalOff, {
     blankLevel: '1',
     vocab: CAPTURED_VOCAB,
@@ -7054,6 +7058,9 @@ test('AA-14: compact step-traces.json planner cases match real planCloudSteps ou
       before = merged.portal;
     }
 
+    if (tc.name === 'all-remaining-screens' || tc.name === 'tracker-on-with-4-relay-screens') {
+      before = { ...before, systemInfo: { ...before.systemInfo, antiPassBackEnabled: true } };
+    }
     const { base, working } = buildBoardFromSpec(spec);
     const plan = planCloudSteps(base, working, before, {
       blankLevel: spec.nonMemPlus ? '' : '1',
@@ -7077,9 +7084,17 @@ test('AA-14: compact step-traces.json planner cases match real planCloudSteps ou
       tc.owners,
       `${tc.name}: owners drifted (UPDATE_STEP_TRACES=1 to rewrite)`,
     );
+    const expectedSteps =
+      tc.name === 'all-remaining-screens' || tc.name === 'tracker-on-with-4-relay-screens'
+        ? tc.steps.map((s) =>
+            s.kind === 'update_system_info'
+              ? { ...s, expectedBefore: { ...s.expectedBefore, antiPassBackEnabled: true } }
+              : s,
+          )
+        : tc.steps;
     assert.deepEqual(
       plan.steps,
-      tc.steps,
+      expectedSteps,
       `${tc.name}: steps drifted (UPDATE_STEP_TRACES=1 to rewrite)`,
     );
     return tc;
@@ -8884,4 +8899,115 @@ test('Series 30 adopts unassigned cards for non-zero codes; CSV 000 refuses with
       err instanceof Error &&
       /without an owner and can't be assigned here/.test(err.message),
   );
+});
+
+test('H-3 & B-4: strict 6-row table, APB Active<->Off on capable portal, false-flag refusal on all 10 apb* keys, and B-4 mismatch note', () => {
+  const baseBufs = makeEmptyBuffers(255);
+  const baseState = projectBoardToCloudState(baseBufs, decodeBoard(baseBufs), {
+    tracker: { enabled: false, tracker1: false, tracker2: false },
+  });
+
+  // Tracker off, relay 3-18 controls absent, gate values zero -> allowed.
+  const trackerOffPortal = makeLivePortal({ trackerEnabled: false });
+  const cleanPlan = planCloudSteps(baseState, baseState, trackerOffPortal, {
+    blankLevel: '1',
+    vocab: CAPTURED_VOCAB,
+  });
+  assert.deepEqual(cleanPlan.blockers, []);
+
+  // Differing non-blank inactive display text -> refused naming 8-line display text.
+  const diffDisplayPortal = makeLivePortal({
+    trackerEnabled: false,
+    overrides: {
+      systemMessage: {
+        mode: 'Single Line',
+        singleLineMessage: 'MSG',
+        singleLineInstructions: 'INSTR',
+        eightLineMessages: ['DIFFERING TEXT', '', '', ''],
+        eightLineInstructions: ['', '', '', ''],
+      },
+    },
+  });
+  const displayBlockers = cloudPortalSendBlockers(
+    baseState,
+    baseState,
+    diffDisplayPortal,
+    CAPTURED_VOCAB,
+  );
+  assert.ok(displayBlockers.some((b) => /8-line display text/i.test(b.message)));
+
+  // Hidden non-zero expansion selection while Tracker off -> refused.
+  const hiddenRelayWork = applyBoardSettings(cloneBuffers(baseBufs), {
+    holdOpenRelay3: '10000000',
+  });
+  const hiddenRelayState = projectBoardToCloudState(hiddenRelayWork, decodeBoard(hiddenRelayWork), {
+    tracker: { enabled: false, tracker1: false, tracker2: false },
+  });
+  const hiddenBlockers = cloudPortalSendBlockers(
+    baseState,
+    hiddenRelayState,
+    trackerOffPortal,
+    CAPTURED_VOCAB,
+  );
+  assert.ok(hiddenBlockers.length > 0);
+
+  // B-4: Active <-> Off works in both directions when portal antiPassBackEnabled === true.
+  const apbCapableOff = makeLivePortal({ trackerEnabled: false });
+  apbCapableOff.systemInfo.antiPassBackEnabled = true;
+  apbCapableOff.antiPassBack.mode = CAPTURED_VOCAB.apbMode.Off ?? 'Off';
+  const apbActiveBufs = applyBoardSettings(cloneBuffers(baseBufs), { apbMode: 'Active' });
+  const apbActiveState = projectBoardToCloudState(apbActiveBufs, decodeBoard(apbActiveBufs), {
+    tracker: { enabled: false, tracker1: false, tracker2: false },
+  });
+  const toActivePlan = planCloudSteps(baseState, apbActiveState, apbCapableOff, {
+    blankLevel: '1',
+    vocab: CAPTURED_VOCAB,
+  });
+  assert.deepEqual(toActivePlan.blockers, []);
+  assert.ok(toActivePlan.steps.some((s) => s.kind === 'update_anti_pass_back'));
+
+  const apbCapableOn = simApplySteps(apbCapableOff, toActivePlan.steps);
+  const toOffPlan = planCloudSteps(apbActiveState, baseState, apbCapableOn, {
+    blankLevel: '1',
+    vocab: CAPTURED_VOCAB,
+  });
+  assert.deepEqual(toOffPlan.blockers, []);
+  assert.ok(toOffPlan.steps.some((s) => s.kind === 'update_anti_pass_back'));
+
+  // B-4: antiPassBackEnabled === false refuses any difference across all 10 apb* keys.
+  const apbDisabledPortal = makeLivePortal({ trackerEnabled: false });
+  apbDisabledPortal.systemInfo.antiPassBackEnabled = false;
+  const apbEdits: Array<[string, string]> = [
+    ['apbMode', 'Active'],
+    ['apbRelaysIn', '1'],
+    ['apbRelaysOut', '2'],
+    ['apbCounterEvery', '15 Mins'],
+    ['apbCounterReset', '5'],
+    ['apbResyncAll', 'Yes'],
+    ['apbResyncList', '101,,,,'],
+    ['apbScheduleEnabled', 'Yes'],
+    ['apbScheduleDays', '1000000'],
+    ['apbScheduleTime', '08:00'],
+  ];
+  for (const [key, val] of apbEdits) {
+    const edited = applyBoardSettings(cloneBuffers(baseBufs), { [key]: val });
+    const editedState = projectBoardToCloudState(edited, decodeBoard(edited), {
+      tracker: { enabled: false, tracker1: false, tracker2: false },
+    });
+    const blockers = cloudPortalSendBlockers(
+      baseState,
+      editedState,
+      apbDisabledPortal,
+      CAPTURED_VOCAB,
+    );
+    assert.ok(
+      blockers.some(
+        (b) =>
+          b.code === 'SEND_UNSUPPORTED_DK_CLOUD' &&
+          b.message.includes(key) &&
+          /Anti-Pass Back is disabled/i.test(b.message),
+      ),
+      `expected B-4 refusal naming ${key}, got ${JSON.stringify(blockers)}`,
+    );
+  }
 });

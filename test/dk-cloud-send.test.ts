@@ -80,6 +80,7 @@ import {
   prepareSend,
   readBaseFiles,
   replaceBase,
+  retireTrackerZeroSent,
   saveCacheFiles,
 } from '../src/gate-cache.ts';
 import { getGate } from '../src/gate-list.ts';
@@ -1054,7 +1055,11 @@ test(
         Object.keys(await loadOperationFiles(store, op.operationId, 'working')).length,
         0,
       );
-      assert.deepEqual((await getPrefs(store, GATE_PHONE)).tracker, stalePrefs.tracker);
+      assert.deepEqual((await getPrefs(store, GATE_PHONE)).tracker, {
+        enabled: false,
+        tracker1: false,
+        tracker2: true,
+      });
       const pendingAfter = await getCloudPendingSendState(store, GATE_PHONE, ENTRY_ID, {
         overlayEnabled: true,
         supportsTracker: true,
@@ -1447,6 +1452,7 @@ test(
         store,
         operation: must(await getCloudOperation(store, preId)),
         client,
+        retireTrackerZeroSent: (tx, id) => retireTrackerZeroSent(tx, GATE_PHONE, id),
         verifyWithSoapPull: async () => {},
       });
       assert.equal((await getCloudOperation(store, preId))?.status, 'cancelled');
@@ -1480,6 +1486,7 @@ test(
         store,
         operation: must(await getCloudOperation(store, applyId)),
         client,
+        retireTrackerZeroSent: (tx, id) => retireTrackerZeroSent(tx, GATE_PHONE, id),
         verifyWithSoapPull: async () => {},
       });
       assert.equal((await getCloudOperation(store, applyId))?.status, 'partial_apply');
@@ -1519,6 +1526,7 @@ test(
         store,
         operation: must(await getCloudOperation(store, txId)),
         client,
+        retireTrackerZeroSent: (tx, id) => retireTrackerZeroSent(tx, GATE_PHONE, id),
         verifyWithSoapPull: async () => {},
       });
       assert.equal((await getCloudOperation(store, txId))?.status, 'transmit_unknown');
@@ -1545,6 +1553,7 @@ test(
         store,
         operation: must(await getCloudOperation(store, verifyId)),
         client: null,
+        retireTrackerZeroSent: (tx, id) => retireTrackerZeroSent(tx, GATE_PHONE, id),
         verifyWithSoapPull: async () => {
           soapPullRan = true;
           await run(
@@ -1759,6 +1768,7 @@ test(
         store,
         operation: must(await getCloudOperation(store, opId)),
         client,
+        retireTrackerZeroSent: (tx, id) => retireTrackerZeroSent(tx, GATE_PHONE, id),
         verifyWithSoapPull: async () => {},
       });
       assert.equal(settled?.status, 'cancelled');
@@ -1836,6 +1846,7 @@ test(
         store,
         operation: must(await getCloudOperation(store, opId)),
         client,
+        retireTrackerZeroSent: (tx, id) => retireTrackerZeroSent(tx, GATE_PHONE, id),
         verifyWithSoapPull: async () => {},
       });
       assert.equal(settled?.status, 'partial_apply');
@@ -2027,6 +2038,7 @@ test(
         store,
         operation: op,
         client: null,
+        retireTrackerZeroSent: (tx, id) => retireTrackerZeroSent(tx, GATE_PHONE, id),
         verifyWithSoapPull: async (recoveredOp) => {
           await settleS30({
             store,
@@ -2255,6 +2267,7 @@ test(
         store,
         operation: op,
         client,
+        retireTrackerZeroSent: (tx, id) => retireTrackerZeroSent(tx, GATE_PHONE, id),
         verifyWithSoapPull: async () => {},
       });
       assert.equal(fake.cancelCount, 0);
@@ -3468,6 +3481,7 @@ test(
           store,
           operation: must(await getCloudOperation(store, opId)),
           client,
+          retireTrackerZeroSent: (tx, id) => retireTrackerZeroSent(tx, GATE_PHONE, id),
           verifyWithSoapPull: async () => {},
         });
         assert.equal(fake.cancelCount, 1);
@@ -3576,6 +3590,7 @@ test(
         store,
         operation: must(await getCloudOperation(store, recOpId)),
         client,
+        retireTrackerZeroSent: (tx, id) => retireTrackerZeroSent(tx, GATE_PHONE, id),
         verifyWithSoapPull: async () => {},
       });
       assert.equal(cancelCalls, 1);
@@ -3588,6 +3603,7 @@ test(
         store,
         operation: must(await getCloudOperation(store, recOpId)),
         client,
+        retireTrackerZeroSent: (tx, id) => retireTrackerZeroSent(tx, GATE_PHONE, id),
         verifyWithSoapPull: async () => {},
       });
       assert.equal(cancelCalls, 2);
@@ -3892,6 +3908,7 @@ test(
           operation: must(await getCloudOperation(store, opId)),
           client,
           now: () => t0 + 5_000,
+          retireTrackerZeroSent: (tx, id) => retireTrackerZeroSent(tx, GATE_PHONE, id),
           verifyWithSoapPull: async () => {},
         });
         assert.equal(recovered?.status, 'applying');
@@ -5775,6 +5792,7 @@ test(
           operation: opRow,
           client,
           pollIntervalMs: 1,
+          retireTrackerZeroSent: (tx, id) => retireTrackerZeroSent(tx, GATE_PHONE, id),
           verifyWithSoapPull: async () => {
             throw new Error('unused');
           },
@@ -6070,6 +6088,7 @@ test(
         operation: opRow,
         client,
         pollIntervalMs: 1,
+        retireTrackerZeroSent: (tx, id) => retireTrackerZeroSent(tx, GATE_PHONE, id),
         verifyWithSoapPull: async () => {},
       });
       assert.equal(pending?.status, 'applying');
@@ -7117,6 +7136,7 @@ test(
               client,
               now: () => fakeNow,
               pollIntervalMs: 1,
+              retireTrackerZeroSent: (tx, id) => retireTrackerZeroSent(tx, GATE_PHONE, id),
               verifyWithSoapPull: async () => {},
             });
           }
@@ -7156,6 +7176,7 @@ test(
               client,
               now: () => lastGrant + 600_000,
               pollIntervalMs: 1,
+              retireTrackerZeroSent: (tx, id) => retireTrackerZeroSent(tx, GATE_PHONE, id),
               verifyWithSoapPull: async () => {},
             });
             row = must(await loadRow());
@@ -8577,6 +8598,7 @@ test(
         operation: rowBefore,
         client,
         pollIntervalMs: 1,
+        retireTrackerZeroSent: (tx, id) => retireTrackerZeroSent(tx, GATE_PHONE, id),
         verifyWithSoapPull: async () => {},
       });
       assert.equal(recovered?.status, 'verified', 'must accept row settled by another worker');
@@ -9474,6 +9496,7 @@ test(
           client: recClient,
           now: () => fakeNow,
           pollIntervalMs: 1,
+          retireTrackerZeroSent: (tx, id) => retireTrackerZeroSent(tx, GATE_PHONE, id),
           verifyWithSoapPull: async () => {},
         });
         assert.equal(recOp1?.status, 'transmitting');
@@ -9485,6 +9508,7 @@ test(
           client: recClient,
           now: () => fakeNow,
           pollIntervalMs: 1,
+          retireTrackerZeroSent: (tx, id) => retireTrackerZeroSent(tx, GATE_PHONE, id),
           verifyWithSoapPull: async () => {},
         });
         assert.equal(recOp2?.status, 'transmitting');
@@ -9496,6 +9520,7 @@ test(
           client: recClient,
           now: () => fakeNow,
           pollIntervalMs: 1,
+          retireTrackerZeroSent: (tx, id) => retireTrackerZeroSent(tx, GATE_PHONE, id),
           verifyWithSoapPull: async () => {},
         });
         assert.equal(recOp3?.status, 'transmit_unknown');
@@ -9578,6 +9603,7 @@ test(
             client: doneClient,
             now: () => fakeNow,
             pollIntervalMs: 1,
+            retireTrackerZeroSent: (tx, id) => retireTrackerZeroSent(tx, GATE_PHONE, id),
             verifyWithSoapPull: async (op) => {
               sawPersistedDone = op.transmitCompleted && op.dataCommSessionId === 'DCS-REC-DONE';
               throw new Error('soap pull offline');
@@ -10310,6 +10336,7 @@ test(
       client: null,
       now: () => nowMs,
       pollIntervalMs: 1,
+      retireTrackerZeroSent: (tx, id) => retireTrackerZeroSent(tx, GATE_PHONE, id),
       verifyWithSoapPull: async (op) => {
         pullRan = true;
         assert.equal(op.status, 'verifying');

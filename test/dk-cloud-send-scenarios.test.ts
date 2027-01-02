@@ -11,7 +11,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { listHistory } from '../src/audit.ts';
-import { planCloudSteps } from '../src/cloud-codec.ts';
+import { planCloudSteps, resolveTrackerTarget } from '../src/cloud-codec.ts';
 import {
   beginApplying,
   createPreflightOperation,
@@ -25,11 +25,13 @@ import {
   markTransmitPending,
   markTransmitting,
   recordAppliedSteps,
+  settleFromEvidence,
 } from '../src/cloud-operations.ts';
-import { createCloudSidecarClient } from '../src/cloud-sidecar-client.ts';
+import { createCloudSidecarClient, portalProjectionSchema } from '../src/cloud-sidecar-client.ts';
 import {
   PORTAL_LABELS,
   projectBoardToCloudState,
+  trackerIntentFromPrefs,
   type PortalVocabulary,
 } from '../src/cloud-state.ts';
 import type {
@@ -62,17 +64,22 @@ import {
   acceptSentPull,
   applyPull,
   cacheStatus,
+  markTrackerZeroSent,
   prepareSend,
   readBaseFiles,
   readCacheFiles,
+  reconcileTrackerOnSwitch,
+  resetCache,
   resolveConflict,
+  retireTrackerZeroSent,
   saveCacheFiles,
+  writeCacheFiles,
 } from '../src/gate-cache.ts';
 import { getGate } from '../src/gate-list.ts';
 import { buildSessionRequest, capabilitiesFor } from '../src/gate-pull.ts';
 import { decodeWorking } from '../src/gate-state.ts';
 import { markRerollsSynced } from '../src/portal.ts';
-import { setPrefs } from '../src/prefs.ts';
+import { getPrefs, setPrefs } from '../src/prefs.ts';
 import {
   DkCloudOperationError,
   DkCloudOverlayTransport,
@@ -82,13 +89,15 @@ import {
   type GateTransport,
   type SettleCloudVerificationInput,
 } from '../src/transports/index.ts';
-import type { AreaCodeMode, BoardFiles } from '../src/types.ts';
+import type { AreaCodeMode, BoardFiles, DormantNote } from '../src/types.ts';
 import { createCameraRunner } from '../index.ts';
 import type { Gate, GateSseEvent } from '../web/context.ts';
 import { createJobs } from '../web/jobs.ts';
 import { createLockManager } from '../web/jobs/lock-manager.ts';
 import { createModules } from '../web/modules.ts';
 import { connectionsRoutes } from '../web/routes/connections.ts';
+import { portalRoutes } from '../web/routes/portal.ts';
+import { workingCopyRoutes } from '../web/routes/working-copy.ts';
 import type { Route } from '../web/routing.ts';
 import { must } from './helpers/assert.ts';
 import {
@@ -772,6 +781,7 @@ test(
         store,
         operation: must(await getCloudOperation(store, opId)),
         client,
+        retireTrackerZeroSent: (tx, id) => retireTrackerZeroSent(tx, GATE_PHONE, id),
         verifyWithSoapPull: async () => {
           throw new Error('must not pull');
         },
@@ -808,6 +818,7 @@ test(
         store,
         operation: must(await getCloudOperation(store, opId)),
         client,
+        retireTrackerZeroSent: (tx, id) => retireTrackerZeroSent(tx, GATE_PHONE, id),
         verifyWithSoapPull: async () => {},
       });
       assert.equal((await getCloudOperation(store, opId))?.status, 'cancelled');
@@ -868,6 +879,7 @@ test(
         store,
         operation: must(await getCloudOperation(store, opId)),
         client,
+        retireTrackerZeroSent: (tx, id) => retireTrackerZeroSent(tx, GATE_PHONE, id),
         verifyWithSoapPull: async () => {},
       });
       assert.equal((await getCloudOperation(store, opId))?.status, 'conflict');
@@ -901,6 +913,7 @@ test(
         store,
         operation: must(await getCloudOperation(store, opId)),
         client,
+        retireTrackerZeroSent: (tx, id) => retireTrackerZeroSent(tx, GATE_PHONE, id),
         verifyWithSoapPull: async () => {},
       });
       assert.equal((await getCloudOperation(store, opId))?.status, 'partial_apply');
@@ -932,6 +945,7 @@ test(
         store,
         operation: must(await getCloudOperation(store, opId)),
         client,
+        retireTrackerZeroSent: (tx, id) => retireTrackerZeroSent(tx, GATE_PHONE, id),
         verifyWithSoapPull: async () => {},
       });
       const op = must(await getCloudOperation(store, opId));
@@ -967,6 +981,7 @@ test(
         store,
         operation: must(await getCloudOperation(store, opId)),
         client,
+        retireTrackerZeroSent: (tx, id) => retireTrackerZeroSent(tx, GATE_PHONE, id),
         verifyWithSoapPull: async () => {},
       });
       assert.equal((await getCloudOperation(store, opId))?.status, 'partial_apply');
@@ -1002,6 +1017,7 @@ test(
         store,
         operation: must(await getCloudOperation(store, opId)),
         client,
+        retireTrackerZeroSent: (tx, id) => retireTrackerZeroSent(tx, GATE_PHONE, id),
         verifyWithSoapPull: async (op) => {
           await settleS30({
             store,
@@ -1030,6 +1046,7 @@ test(
       store,
       operation: must(await getCloudOperation(store, opId)),
       client: null,
+      retireTrackerZeroSent: (tx, id) => retireTrackerZeroSent(tx, GATE_PHONE, id),
       verifyWithSoapPull: async () => {
         throw new Error('SOAP pull timed out');
       },
@@ -1058,6 +1075,7 @@ test(
       store,
       operation: must(await getCloudOperation(store, opId)),
       client: null,
+      retireTrackerZeroSent: (tx, id) => retireTrackerZeroSent(tx, GATE_PHONE, id),
       verifyWithSoapPull: async (op) => {
         await settleS30({
           store,
@@ -1161,6 +1179,7 @@ test(
         store,
         operation: must(await getCloudOperation(store, opId)),
         client: null,
+        retireTrackerZeroSent: (tx, id) => retireTrackerZeroSent(tx, GATE_PHONE, id),
         verifyWithSoapPull: async () => {},
       });
       assert.equal(
@@ -1178,6 +1197,7 @@ test(
         store,
         operation: must(await getCloudOperation(store, opId)),
         client: null,
+        retireTrackerZeroSent: (tx, id) => retireTrackerZeroSent(tx, GATE_PHONE, id),
         verifyWithSoapPull: async () => {},
       });
       assert.equal(
@@ -1460,17 +1480,26 @@ test(
 test(
   'Tracker-only edit with unchanged board files is sendable and second Tracker edit mid-send stays pending',
   withStore(async (store) => {
-    const files = synthFiles();
+    const files = synthFiles({ relay1Time: '0' });
     const gate = await seedCloudGate(store, files);
     await setPrefs(store, GATE_PHONE, {
       tracker: { enabled: true, tracker1: true, tracker2: false },
     });
     assert.equal((await cacheStatus(store, GATE_PHONE)).edited, false);
 
-    const portalBefore = makeSynthPortal({
+    const basePortal = makeSynthPortal({
       trackerEnabled: true,
       tracker1Enabled: true,
     });
+    const portalBefore: PortalContent = {
+      ...basePortal,
+      relaysConfig: {
+        ...basePortal.relaysConfig,
+        relays: basePortal.relaysConfig.relays.map((r) =>
+          r.index === 1 ? { ...r, time: '00' } : r,
+        ),
+      },
+    };
     await withFakeSidecar(portalBefore, async (url) => {
       const client = createCloudSidecarClient({ sidecarUrl: url, sidecarToken: TEST_TOKEN });
       const transport = createDkCloudOverlayTransport(gate, makeDummyInner(files), {
@@ -3413,7 +3442,7 @@ test(
       mode: 255 as const,
       baseMode: 255 as const,
       gate,
-      sessionConfig: normalizeSessionConfig(gate, {}, GATE_DEFAULTS),
+      sessionConfig: normalizeSessionConfig(gate, {}, GATE_DEFAULTS, CLOUD_CAPS),
     };
     const hashUnknown = computeSendDiffHash(store.key, {
       ...baseDiffInput,
@@ -3795,12 +3824,27 @@ test(
     });
 
     // 10. Tracker-only retry after tracker_transmit_unproven verify_mismatch sends actual Tracker toggle steps.
+    const withRelay1Zero = (files: BoardFiles): BoardFiles => {
+      const names = Buffer.from(must(files['names.bin']));
+      names[0x04] = 0;
+      return { ...files, 'names.bin': names };
+    };
+    const withPortalRelay1Zero = (portal: PortalContent): PortalContent => ({
+      ...portal,
+      relaysConfig: {
+        ...portal.relaysConfig,
+        relays: portal.relaysConfig.relays.map((r) => (r.index === 1 ? { ...r, time: '00' } : r)),
+      },
+    });
+    const baseFilesZero = withRelay1Zero(baseFiles);
     await setPrefs(store, GATE_PHONE, {
       tracker: { enabled: true, tracker1: true, tracker2: false },
     });
-    const trackerRetryOpId = await seedUnknownOp(baseFiles, {
+    const trackerRetryOpId = await seedUnknownOp(baseFilesZero, {
       nonBinaryIntent: { enabled: true, tracker1: true, tracker2: false },
     });
+    // Keep raw relay 1 time ('7') in working copy so the derived zero stays pending before send.
+    await saveCacheFiles(store, GATE_PHONE, baseFiles, 255);
     await run(
       store,
       `UPDATE gate_cloud_operations
@@ -3810,14 +3854,19 @@ test(
        WHERE operation_id = $1`,
       [trackerRetryOpId],
     );
+    const pendingBeforeCase10 = await cacheStatus(store, GATE_PHONE);
+    assert.equal(pendingBeforeCase10.edited, true);
+    assert.equal(pendingBeforeCase10.nonBinaryPending, true);
     await withFakeSidecar(portalBase, async (url, fake) => {
-      fake.appliedProjection = makeSynthPortal({
-        trackerEnabled: true,
-        tracker1Enabled: true,
-      });
+      fake.appliedProjection = withPortalRelay1Zero(
+        makeSynthPortal({
+          trackerEnabled: true,
+          tracker1Enabled: true,
+        }),
+      );
       const trackerRes = await runOneClick({
         pullResult: baseFiles,
-        pullAfterSend: baseFiles,
+        pullAfterSend: baseFilesZero,
         sidecarUrl: url,
       });
       assert.equal(trackerRes.job.state, 'done', trackerRes.job.error);
@@ -4194,12 +4243,16 @@ test(
     // 14. Real code-only sequence with zero stored 'pulled' files:
     // resident + Tracker send ends unknown -> first reading foreign/old (settled by code, not SQL) ->
     // prepared board arrives -> Send settles tracker_transmit_unproven -> next Send toggles Tracker.
+    const editedWorkingZero = withRelay1Zero(editedWorking);
     await setPrefs(store, GATE_PHONE, {
       tracker: { enabled: true, tracker1: true, tracker2: false },
     });
-    const seqOpId = await seedUnknownOp(editedWorking, {
+    const seqOpId = await seedUnknownOp(editedWorkingZero, {
       nonBinaryIntent: { enabled: true, tracker1: true, tracker2: false },
     });
+    // Restore raw relay 1 time ('7') in working copy so the derived zero stays pending.
+    await saveCacheFiles(store, GATE_PHONE, editedWorking, 255);
+    assert.equal((await cacheStatus(store, GATE_PHONE)).edited, true);
     await run(
       store,
       `UPDATE gate_cloud_operations
@@ -4229,9 +4282,20 @@ test(
       );
       assert.equal(Number(pulledRows1?.n ?? '0'), 0);
 
-      // Prepared board arrives -> Send settles tracker_transmit_unproven (still zero 'pulled' rows).
-      const trackerUnprovenRes = await runOneClick({
+      // Stale check pull still reading raw '7' is rejected as foreign (not matching effective zero).
+      const staleRawRes = await runOneClick({
         pullResult: editedWorking,
+        sidecarUrl: url,
+      });
+      assert.equal(staleRawRes.job.state, 'failed');
+      assert.equal(
+        (await getCloudOperation(store, seqOpId))?.errorDetail?.reason,
+        'state_mismatch',
+      );
+
+      // Prepared board (with effective zero) arrives -> Send settles tracker_transmit_unproven (still zero 'pulled' rows).
+      const trackerUnprovenRes = await runOneClick({
+        pullResult: editedWorkingZero,
         sidecarUrl: url,
       });
       assert.equal(trackerUnprovenRes.job.state, 'failed');
@@ -4275,11 +4339,11 @@ test(
       assert.equal(tSchedJobs.publicJobFor(gate, { isAdmin: true }).state, 'failed');
       assert.equal(
         must(await readBaseFiles(store, GATE_PHONE)).files['names.bin']?.equals(
-          must(editedWorking['names.bin']),
+          must(editedWorkingZero['names.bin']),
         ),
         true,
       );
-      const tManualJobs = makePullJobs(url, editedWorking);
+      const tManualJobs = makePullJobs(url, editedWorkingZero);
       const tManualClaim = await tManualJobs.acquireAccount(gate);
       await tManualJobs.startPull(gate, 'residents', tManualClaim);
       await waitForAppIdle({ ...modules, jobs: tManualJobs });
@@ -4293,30 +4357,32 @@ test(
         'tracker_transmit_unproven',
       );
 
-      // Next Send matches currentBase (= editedWorking) and sends the real Tracker toggle step.
+      // Next Send matches currentBase (= editedWorkingZero) and sends the real Tracker toggle step.
       fake.preflightProjection = portalAfter;
-      fake.appliedProjection = makeSynthPortal({
-        trackerEnabled: true,
-        tracker1Enabled: true,
-        overrides: {
-          residents: [
-            makePortalResident({
-              id: 'res-101',
-              directoryCode: '101',
-              name: 'ONECLICK EDITED',
-              areaCode: '',
-              phone: '555-0100',
-              entryCode: '',
-              securityLevel: '01',
-              elevatorRefno: '1',
-              cards: [{ device: '00508', notes: '' }],
-            }),
-          ],
-        },
-      });
+      fake.appliedProjection = withPortalRelay1Zero(
+        makeSynthPortal({
+          trackerEnabled: true,
+          tracker1Enabled: true,
+          overrides: {
+            residents: [
+              makePortalResident({
+                id: 'res-101',
+                directoryCode: '101',
+                name: 'ONECLICK EDITED',
+                areaCode: '',
+                phone: '555-0100',
+                entryCode: '',
+                securityLevel: '01',
+                elevatorRefno: '1',
+                cards: [{ device: '00508', notes: '' }],
+              }),
+            ],
+          },
+        }),
+      );
       const finalTrackerRes = await runOneClick({
-        pullResult: editedWorking,
-        pullAfterSend: editedWorking,
+        pullResult: editedWorkingZero,
+        pullAfterSend: editedWorkingZero,
         sidecarUrl: url,
       });
       assert.equal(finalTrackerRes.job.state, 'done', finalTrackerRes.job.error);
@@ -5520,3 +5586,2305 @@ test(
     });
   }),
 );
+
+test(
+  'M-3 Scenario 14: zero-write settlement retires only its own zeroSentN marker and preserves earlier uncertain markers and explicit 5->0 edits',
+  withStore(async (store) => {
+    const baseFiles = synthFiles({ relay1Time: '5' });
+    await seedCloudGate(store, baseFiles);
+    await setPrefs(store, GATE_PHONE, {
+      tracker: { enabled: true, tracker1: true, tracker2: false, prevTime1: '5' },
+    });
+    const opA = crypto.randomUUID();
+    const opB = crypto.randomUUID();
+    const fence = new Date(Date.now() - 60_000);
+
+    // Earlier uncertain opA owns zeroSent1.
+    await markTrackerZeroSent(store, GATE_PHONE, [1], opA);
+    assert.equal((await getPrefs(store, GATE_PHONE)).tracker?.zeroSent1, opA);
+
+    // Later opB enters applying with 0 steps; mark must NOT overwrite opA's marker.
+    await createPreflightOperation(store, {
+      operationId: opB,
+      phone: GATE_PHONE,
+      accountLockKey: ACCOUNT_KEY,
+      entrySystemId: ENTRY_ID,
+      accountFenceUntil: fence,
+      actor: 'admin',
+      jobOrigin: 'web',
+      baseMode: 255,
+      workingMode: 255,
+      nonBinaryIntent: { enabled: true, tracker1: true, tracker2: false },
+    });
+    await beginApplying(store, {
+      operationId: opB,
+      transferMode: 'full',
+      accountFenceUntil: fence,
+      preparedAt: new Date(),
+      actor: 'admin',
+      jobOrigin: 'web',
+      baseMode: 255,
+      workingMode: 255,
+      nonBinaryIntent: { enabled: true, tracker1: true, tracker2: false },
+      stepPlan: [],
+      baseFiles,
+      workingFiles: baseFiles,
+      snapshot: { reason: 'pre_apply', projection: makeSynthPortal() },
+      onCommit: async (tx) => {
+        await markTrackerZeroSent(tx, GATE_PHONE, [1], opB);
+      },
+    });
+    assert.equal((await getPrefs(store, GATE_PHONE)).tracker?.zeroSent1, opA);
+
+    // Proven zero-write settlement of opB leaves opA's marker intact.
+    await settleFromEvidence(store, {
+      operationId: opB,
+      expectedStatus: 'applying',
+      evidence: {
+        kind: 'authoritative',
+        phase: 'failed',
+        appliedSteps: [],
+        errorCode: 'CLOUD_STATE_CONFLICT',
+      },
+      retireTrackerZeroSent: (tx, id) => retireTrackerZeroSent(tx, GATE_PHONE, id),
+    });
+    assert.equal((await getPrefs(store, GATE_PHONE)).tracker?.zeroSent1, opA);
+
+    // Proven zero-write settlement of opA itself clears opA's marker.
+    const opA2 = crypto.randomUUID();
+    await run(store, 'DELETE FROM gate_cloud_operations WHERE phone = $1', [GATE_PHONE]);
+    await setPrefs(store, GATE_PHONE, {
+      tracker: { enabled: false, tracker1: false, tracker2: false, prevTime1: '5' },
+    });
+    await markTrackerZeroSent(store, GATE_PHONE, [1], opA2);
+    assert.equal((await getPrefs(store, GATE_PHONE)).tracker?.zeroSent1, opA2);
+    await createPreflightOperation(store, {
+      operationId: opA2,
+      phone: GATE_PHONE,
+      accountLockKey: ACCOUNT_KEY,
+      entrySystemId: ENTRY_ID,
+      accountFenceUntil: fence,
+      actor: 'admin',
+      jobOrigin: 'web',
+      baseMode: 255,
+      workingMode: 255,
+      nonBinaryIntent: { enabled: false, tracker1: false, tracker2: false },
+    });
+    await beginApplying(store, {
+      operationId: opA2,
+      transferMode: 'full',
+      accountFenceUntil: fence,
+      preparedAt: new Date(),
+      actor: 'admin',
+      jobOrigin: 'web',
+      baseMode: 255,
+      workingMode: 255,
+      nonBinaryIntent: { enabled: false, tracker1: false, tracker2: false },
+      stepPlan: [],
+      baseFiles,
+      workingFiles: baseFiles,
+      snapshot: { reason: 'pre_apply', projection: makeSynthPortal() },
+    });
+    await settleFromEvidence(store, {
+      operationId: opA2,
+      expectedStatus: 'applying',
+      evidence: {
+        kind: 'authoritative',
+        phase: 'cancelled',
+        appliedSteps: [],
+      },
+      retireTrackerZeroSent: (tx, id) => retireTrackerZeroSent(tx, GATE_PHONE, id),
+    });
+    const prefsAfterOpA2 = await getPrefs(store, GATE_PHONE);
+    assert.equal(prefsAfterOpA2.tracker?.zeroSent1, undefined);
+    assert.equal(prefsAfterOpA2.tracker?.prevTime1, undefined);
+
+    // Pre-mark off -> explicit 0 -> mark -> proven zero-write:
+    // raw stays '0', no prevTime1/zeroSent1, and explicit 5->0 edit stays unsent (base stays 5).
+    await run(store, 'DELETE FROM gate_cloud_operations WHERE phone = $1', [GATE_PHONE]);
+    await setPrefs(store, GATE_PHONE, {
+      tracker: { enabled: false, tracker1: false, tracker2: false },
+    });
+    const zeroWorking = synthFiles({ relay1Time: '0' });
+    await saveCacheFiles(store, GATE_PHONE, zeroWorking, 255);
+    const opC = crypto.randomUUID();
+    await createPreflightOperation(store, {
+      operationId: opC,
+      phone: GATE_PHONE,
+      accountLockKey: ACCOUNT_KEY,
+      entrySystemId: ENTRY_ID,
+      accountFenceUntil: fence,
+      actor: 'admin',
+      jobOrigin: 'web',
+      baseMode: 255,
+      workingMode: 255,
+      nonBinaryIntent: { enabled: false, tracker1: false, tracker2: false },
+    });
+    await beginApplying(store, {
+      operationId: opC,
+      transferMode: 'full',
+      accountFenceUntil: fence,
+      preparedAt: new Date(),
+      actor: 'admin',
+      jobOrigin: 'web',
+      baseMode: 255,
+      workingMode: 255,
+      nonBinaryIntent: { enabled: false, tracker1: false, tracker2: false },
+      stepPlan: [],
+      baseFiles,
+      workingFiles: zeroWorking,
+      snapshot: { reason: 'pre_apply', projection: makeSynthPortal() },
+      onCommit: async (tx) => {
+        await markTrackerZeroSent(tx, GATE_PHONE, [1], opC);
+      },
+    });
+    await settleFromEvidence(store, {
+      operationId: opC,
+      expectedStatus: 'applying',
+      evidence: { kind: 'authoritative', phase: 'cancelled', appliedSteps: [] },
+      retireTrackerZeroSent: (tx, id) => retireTrackerZeroSent(tx, GATE_PHONE, id),
+    });
+    const prefsAfterOpC = await getPrefs(store, GATE_PHONE);
+    assert.equal(prefsAfterOpC.tracker?.prevTime1, undefined);
+    assert.equal(prefsAfterOpC.tracker?.zeroSent1, undefined);
+    assert.equal((await cacheStatus(store, GATE_PHONE)).edited, true);
+    assert.equal(must(must(await readBaseFiles(store, GATE_PHONE)).files['names.bin'])[0x04], 5);
+    assert.equal(must(must(await readCacheFiles(store, GATE_PHONE))['names.bin']).data[0x04], 0);
+  }),
+);
+
+function portalWithRelay1(portal: PortalContent, time: string): PortalContent {
+  return {
+    ...portal,
+    relaysConfig: {
+      ...portal.relaysConfig,
+      relays: portal.relaysConfig.relays.map((r) => (r.index === 1 ? { ...r, time } : r)),
+    },
+  };
+}
+
+function loadTestServerConfig(url: string) {
+  const tmpCfg = path.join(os.tmpdir(), `dk-cloud-test-${crypto.randomUUID()}.json`);
+  fs.writeFileSync(tmpCfg, '{}', { mode: 0o600 });
+  try {
+    return loadConfig({
+      file: tmpCfg,
+      env: {
+        CLOUD_SIDECAR_URL: url,
+        CLOUD_SIDECAR_TOKEN: TEST_TOKEN,
+        CLOUD_GRID_READ_TIMEOUT_MS: '5000',
+        CLOUD_APPLY_TIMEOUT_MS: '5000',
+        CLOUD_TRIGGER_TIMEOUT_MS: '2000',
+      },
+      args: [],
+    });
+  } finally {
+    fs.rmSync(tmpCfg, { force: true });
+  }
+}
+
+test(
+  'Check A: DK Cloud onVerified mid-send switch-off preserves prevTime1 and zeroSent1',
+  withStore(async (store) => {
+    const baseFiles = synthFiles({ relay1Time: '5' });
+    const gate = await seedCloudGate(store, baseFiles);
+    await setPrefs(store, GATE_PHONE, {
+      tracker: { enabled: true, tracker1: true, tracker2: false, prevTime1: '5' },
+    });
+    const portalBefore = portalWithRelay1(
+      makeSynthPortal({ trackerEnabled: true, tracker1Enabled: false }),
+      '05',
+    );
+    const portalAfter = portalWithRelay1(
+      makeSynthPortal({ trackerEnabled: true, tracker1Enabled: true }),
+      '00',
+    );
+    const zeroFiles = synthFiles({ relay1Time: '0' });
+
+    await withFakeSidecar(portalBefore, async (url, fake) => {
+      fake.appliedProjection = portalAfter;
+      const serverConfig = loadTestServerConfig(url);
+      const cloudConfig = makeCloudConfig(url);
+      const modules = createModules(
+        { config: serverConfig, store, cameras: createCameraRunner(), mailer: null },
+        () => 0,
+      );
+      const client = createCloudSidecarClient({ sidecarUrl: url, sidecarToken: TEST_TOKEN });
+      const customJobs = createJobs({
+        ...modules.context,
+        ...modules.editing,
+        ...modules.mail,
+        ...modules.push,
+        ...modules.snapshots,
+        ...modules.webhooks,
+        cloudSidecar: client,
+        transportFor: (g) =>
+          createDkCloudOverlayTransport(g, makeDummyInner(zeroFiles), {
+            config: cloudConfig,
+            store,
+            client,
+            decodeWorking: decodeS30,
+            vocab: CAPTURED_VOCAB,
+            pollIntervalMs: 5,
+          }),
+      });
+      try {
+        const plan = await customJobs.prepareGateSend(gate, { preview: true });
+        assert.deepEqual(plan.maskedRelays, [1]);
+        const opId = crypto.randomUUID();
+        const fence = new Date(Date.now() + 60_000);
+        await createPreflightOperation(store, {
+          operationId: opId,
+          phone: GATE_PHONE,
+          accountLockKey: ACCOUNT_KEY,
+          entrySystemId: ENTRY_ID,
+          accountFenceUntil: fence,
+          actor: 'admin',
+          jobOrigin: 'web',
+          baseMode: 255,
+          workingMode: 255,
+          nonBinaryIntent: { enabled: true, tracker1: true, tracker2: false },
+        });
+        await beginApplying(store, {
+          operationId: opId,
+          transferMode: 'full',
+          accountFenceUntil: fence,
+          preparedAt: new Date(),
+          actor: 'admin',
+          jobOrigin: 'web',
+          baseMode: 255,
+          workingMode: 255,
+          nonBinaryIntent: { enabled: true, tracker1: true, tracker2: false },
+          maskedRelays: plan.maskedRelays,
+          stepPlan: [],
+          baseFiles,
+          workingFiles: plan.storedFiles,
+          snapshot: { reason: 'pre_apply', projection: portalBefore },
+          onCommit: async (tx) => {
+            await markTrackerZeroSent(tx, GATE_PHONE, [1], opId);
+          },
+        });
+        await markTransmitPending(store, opId, { accountFenceUntil: fence });
+        await markTransmitting(store, opId, { dataCommSessionId: 'sess-check-a' });
+        await settleFromEvidence(store, {
+          operationId: opId,
+          expectedStatus: 'transmitting',
+          evidence: {
+            kind: 'authoritative',
+            phase: 'transmit_complete',
+            appliedSteps: [],
+            sendTriggered: true,
+          },
+        });
+        const verifyingOp = must(await getCloudOperation(store, opId));
+        assert.equal(verifyingOp.status, 'verifying');
+        // Switch Tracker off while the send is in flight (before onVerified runs).
+        const switched = await reconcileTrackerOnSwitch(
+          store,
+          GATE_PHONE,
+          { enabled: false, tracker1: false, tracker2: false },
+          CLOUD_CAPS,
+        );
+        await setPrefs(store, GATE_PHONE, { tracker: switched.tracker });
+        assert.equal((await getPrefs(store, GATE_PHONE)).tracker?.prevTime1, '5');
+        assert.equal((await getPrefs(store, GATE_PHONE)).tracker?.zeroSent1, opId);
+
+        fake.ops.set(opId, {
+          state: makeSidecarOperationState({
+            operationId: opId,
+            phase: 'transmit_complete',
+            sendTriggered: true,
+          }),
+          preflight: portalBefore,
+          applied: portalAfter,
+          commands: {},
+        });
+        // Run settlement through scheduler's recoverCloudOperations -> settleResidentsPull -> onVerified.
+        await customJobs.recoverCloudOperations();
+        await waitForAppIdle({ jobs: customJobs });
+
+        const doneOp = must(await getCloudOperation(store, opId));
+        assert.equal(doneOp.status, 'verified');
+        const afterTracker = (await getPrefs(store, GATE_PHONE)).tracker;
+        assert.equal(afterTracker?.prevTime1, '5');
+        assert.equal(afterTracker?.zeroSent1, opId);
+      } finally {
+        await waitForAppIdle({ jobs: customJobs });
+      }
+    });
+  }),
+);
+
+test(
+  'M-3 Scenario 11: Tracker toggled both directions, pre-mark off explicit 0 vs raw 5 companion, and nonBinaryPending',
+  withStore(async (store) => {
+    const baseFiles = synthFiles({ relay1Time: '5' });
+    await seedCloudGate(store, baseFiles);
+    const zeroFiles = synthFiles({ relay1Time: '0' });
+
+    // Direction 1: off -> on while send is in flight.
+    await setPrefs(store, GATE_PHONE, {
+      tracker: { enabled: false, tracker1: false, tracker2: false },
+    });
+    const opOn = crypto.randomUUID();
+    const fence = new Date(Date.now() + 60_000);
+    await createPreflightOperation(store, {
+      operationId: opOn,
+      phone: GATE_PHONE,
+      accountLockKey: ACCOUNT_KEY,
+      entrySystemId: ENTRY_ID,
+      accountFenceUntil: fence,
+      actor: 'admin',
+      jobOrigin: 'web',
+      baseMode: 255,
+      workingMode: 255,
+      nonBinaryIntent: { enabled: false, tracker1: false, tracker2: false },
+    });
+    await beginApplying(store, {
+      operationId: opOn,
+      transferMode: 'full',
+      accountFenceUntil: fence,
+      preparedAt: new Date(),
+      actor: 'admin',
+      jobOrigin: 'web',
+      baseMode: 255,
+      workingMode: 255,
+      nonBinaryIntent: { enabled: false, tracker1: false, tracker2: false },
+      stepPlan: [],
+      baseFiles,
+      workingFiles: baseFiles,
+      snapshot: { reason: 'pre_apply', projection: makeSynthPortal() },
+    });
+    await setPrefs(store, GATE_PHONE, {
+      tracker: { enabled: true, tracker1: true, tracker2: false, prevTime1: '5' },
+    });
+    await markTransmitPending(store, opOn, { accountFenceUntil: fence });
+    await markTransmitting(store, opOn, { dataCommSessionId: 'sess-11-on' });
+    await settleFromEvidence(store, {
+      operationId: opOn,
+      expectedStatus: 'transmitting',
+      evidence: {
+        kind: 'authoritative',
+        phase: 'transmit_complete',
+        appliedSteps: [],
+        sendTriggered: true,
+      },
+    });
+    const opOnVerifying = must(await getCloudOperation(store, opOn));
+    await settleS30({
+      store,
+      operation: opOnVerifying,
+      expectedStatus: 'verifying',
+      pulledFiles: baseFiles,
+      modeEvidence: (f) => series30Adapter.directory.modeEvidence?.(f) ?? null,
+      checkRoundTrip: (f, m) => series30Adapter.directory.checkRoundTrip(f, m),
+    });
+    assert.equal(
+      (
+        await getCloudPendingSendState(store, GATE_PHONE, ENTRY_ID, {
+          overlayEnabled: true,
+          supportsTracker: true,
+          savedTracker: { enabled: true, tracker1: true, tracker2: false },
+        })
+      ).nonBinaryPending,
+      true,
+    );
+
+    // Direction 2 + pre-mark off -> explicit 0 -> mark -> verified send: raw '0', no markers, no unsent strike-time change.
+    await run(store, 'DELETE FROM gate_cloud_operations WHERE phone = $1', [GATE_PHONE]);
+    await applyPull(store, GATE_PHONE, baseFiles, 255);
+    await setPrefs(store, GATE_PHONE, {
+      tracker: { enabled: true, tracker1: true, tracker2: false, prevTime1: '5' },
+    });
+    const offExplicit = await reconcileTrackerOnSwitch(
+      store,
+      GATE_PHONE,
+      { enabled: false, tracker1: false, tracker2: false },
+      CLOUD_CAPS,
+    );
+    await setPrefs(store, GATE_PHONE, { tracker: offExplicit.tracker });
+    await writeCacheFiles(store, GATE_PHONE, zeroFiles, 255, { explicitRelays: [1] });
+    const opOff0 = crypto.randomUUID();
+    await createPreflightOperation(store, {
+      operationId: opOff0,
+      phone: GATE_PHONE,
+      accountLockKey: ACCOUNT_KEY,
+      entrySystemId: ENTRY_ID,
+      accountFenceUntil: fence,
+      actor: 'admin',
+      jobOrigin: 'web',
+      baseMode: 255,
+      workingMode: 255,
+      nonBinaryIntent: { enabled: true, tracker1: true, tracker2: false },
+    });
+    await beginApplying(store, {
+      operationId: opOff0,
+      transferMode: 'full',
+      accountFenceUntil: fence,
+      preparedAt: new Date(),
+      actor: 'admin',
+      jobOrigin: 'web',
+      baseMode: 255,
+      workingMode: 255,
+      nonBinaryIntent: { enabled: true, tracker1: true, tracker2: false },
+      stepPlan: [],
+      baseFiles,
+      workingFiles: zeroFiles,
+      snapshot: { reason: 'pre_apply', projection: makeSynthPortal() },
+      onCommit: async (tx) => {
+        await markTrackerZeroSent(tx, GATE_PHONE, [1], opOff0);
+      },
+    });
+    await markTransmitPending(store, opOff0, { accountFenceUntil: fence });
+    await markTransmitting(store, opOff0, { dataCommSessionId: 'sess-11-off0' });
+    await settleFromEvidence(store, {
+      operationId: opOff0,
+      expectedStatus: 'transmitting',
+      evidence: {
+        kind: 'authoritative',
+        phase: 'transmit_complete',
+        appliedSteps: [],
+        sendTriggered: true,
+      },
+    });
+    await settleS30({
+      store,
+      operation: must(await getCloudOperation(store, opOff0)),
+      expectedStatus: 'verifying',
+      pulledFiles: zeroFiles,
+      modeEvidence: (f) => series30Adapter.directory.modeEvidence?.(f) ?? null,
+      checkRoundTrip: (f, m) => series30Adapter.directory.checkRoundTrip(f, m),
+    });
+    const prefsOff0 = await getPrefs(store, GATE_PHONE);
+    assert.equal(prefsOff0.tracker?.prevTime1, undefined);
+    assert.equal(prefsOff0.tracker?.zeroSent1, undefined);
+    assert.equal(must(must(await readCacheFiles(store, GATE_PHONE))['names.bin']).data[0x04], 0);
+    assert.equal((await cacheStatus(store, GATE_PHONE)).edited, false);
+
+    // Companion: off with raw still 5 before mark keeps 5 as unsent restore over new base '0'.
+    await run(store, 'DELETE FROM gate_cloud_operations WHERE phone = $1', [GATE_PHONE]);
+    await applyPull(store, GATE_PHONE, baseFiles, 255);
+    await setPrefs(store, GATE_PHONE, {
+      tracker: { enabled: false, tracker1: false, tracker2: false },
+    });
+    const opKeep5 = crypto.randomUUID();
+    await createPreflightOperation(store, {
+      operationId: opKeep5,
+      phone: GATE_PHONE,
+      accountLockKey: ACCOUNT_KEY,
+      entrySystemId: ENTRY_ID,
+      accountFenceUntil: fence,
+      actor: 'admin',
+      jobOrigin: 'web',
+      baseMode: 255,
+      workingMode: 255,
+      nonBinaryIntent: { enabled: true, tracker1: true, tracker2: false },
+    });
+    await beginApplying(store, {
+      operationId: opKeep5,
+      transferMode: 'full',
+      accountFenceUntil: fence,
+      preparedAt: new Date(),
+      actor: 'admin',
+      jobOrigin: 'web',
+      baseMode: 255,
+      workingMode: 255,
+      nonBinaryIntent: { enabled: true, tracker1: true, tracker2: false },
+      stepPlan: [],
+      baseFiles,
+      workingFiles: zeroFiles,
+      snapshot: { reason: 'pre_apply', projection: makeSynthPortal() },
+      onCommit: async (tx) => {
+        await markTrackerZeroSent(tx, GATE_PHONE, [1], opKeep5);
+      },
+    });
+    await markTransmitPending(store, opKeep5, { accountFenceUntil: fence });
+    await markTransmitting(store, opKeep5, { dataCommSessionId: 'sess-11-keep5' });
+    await settleFromEvidence(store, {
+      operationId: opKeep5,
+      expectedStatus: 'transmitting',
+      evidence: {
+        kind: 'authoritative',
+        phase: 'transmit_complete',
+        appliedSteps: [],
+        sendTriggered: true,
+      },
+    });
+    await settleS30({
+      store,
+      operation: must(await getCloudOperation(store, opKeep5)),
+      expectedStatus: 'verifying',
+      pulledFiles: zeroFiles,
+      modeEvidence: (f) => series30Adapter.directory.modeEvidence?.(f) ?? null,
+      checkRoundTrip: (f, m) => series30Adapter.directory.checkRoundTrip(f, m),
+    });
+    assert.equal(must(must(await readBaseFiles(store, GATE_PHONE)).files['names.bin'])[0x04], 0);
+    assert.equal(must(must(await readCacheFiles(store, GATE_PHONE))['names.bin']).data[0x04], 5);
+    assert.equal((await cacheStatus(store, GATE_PHONE)).edited, true);
+  }),
+);
+
+test(
+  'M-3 Scenario 13: refused website settings save on Tracker 05 -> 0 emits exact operator message',
+  withStore(async (store) => {
+    const baseFiles = synthFiles({ relay1Time: '5' });
+    const gate = await seedCloudGate(store, baseFiles);
+    await setPrefs(store, GATE_PHONE, {
+      tracker: { enabled: true, tracker1: true, tracker2: false, prevTime1: '5' },
+    });
+    const portalBefore = portalWithRelay1(
+      makeSynthPortal({ trackerEnabled: true, tracker1Enabled: true }),
+      '05',
+    );
+    await withFakeSidecar(portalBefore, async (url, fake) => {
+      fake.applyError = {
+        code: 'CLOUD_STATE_CONFLICT',
+        message: 'Website refused relay save',
+        appliedSteps: [
+          {
+            stepId: 's1',
+            kind: 'update_relays',
+            status: 'applied',
+            at: new Date().toISOString(),
+          },
+        ],
+      };
+      const client = createCloudSidecarClient({ sidecarUrl: url, sidecarToken: TEST_TOKEN });
+      const transport = createDkCloudOverlayTransport(gate, makeDummyInner(baseFiles), {
+        config: makeCloudConfig(url),
+        store,
+        client,
+        decodeWorking: decodeS30,
+        vocab: CAPTURED_VOCAB,
+        pollIntervalMs: 5,
+      });
+      const plan = await transport.planSend({
+        store,
+        phone: GATE_PHONE,
+        caps: CLOUD_CAPS,
+        prefs: await getPrefs(store, GATE_PHONE),
+        prepareSend,
+        decodeWorking: decodeS30,
+      });
+      await assert.rejects(
+        () => transport.push(dummyReq, { files: plan.files, plan, actor: 'admin' }),
+        (err: unknown) => {
+          assert.ok(err instanceof DkCloudOperationError);
+          assert.match(
+            err.message,
+            /Tracker forces Relay 1 strike time to 0; turn Tracker off in settings or save 0 on the DoorKing website\./,
+          );
+          return true;
+        },
+      );
+    });
+  }),
+);
+
+test(
+  'M-3 Scenario 14 (all 5 subcases via scheduler recoverCloudOperations)',
+  withStore(async (store) => {
+    const baseFiles = synthFiles({ relay1Time: '5' });
+    const zeroFiles = synthFiles({ relay1Time: '0' });
+    const gate = await seedCloudGate(store, baseFiles);
+    const portal = portalWithRelay1(
+      makeSynthPortal({ trackerEnabled: true, tracker1Enabled: true }),
+      '05',
+    );
+    const pastFence = new Date(Date.now() - 60_000);
+
+    await withFakeSidecar(portal, async (url, fake) => {
+      const serverConfig = loadTestServerConfig(url);
+      const cloudConfig = makeCloudConfig(url);
+      const modules = createModules(
+        { config: serverConfig, store, cameras: createCameraRunner(), mailer: null },
+        () => 0,
+      );
+      const client = createCloudSidecarClient({ sidecarUrl: url, sidecarToken: TEST_TOKEN });
+      const jobs = createJobs({
+        ...modules.context,
+        ...modules.editing,
+        ...modules.mail,
+        ...modules.push,
+        ...modules.snapshots,
+        ...modules.webhooks,
+        cloudSidecar: client,
+        transportFor: (g) =>
+          createDkCloudOverlayTransport(g, makeDummyInner(zeroFiles), {
+            config: cloudConfig,
+            store,
+            client,
+            decodeWorking: decodeS30,
+            vocab: CAPTURED_VOCAB,
+            pollIntervalMs: 5,
+          }),
+      });
+      try {
+        // Subcase 1: preflight refuses -> off -> website sets 0 -> pull 0 -> no unsent change.
+        await setPrefs(store, GATE_PHONE, {
+          tracker: { enabled: true, tracker1: true, tracker2: false, prevTime1: '5' },
+        });
+        const op1 = crypto.randomUUID();
+        await createPreflightOperation(store, {
+          operationId: op1,
+          phone: GATE_PHONE,
+          accountLockKey: ACCOUNT_KEY,
+          entrySystemId: ENTRY_ID,
+          accountFenceUntil: pastFence,
+          actor: 'admin',
+          jobOrigin: 'web',
+          baseMode: 255,
+          workingMode: 255,
+          nonBinaryIntent: { enabled: true, tracker1: true, tracker2: false },
+        });
+        fake.ops.set(op1, {
+          state: makeSidecarOperationState({
+            operationId: op1,
+            phase: 'failed',
+            terminalStatus: 'failed',
+            appliedSteps: [],
+            error: { code: 'CLOUD_STATE_CONFLICT', message: 'Refused' },
+          }),
+          preflight: portal,
+          applied: undefined,
+          commands: {},
+        });
+        const onIntent = { enabled: true, tracker1: true, tracker2: false };
+        await jobs.recoverCloudOperations();
+        await waitForAppIdle({ jobs });
+        assert.equal(must(await getCloudOperation(store, op1)).status, 'conflict');
+        await setPrefs(store, GATE_PHONE, {
+          tracker: { enabled: false, tracker1: false, tracker2: false },
+        });
+        await applyPull(store, GATE_PHONE, zeroFiles, 255);
+        assert.equal((await cacheStatus(store, GATE_PHONE)).edited, false);
+
+        // Subcase 2: ON send enters applying with zero steps and is cancelled via scheduler recoverCloudOperations.
+        await run(store, 'DELETE FROM gate_cloud_operations WHERE phone = $1', [GATE_PHONE]);
+        await applyPull(store, GATE_PHONE, baseFiles, 255);
+        await setPrefs(store, GATE_PHONE, { tracker: { ...onIntent, prevTime1: '5' } });
+        const op2 = crypto.randomUUID();
+        await createPreflightOperation(store, {
+          operationId: op2,
+          phone: GATE_PHONE,
+          accountLockKey: ACCOUNT_KEY,
+          entrySystemId: ENTRY_ID,
+          accountFenceUntil: pastFence,
+          actor: 'admin',
+          jobOrigin: 'web',
+          baseMode: 255,
+          workingMode: 255,
+          nonBinaryIntent: onIntent,
+        });
+        await beginApplying(store, {
+          operationId: op2,
+          transferMode: 'full',
+          accountFenceUntil: pastFence,
+          preparedAt: new Date(),
+          actor: 'admin',
+          jobOrigin: 'web',
+          baseMode: 255,
+          workingMode: 255,
+          nonBinaryIntent: onIntent,
+          stepPlan: [],
+          baseFiles,
+          workingFiles: zeroFiles,
+          snapshot: { reason: 'pre_apply', projection: portal },
+          onCommit: async (tx) => {
+            await markTrackerZeroSent(tx, GATE_PHONE, [1], op2);
+          },
+        });
+        fake.ops.set(op2, {
+          state: makeSidecarOperationState({
+            operationId: op2,
+            phase: 'cancelled',
+            terminalStatus: 'cancelled',
+            appliedSteps: [],
+          }),
+          preflight: portal,
+          applied: undefined,
+          commands: {},
+        });
+        await jobs.recoverCloudOperations();
+        await waitForAppIdle({ jobs });
+        assert.equal(must(await getCloudOperation(store, op2)).status, 'cancelled');
+        assert.equal((await getPrefs(store, GATE_PHONE)).tracker?.zeroSent1, undefined);
+        assert.equal((await getPrefs(store, GATE_PHONE)).tracker?.prevTime1, '5');
+
+        // Subcase 3a: frozen ON intent; pre-mark off + explicit 0 -> mark -> zero-write via scheduler recoverCloudOperations
+        // keeps explicit 5->0 unsent with no prevTime1/zeroSent1; later pull 0 clears it.
+        await run(store, 'DELETE FROM gate_cloud_operations WHERE phone = $1', [GATE_PHONE]);
+        await applyPull(store, GATE_PHONE, baseFiles, 255);
+        await setPrefs(store, GATE_PHONE, { tracker: { ...onIntent, prevTime1: '5' } });
+        const off3a = await reconcileTrackerOnSwitch(
+          store,
+          GATE_PHONE,
+          { enabled: false, tracker1: false, tracker2: false },
+          CLOUD_CAPS,
+        );
+        await setPrefs(store, GATE_PHONE, { tracker: off3a.tracker });
+        await writeCacheFiles(store, GATE_PHONE, zeroFiles, 255, { explicitRelays: [1] });
+        const op3 = crypto.randomUUID();
+        await createPreflightOperation(store, {
+          operationId: op3,
+          phone: GATE_PHONE,
+          accountLockKey: ACCOUNT_KEY,
+          entrySystemId: ENTRY_ID,
+          accountFenceUntil: pastFence,
+          actor: 'admin',
+          jobOrigin: 'web',
+          baseMode: 255,
+          workingMode: 255,
+          nonBinaryIntent: onIntent,
+        });
+        await beginApplying(store, {
+          operationId: op3,
+          transferMode: 'full',
+          accountFenceUntil: pastFence,
+          preparedAt: new Date(),
+          actor: 'admin',
+          jobOrigin: 'web',
+          baseMode: 255,
+          workingMode: 255,
+          nonBinaryIntent: onIntent,
+          stepPlan: [],
+          baseFiles,
+          workingFiles: zeroFiles,
+          snapshot: { reason: 'pre_apply', projection: portal },
+          onCommit: async (tx) => {
+            await markTrackerZeroSent(tx, GATE_PHONE, [1], op3);
+          },
+        });
+        fake.ops.set(op3, {
+          state: makeSidecarOperationState({
+            operationId: op3,
+            phase: 'failed',
+            terminalStatus: 'failed',
+            appliedSteps: [],
+            error: { code: 'CLOUD_STATE_CONFLICT', message: 'Refused' },
+          }),
+          preflight: portal,
+          applied: undefined,
+          commands: {},
+        });
+        await jobs.recoverCloudOperations();
+        await waitForAppIdle({ jobs });
+        assert.equal(must(await getCloudOperation(store, op3)).status, 'conflict');
+        assert.equal((await getPrefs(store, GATE_PHONE)).tracker?.prevTime1, undefined);
+        assert.equal((await getPrefs(store, GATE_PHONE)).tracker?.zeroSent1, undefined);
+        assert.equal(
+          must(must(await readCacheFiles(store, GATE_PHONE))['names.bin']).data[0x04],
+          0,
+        );
+        assert.equal((await cacheStatus(store, GATE_PHONE)).edited, true);
+        await applyPull(store, GATE_PHONE, zeroFiles, 255);
+        assert.equal((await cacheStatus(store, GATE_PHONE)).edited, false);
+
+        // Subcase 3b (companion): frozen ON intent; pre-mark off with raw still 5 -> mark -> zero-write via scheduler
+        // recoverCloudOperations keeps raw 5 with no prevTime1/zeroSent1 and no unsent strike-time change.
+        await run(store, 'DELETE FROM gate_cloud_operations WHERE phone = $1', [GATE_PHONE]);
+        await applyPull(store, GATE_PHONE, baseFiles, 255);
+        await setPrefs(store, GATE_PHONE, { tracker: { ...onIntent, prevTime1: '5' } });
+        const off3b = await reconcileTrackerOnSwitch(
+          store,
+          GATE_PHONE,
+          { enabled: false, tracker1: false, tracker2: false },
+          CLOUD_CAPS,
+        );
+        await setPrefs(store, GATE_PHONE, { tracker: off3b.tracker });
+        const op3b = crypto.randomUUID();
+        await createPreflightOperation(store, {
+          operationId: op3b,
+          phone: GATE_PHONE,
+          accountLockKey: ACCOUNT_KEY,
+          entrySystemId: ENTRY_ID,
+          accountFenceUntil: pastFence,
+          actor: 'admin',
+          jobOrigin: 'web',
+          baseMode: 255,
+          workingMode: 255,
+          nonBinaryIntent: onIntent,
+        });
+        await beginApplying(store, {
+          operationId: op3b,
+          transferMode: 'full',
+          accountFenceUntil: pastFence,
+          preparedAt: new Date(),
+          actor: 'admin',
+          jobOrigin: 'web',
+          baseMode: 255,
+          workingMode: 255,
+          nonBinaryIntent: onIntent,
+          stepPlan: [],
+          baseFiles,
+          workingFiles: zeroFiles,
+          snapshot: { reason: 'pre_apply', projection: portal },
+          onCommit: async (tx) => {
+            await markTrackerZeroSent(tx, GATE_PHONE, [1], op3b);
+          },
+        });
+        fake.ops.set(op3b, {
+          state: makeSidecarOperationState({
+            operationId: op3b,
+            phase: 'failed',
+            terminalStatus: 'failed',
+            appliedSteps: [],
+            error: { code: 'CLOUD_STATE_CONFLICT', message: 'Refused' },
+          }),
+          preflight: portal,
+          applied: undefined,
+          commands: {},
+        });
+        await jobs.recoverCloudOperations();
+        await waitForAppIdle({ jobs });
+        assert.equal(must(await getCloudOperation(store, op3b)).status, 'conflict');
+        assert.equal((await getPrefs(store, GATE_PHONE)).tracker?.prevTime1, undefined);
+        assert.equal((await getPrefs(store, GATE_PHONE)).tracker?.zeroSent1, undefined);
+        assert.equal(
+          must(must(await readCacheFiles(store, GATE_PHONE))['names.bin']).data[0x04],
+          5,
+        );
+        assert.equal((await cacheStatus(store, GATE_PHONE)).edited, false);
+
+        // Subcase 4: earlier uncertain attempt's marker survives a later refused attempt via scheduler recoverCloudOperations.
+        await run(store, 'DELETE FROM gate_cloud_operations WHERE phone = $1', [GATE_PHONE]);
+        await applyPull(store, GATE_PHONE, baseFiles, 255);
+        await setPrefs(store, GATE_PHONE, { tracker: { ...onIntent, prevTime1: '5' } });
+        const opEarlier = crypto.randomUUID();
+        const opLater = crypto.randomUUID();
+        await markTrackerZeroSent(store, GATE_PHONE, [1], opEarlier);
+        await createPreflightOperation(store, {
+          operationId: opLater,
+          phone: GATE_PHONE,
+          accountLockKey: ACCOUNT_KEY,
+          entrySystemId: ENTRY_ID,
+          accountFenceUntil: pastFence,
+          actor: 'admin',
+          jobOrigin: 'web',
+          baseMode: 255,
+          workingMode: 255,
+          nonBinaryIntent: onIntent,
+        });
+        await beginApplying(store, {
+          operationId: opLater,
+          transferMode: 'full',
+          accountFenceUntil: pastFence,
+          preparedAt: new Date(),
+          actor: 'admin',
+          jobOrigin: 'web',
+          baseMode: 255,
+          workingMode: 255,
+          nonBinaryIntent: onIntent,
+          stepPlan: [],
+          baseFiles,
+          workingFiles: zeroFiles,
+          snapshot: { reason: 'pre_apply', projection: portal },
+          onCommit: async (tx) => {
+            await markTrackerZeroSent(tx, GATE_PHONE, [1], opLater);
+          },
+        });
+        fake.ops.set(opLater, {
+          state: makeSidecarOperationState({
+            operationId: opLater,
+            phase: 'failed',
+            terminalStatus: 'failed',
+            appliedSteps: [],
+            error: { code: 'CLOUD_STATE_CONFLICT', message: 'Refused' },
+          }),
+          preflight: portal,
+          applied: undefined,
+          commands: {},
+        });
+        await jobs.recoverCloudOperations();
+        await waitForAppIdle({ jobs });
+        assert.equal(must(await getCloudOperation(store, opLater)).status, 'conflict');
+        assert.equal((await getPrefs(store, GATE_PHONE)).tracker?.zeroSent1, opEarlier);
+
+        // Subcase 5: Tracker switched off while the refused attempt was still running.
+        await run(store, 'DELETE FROM gate_cloud_operations WHERE phone = $1', [GATE_PHONE]);
+        await applyPull(store, GATE_PHONE, baseFiles, 255);
+        await setPrefs(store, GATE_PHONE, { tracker: { ...onIntent, prevTime1: '5' } });
+        const op5 = crypto.randomUUID();
+        await createPreflightOperation(store, {
+          operationId: op5,
+          phone: GATE_PHONE,
+          accountLockKey: ACCOUNT_KEY,
+          entrySystemId: ENTRY_ID,
+          accountFenceUntil: pastFence,
+          actor: 'admin',
+          jobOrigin: 'web',
+          baseMode: 255,
+          workingMode: 255,
+          nonBinaryIntent: onIntent,
+        });
+        await beginApplying(store, {
+          operationId: op5,
+          transferMode: 'full',
+          accountFenceUntil: pastFence,
+          preparedAt: new Date(),
+          actor: 'admin',
+          jobOrigin: 'web',
+          baseMode: 255,
+          workingMode: 255,
+          nonBinaryIntent: onIntent,
+          stepPlan: [],
+          baseFiles,
+          workingFiles: zeroFiles,
+          snapshot: { reason: 'pre_apply', projection: portal },
+          onCommit: async (tx) => {
+            await markTrackerZeroSent(tx, GATE_PHONE, [1], op5);
+          },
+        });
+        const offMid = await reconcileTrackerOnSwitch(
+          store,
+          GATE_PHONE,
+          { enabled: false, tracker1: false, tracker2: false },
+          CLOUD_CAPS,
+        );
+        await setPrefs(store, GATE_PHONE, { tracker: offMid.tracker });
+        fake.ops.set(op5, {
+          state: makeSidecarOperationState({
+            operationId: op5,
+            phase: 'failed',
+            terminalStatus: 'failed',
+            appliedSteps: [],
+            error: { code: 'CLOUD_STATE_CONFLICT', message: 'Refused' },
+          }),
+          preflight: portal,
+          applied: undefined,
+          commands: {},
+        });
+        await jobs.recoverCloudOperations();
+        await waitForAppIdle({ jobs });
+        assert.equal(must(await getCloudOperation(store, op5)).status, 'conflict');
+        assert.equal((await getPrefs(store, GATE_PHONE)).tracker?.zeroSent1, undefined);
+        assert.equal((await getPrefs(store, GATE_PHONE)).tracker?.prevTime1, undefined);
+        assert.equal(gate.phoneNumber, GATE_PHONE);
+      } finally {
+        await waitForAppIdle({ jobs });
+      }
+    });
+  }),
+);
+
+test(
+  'B-4: null/missing antiPassBackEnabled fails portalProjectionSchema; mismatch note appears at preflight & History only',
+  withStore(async (store) => {
+    const basePortal = makeSynthPortal();
+    const withNull = structuredClone(basePortal) as unknown as Record<
+      string,
+      Record<string, unknown>
+    >;
+    must(withNull.systemInfo).antiPassBackEnabled = null;
+    assert.equal(portalProjectionSchema.safeParse(withNull).success, false);
+    const withMissing = structuredClone(basePortal) as unknown as Record<
+      string,
+      Record<string, unknown>
+    >;
+    delete must(withMissing.systemInfo).antiPassBackEnabled;
+    assert.equal(portalProjectionSchema.safeParse(withMissing).success, false);
+
+    const baseFiles = synthFiles({ relay1Time: '5' });
+    const gate = await seedCloudGate(store, baseFiles);
+    await editResidentName(store, GATE_PHONE, '101', 'ALICE B4');
+    await setPrefs(store, GATE_PHONE, { gateConfig: { antiPassBack: 'Y' } });
+    const apbOffPortal = portalWithRelay1(
+      {
+        ...basePortal,
+        systemInfo: { ...basePortal.systemInfo, antiPassBackEnabled: false },
+      },
+      '05',
+    );
+    await withFakeSidecar(apbOffPortal, async (url, fake) => {
+      fake.appliedProjection = {
+        ...apbOffPortal,
+        residents: apbOffPortal.residents.map((r) =>
+          r.directoryCode === '101' ? { ...r, name: 'ALICE B4' } : r,
+        ),
+      };
+      const serverConfig = loadTestServerConfig(url);
+      const cloudConfig = makeCloudConfig(url);
+      const modules = createModules(
+        { config: serverConfig, store, cameras: createCameraRunner(), mailer: null },
+        () => 0,
+      );
+      const client = createCloudSidecarClient({ sidecarUrl: url, sidecarToken: TEST_TOKEN });
+      const jobs = createJobs({
+        ...modules.context,
+        ...modules.editing,
+        ...modules.mail,
+        ...modules.push,
+        ...modules.snapshots,
+        ...modules.webhooks,
+        cloudSidecar: client,
+        transportFor: (g) =>
+          createDkCloudOverlayTransport(g, makeDummyInner(baseFiles), {
+            config: cloudConfig,
+            store,
+            client,
+            decodeWorking: decodeS30,
+            vocab: CAPTURED_VOCAB,
+            pollIntervalMs: 5,
+          }),
+      });
+      try {
+        const routes: Route[] = connectionsRoutes({ ...modules, jobs });
+        const getSend = must(
+          routes.find((r) => r.method === 'GET' && r.pattern === '/api/gates/:phone/send'),
+        );
+        const session = {
+          tokenHash: 't',
+          user: 'admin',
+          gate: GATE_PHONE,
+          mustChangePassword: false,
+          strongAt: Date.now(),
+          signedInAt: Date.now(),
+          authClass: 'full' as const,
+          oauthGrantId: null,
+          oauthClientType: null,
+          oauthOrigin: null,
+        };
+        const [, previewBody] = (await getSend.handler({
+          session,
+          gate,
+          body: {},
+          params: { phone: GATE_PHONE },
+          req: { query: {}, headers: {} } as never,
+          reply: {} as never,
+        })) as [number, { notes?: Array<{ code: string }> }];
+        assert.equal(
+          (previewBody.notes ?? []).some((n) => n.code === 'PORTAL_CAPABILITY_OFF'),
+          false,
+        );
+
+        const transport = createDkCloudOverlayTransport(gate, makeDummyInner(baseFiles), {
+          config: cloudConfig,
+          store,
+          client,
+          decodeWorking: decodeS30,
+          vocab: CAPTURED_VOCAB,
+          pollIntervalMs: 5,
+        });
+        const plan = await transport.planSend({
+          store,
+          phone: GATE_PHONE,
+          caps: CLOUD_CAPS,
+          prefs: await getPrefs(store, GATE_PHONE),
+          prepareSend,
+          decodeWorking: decodeS30,
+        });
+        const collectedNotes: DormantNote[] = [];
+        await transport.push(dummyReq, {
+          files: plan.files,
+          plan,
+          actor: 'admin',
+          onNotes: (notes) => collectedNotes.push(...notes),
+        });
+        assert.ok(
+          collectedNotes.some(
+            (n) =>
+              n.scope === 'gateConfig' &&
+              n.key === 'antiPassBack' &&
+              n.code === 'PORTAL_CAPABILITY_OFF',
+          ),
+          JSON.stringify(collectedNotes),
+        );
+      } finally {
+        await waitForAppIdle({ jobs });
+      }
+    });
+  }),
+);
+
+test(
+  'B-6: portal snapshot restore notRestored reports reverted edits and omits surviving edits',
+  withStore(async (store) => {
+    const initialFiles = synthFiles({
+      relay1Time: '5',
+      relayPostalSwitch: '00000000',
+      apbRelaysIn: '',
+    });
+    const initialState = decodeS30(initialFiles, 255);
+    const baseFiles = series30Adapter.directory.buildFiles(initialFiles, 255, {
+      ...initialState,
+      residents: [
+        ...initialState.residents,
+        {
+          directoryCode: '901',
+          name: 'ELECTRICIAN',
+          type: 'Vendor',
+          hidden: false,
+          areaCode: '212',
+          phone: '555-0191',
+          entryCode: '',
+          securityLevel: 1,
+          floor: 0,
+          elevatorRef: 1,
+        },
+      ],
+    });
+    assert.deepEqual(decodeS30(baseFiles, 255).extra ?? {}, {});
+    const gate = await seedCloudGate(store, baseFiles);
+
+    // Stage separate unsent edits on working copy:
+    // - vendor 900 phone, vendor 901 areaCode
+    // - sparse relay control apbRelaysIn ('10'), bits 3..7 on relayPostalSwitch ('00010000')
+    // - extra header byte 0x12 (base has NO extra header bytes)
+    // - surviving edit relay1Time ('9', matching snapshot '09')
+    const baseState = decodeS30(baseFiles, 255);
+    const workingBuilt = series30Adapter.directory.buildFiles(baseFiles, 255, {
+      ...baseState,
+      residents: baseState.residents.map((r) => {
+        if (r.directoryCode === '900') return { ...r, phone: '555-0999' };
+        if (r.directoryCode === '901') return { ...r, areaCode: '800' };
+        return r;
+      }),
+      settings: {
+        ...baseState.settings,
+        relay1Time: '9',
+        relayPostalSwitch: '00010000',
+        apbRelaysIn: '10',
+      },
+    });
+    const workingBuf = Buffer.from(must(workingBuilt['names.bin']));
+    workingBuf[0x12] = 0x55;
+    await writeCacheFiles(store, GATE_PHONE, { ...workingBuilt, 'names.bin': workingBuf }, 255);
+
+    const basePortal = portalWithRelay1(makeSynthPortal(), '09');
+    const relaysIn: Record<number, boolean> = { ...basePortal.antiPassBack.relaysIn, 0: true };
+    delete relaysIn[10];
+    const snapshotPortal: PortalContent = {
+      ...basePortal,
+      vendors: [
+        ...basePortal.vendors,
+        makePortalVendor({
+          id: 'ven-901',
+          directoryCode: '901',
+          name: 'ELECTRICIAN',
+          entryCode: '',
+          securityLevel: '01',
+          elevatorRefno: '1',
+          cards: [],
+        }),
+      ],
+      systemInfo: {
+        ...basePortal.systemInfo,
+        relays: basePortal.systemInfo.relays.map((r) =>
+          r.relayIndex === 0 ? { ...r, postal: true } : r,
+        ),
+      },
+      antiPassBack: {
+        ...basePortal.antiPassBack,
+        relaysIn,
+        resetFacilityCounter: false,
+        facilityCounter: '1234',
+        enableResyncList: false,
+        resyncList: ['101', '', '', '', ''],
+      },
+    };
+    const opId = crypto.randomUUID();
+    const fence = new Date(Date.now() + 60_000);
+    await createPreflightOperation(store, {
+      operationId: opId,
+      phone: GATE_PHONE,
+      accountLockKey: ACCOUNT_KEY,
+      entrySystemId: ENTRY_ID,
+      accountFenceUntil: fence,
+      actor: 'admin',
+      jobOrigin: 'web',
+      baseMode: 255,
+      workingMode: 255,
+      nonBinaryIntent: null,
+    });
+    await beginApplying(store, {
+      operationId: opId,
+      transferMode: 'full',
+      accountFenceUntil: fence,
+      preparedAt: new Date(),
+      actor: 'admin',
+      jobOrigin: 'web',
+      baseMode: 255,
+      workingMode: 255,
+      nonBinaryIntent: null,
+      stepPlan: [],
+      baseFiles,
+      workingFiles: baseFiles,
+      snapshot: { reason: 'pre_apply', projection: snapshotPortal },
+    });
+    await settleFromEvidence(store, {
+      operationId: opId,
+      expectedStatus: 'applying',
+      evidence: { kind: 'authoritative', phase: 'failed', appliedSteps: [] },
+    });
+    const [snapshot] = await listCloudSnapshots(store, GATE_PHONE);
+    assert.ok(snapshot);
+
+    const serverConfig = loadTestServerConfig('http://127.0.0.1:1');
+    const modules = createModules(
+      { config: serverConfig, store, cameras: createCameraRunner(), mailer: null },
+      () => 0,
+    );
+    const routes: Route[] = portalRoutes(modules);
+    const restoreRoute = must(
+      routes.find(
+        (r) => r.method === 'POST' && r.pattern === '/api/gates/:phone/cloud-snapshots/:id/restore',
+      ),
+    );
+    const session = {
+      tokenHash: 't',
+      user: 'admin',
+      gate: GATE_PHONE,
+      mustChangePassword: false,
+      strongAt: Date.now(),
+      signedInAt: Date.now(),
+      authClass: 'full' as const,
+      oauthGrantId: null,
+      oauthClientType: null,
+      oauthOrigin: null,
+    };
+    const [status, body] = (await restoreRoute.handler({
+      session,
+      gate,
+      body: {},
+      params: { phone: GATE_PHONE, id: snapshot.id },
+      req: { query: {}, headers: {} } as never,
+      reply: {} as never,
+    })) as [number, { notRestored?: string[] }];
+    assert.equal(status, 200, JSON.stringify(body));
+    const notRestored = body.notRestored ?? [];
+    assert.ok(
+      notRestored.includes('Vendor 900: unsent phone edit was reverted to base.'),
+      JSON.stringify(notRestored),
+    );
+    assert.ok(
+      notRestored.includes('Vendor 901: unsent area code edit was reverted to base.'),
+      JSON.stringify(notRestored),
+    );
+    assert.ok(notRestored.includes('apbRelaysIn'), JSON.stringify(notRestored));
+    assert.ok(notRestored.includes('relayPostalSwitch'), JSON.stringify(notRestored));
+    assert.ok(notRestored.includes('apbCounterReset'), JSON.stringify(notRestored));
+    assert.ok(notRestored.includes('apbResyncList'), JSON.stringify(notRestored));
+    assert.ok(notRestored.includes('extraHeaderBytes'), JSON.stringify(notRestored));
+    assert.equal(notRestored.includes('relay1Time'), false, JSON.stringify(notRestored));
+  }),
+);
+
+test(
+  'A-4: portal snapshot restore of relay1Time 00 clears unlocked prevTime1 and zeroSent1 markers',
+  withStore(async (store) => {
+    const baseFiles = synthFiles({ relay1Time: '5' });
+    const gate = await seedCloudGate(store, baseFiles);
+    await setPrefs(store, GATE_PHONE, {
+      tracker: {
+        enabled: false,
+        tracker1: false,
+        tracker2: false,
+        prevTime1: '5',
+        zeroSent1: 'stale-attempt',
+      },
+    });
+    const snapshotPortal = portalWithRelay1(makeSynthPortal(), '00');
+    const opId = crypto.randomUUID();
+    const fence = new Date(Date.now() + 60_000);
+    await createPreflightOperation(store, {
+      operationId: opId,
+      phone: GATE_PHONE,
+      accountLockKey: ACCOUNT_KEY,
+      entrySystemId: ENTRY_ID,
+      accountFenceUntil: fence,
+      actor: 'admin',
+      jobOrigin: 'web',
+      baseMode: 255,
+      workingMode: 255,
+      nonBinaryIntent: null,
+    });
+    await beginApplying(store, {
+      operationId: opId,
+      transferMode: 'full',
+      accountFenceUntil: fence,
+      preparedAt: new Date(),
+      actor: 'admin',
+      jobOrigin: 'web',
+      baseMode: 255,
+      workingMode: 255,
+      nonBinaryIntent: null,
+      stepPlan: [],
+      baseFiles,
+      workingFiles: baseFiles,
+      snapshot: { reason: 'pre_apply', projection: snapshotPortal },
+    });
+    await settleFromEvidence(store, {
+      operationId: opId,
+      expectedStatus: 'applying',
+      evidence: { kind: 'authoritative', phase: 'failed', appliedSteps: [] },
+    });
+    const [snapshot] = await listCloudSnapshots(store, GATE_PHONE);
+    assert.ok(snapshot);
+
+    const serverConfig = loadTestServerConfig('http://127.0.0.1:1');
+    const modules = createModules(
+      { config: serverConfig, store, cameras: createCameraRunner(), mailer: null },
+      () => 0,
+    );
+    const restoreRoute = must(
+      portalRoutes(modules).find(
+        (r) => r.method === 'POST' && r.pattern === '/api/gates/:phone/cloud-snapshots/:id/restore',
+      ),
+    );
+    const session = {
+      tokenHash: 't',
+      user: 'admin',
+      gate: GATE_PHONE,
+      mustChangePassword: false,
+      strongAt: Date.now(),
+      signedInAt: Date.now(),
+      authClass: 'full' as const,
+      oauthGrantId: null,
+      oauthClientType: null,
+      oauthOrigin: null,
+    };
+    const [status, body] = (await restoreRoute.handler({
+      session,
+      gate,
+      body: {},
+      params: { phone: GATE_PHONE, id: snapshot.id },
+      req: { query: {}, headers: {} } as never,
+      reply: {} as never,
+    })) as [number, unknown];
+    assert.equal(status, 200, JSON.stringify(body));
+
+    const cached = await readCacheFiles(store, GATE_PHONE);
+    const workingDecoded = decodeS30(
+      {
+        'names.bin': must(cached['names.bin']).data,
+        'phone.bin': must(cached['phone.bin']).data,
+        'cards.bin': must(cached['cards.bin']).data,
+      },
+      255,
+    );
+    assert.equal(workingDecoded.settings.relay1Time, '0');
+    const prepared = await prepareSend(store, GATE_PHONE);
+    const preparedDecoded = decodeS30(prepared.files, 255);
+    assert.equal(preparedDecoded.settings.relay1Time, '0');
+    const afterTracker = (await getPrefs(store, GATE_PHONE)).tracker;
+    assert.equal(afterTracker?.prevTime1, undefined);
+    assert.equal(afterTracker?.zeroSent1, undefined);
+  }),
+);
+
+test(
+  'A-5: real send jobs persist PORTAL_CAPABILITY_OFF into listHistory notes on preflight refusal, failed check pull, and success',
+  withStore(async (store) => {
+    const runCase = async (
+      mode: 'preflight_refusal' | 'failed_check_pull' | 'success',
+    ): Promise<void> => {
+      await run(store, 'DELETE FROM history WHERE phone = $1', [GATE_PHONE]);
+      await run(store, 'DELETE FROM gate_cloud_operations WHERE phone = $1', [GATE_PHONE]);
+      await run(store, 'DELETE FROM managed_gates WHERE phone = $1', [GATE_PHONE]);
+      await run(store, 'DELETE FROM prefs WHERE phone = $1', [GATE_PHONE]);
+      const baseFiles = synthFiles({ relay1Time: '5' });
+      const gate = await seedCloudGate(store, baseFiles);
+      if (mode === 'preflight_refusal') {
+        await writeCacheFiles(
+          store,
+          GATE_PHONE,
+          synthFiles({ relay1Time: '5', apbMode: 'Active' }),
+          255,
+        );
+      }
+      await editResidentName(store, GATE_PHONE, '101', 'ALICE A5');
+      await setPrefs(store, GATE_PHONE, { gateConfig: { antiPassBack: 'Y' } });
+      const portalBefore = portalWithRelay1(
+        {
+          ...makeSynthPortal(),
+          systemInfo: { ...makeSynthPortal().systemInfo, antiPassBackEnabled: false },
+        },
+        '05',
+      );
+      const portalAfter = {
+        ...portalBefore,
+        residents: portalBefore.residents.map((r) =>
+          r.directoryCode === '101' ? { ...r, name: 'ALICE A5' } : r,
+        ),
+      };
+      const expectedFiles = {
+        ...baseFiles,
+        ...series30Adapter.directory.buildFiles(baseFiles, 255, {
+          ...decodeS30(baseFiles, 255),
+          residents: decodeS30(baseFiles, 255).residents.map((r) =>
+            r.directoryCode === '101' ? { ...r, name: 'ALICE A5' } : r,
+          ),
+        }),
+      };
+
+      await withFakeSidecar(portalBefore, async (url, fake) => {
+        fake.appliedProjection = portalAfter;
+        const serverConfig = loadTestServerConfig(url);
+        const cloudConfig = makeCloudConfig(url);
+        const modules = createModules(
+          { config: serverConfig, store, cameras: createCameraRunner(), mailer: null },
+          () => 0,
+        );
+        const client = createCloudSidecarClient({ sidecarUrl: url, sidecarToken: TEST_TOKEN });
+        const inner = makeDummyInner(expectedFiles);
+        if (mode === 'failed_check_pull') {
+          inner.pull = async () => {
+            throw new Error('simulated check pull failure');
+          };
+        }
+        const jobs = createJobs({
+          ...modules.context,
+          ...modules.editing,
+          ...modules.mail,
+          ...modules.push,
+          ...modules.snapshots,
+          ...modules.webhooks,
+          cloudSidecar: client,
+          transportFor: (g) =>
+            createDkCloudOverlayTransport(g, inner, {
+              config: cloudConfig,
+              store,
+              client,
+              decodeWorking: decodeS30,
+              vocab: CAPTURED_VOCAB,
+              pollIntervalMs: 5,
+            }),
+        });
+        try {
+          const prepared = await jobs.prepareGateSend(gate);
+          const sessionConfig = normalizeSessionConfig(gate, {}, GATE_DEFAULTS, CLOUD_CAPS);
+          const claim = await jobs.acquireAccount(gate, { send: true });
+          const job = await jobs.startSend(
+            gate,
+            {
+              ...prepared,
+              connType: gate.connType,
+              preparedAt: new Date(),
+              sendBlockers: [],
+              counts: [0, 0],
+              changes: [],
+              sessionConfig,
+              diffHash: '0'.repeat(64),
+            },
+            claim,
+            { jobOrigin: 'web' },
+          );
+          await waitForAppIdle({ ...modules, jobs });
+          const history = await listHistory(store, GATE_PHONE, 20);
+          const sendEntry = history.find((e) => e.action === 'send');
+          assert.ok(
+            sendEntry,
+            `${mode}: expected send history entry in ${JSON.stringify(history)}`,
+          );
+          const opRow = await one<{ status: string }>(
+            store,
+            'SELECT status FROM gate_cloud_operations WHERE phone = $1 ORDER BY created_at DESC LIMIT 1',
+            [GATE_PHONE],
+          );
+          const expectedByMode = {
+            preflight_refusal: {
+              state: 'failed',
+              sendResult: 'stoppedBeforeSend',
+              errorCode: 'CLOUD_STATE_CONFLICT',
+              applyCount: 0,
+              transmitCount: 0,
+              opStatus: 'conflict',
+              historyResult: 'failed',
+            },
+            failed_check_pull: {
+              state: 'failed',
+              sendResult: undefined,
+              errorCode: 'CLOUD_TRANSMIT_UNKNOWN',
+              applyCount: 1,
+              transmitCount: 1,
+              opStatus: 'transmit_unknown',
+              historyResult: 'failed',
+            },
+            success: {
+              state: 'done',
+              sendResult: 'sent',
+              errorCode: undefined,
+              applyCount: 1,
+              transmitCount: 1,
+              opStatus: 'verified',
+              historyResult: 'done',
+            },
+          } as const;
+          const expected = expectedByMode[mode];
+          assert.equal(job.state, expected.state, job.error);
+          assert.equal(job.sendResult, expected.sendResult);
+          assert.equal(job.errorCode, expected.errorCode);
+          assert.equal(fake.applyCount, expected.applyCount);
+          assert.equal(fake.transmitCount, expected.transmitCount);
+          assert.equal(opRow?.status, expected.opStatus);
+          assert.equal(sendEntry.result, expected.historyResult);
+          if (mode === 'preflight_refusal') {
+            assert.match(job.error ?? '', /Anti-Pass Back is disabled in DK Cloud/);
+            assert.match(sendEntry.error ?? '', /Anti-Pass Back is disabled in DK Cloud/);
+          }
+          assert.ok(
+            sendEntry.notes?.some(
+              (n) =>
+                n.scope === 'gateConfig' &&
+                n.key === 'antiPassBack' &&
+                n.code === 'PORTAL_CAPABILITY_OFF',
+            ),
+            `${mode}: expected PORTAL_CAPABILITY_OFF in ${JSON.stringify(sendEntry.notes)}`,
+          );
+        } finally {
+          await waitForAppIdle({ ...modules, jobs });
+        }
+      });
+    };
+
+    await runCase('preflight_refusal');
+    await runCase('failed_check_pull');
+    await runCase('success');
+  }),
+);
+
+test(
+  'A-11: dormant TRACKER_LOCKED note reports storedValue alongside an unrelated edit',
+  withStore(async (store) => {
+    const baseFiles = synthFiles({ relay1Time: '5' });
+    const gate = await seedCloudGate(store, baseFiles);
+    await setPrefs(store, GATE_PHONE, {
+      tracker: { enabled: true, tracker1: true, tracker2: false, prevTime1: '5' },
+    });
+    await editResidentName(store, GATE_PHONE, '101', 'ALICE A11');
+    const portalBefore = portalWithRelay1(
+      makeSynthPortal({ trackerEnabled: true, tracker1Enabled: true }),
+      '00',
+    );
+    const portalAfter = {
+      ...portalBefore,
+      residents: portalBefore.residents.map((r) =>
+        r.directoryCode === '101' ? { ...r, name: 'ALICE A11' } : r,
+      ),
+    };
+    await withFakeSidecar(portalBefore, async (url, fake) => {
+      fake.appliedProjection = portalAfter;
+      const cloudConfig = makeCloudConfig(url);
+      const client = createCloudSidecarClient({ sidecarUrl: url, sidecarToken: TEST_TOKEN });
+      const transport = createDkCloudOverlayTransport(gate, makeDummyInner(baseFiles), {
+        config: cloudConfig,
+        store,
+        client,
+        decodeWorking: decodeS30,
+        vocab: CAPTURED_VOCAB,
+        pollIntervalMs: 5,
+      });
+      const plan = await transport.planSend({
+        store,
+        phone: GATE_PHONE,
+        caps: CLOUD_CAPS,
+        prefs: await getPrefs(store, GATE_PHONE),
+        prepareSend,
+        decodeWorking: decodeS30,
+      });
+      const collectedNotes: DormantNote[] = [];
+      const logLines: string[] = [];
+      await transport.push(dummyReq, {
+        files: plan.files,
+        plan,
+        actor: 'admin',
+        onStatus: (line) => logLines.push(line),
+        onNotes: (notes) => collectedNotes.push(...notes),
+      });
+      const opRow = await one<{ operation_id: string }>(
+        store,
+        'SELECT operation_id FROM gate_cloud_operations WHERE phone = $1 ORDER BY created_at DESC LIMIT 1',
+        [GATE_PHONE],
+      );
+      const storedOp = must(await getCloudOperation(store, must(opRow).operation_id));
+      assert.deepEqual(storedOp.maskedRelays, [1]);
+      assert.ok(
+        collectedNotes.some(
+          (n) => n.key === 'relay1Time' && n.code === 'TRACKER_LOCKED' && /\(5s\)/.test(n.message),
+        ),
+        JSON.stringify(collectedNotes),
+      );
+      assert.ok(
+        logLines.some((l) => l.includes('5')),
+        JSON.stringify(logLines),
+      );
+    });
+  }),
+);
+
+test(
+  'M-3 Scenario 2 over DK Cloud: enable -> send -> off -> send -> later gate 0 has no unsent change',
+  withStore(async (store) => {
+    const baseFiles = synthFiles({ relay1Time: '5' });
+    const gate = await seedCloudGate(store, baseFiles);
+    const zeroFiles = synthFiles({ relay1Time: '0' });
+
+    const runSend = async (
+      portalBefore: PortalContent,
+      portalAfter: PortalContent,
+      pullFiles: Record<string, Buffer>,
+      forceOverwrite = false,
+    ) => {
+      await withFakeSidecar(portalBefore, async (url, fake) => {
+        fake.appliedProjection = portalAfter;
+        const serverConfig = loadTestServerConfig(url);
+        const cloudConfig = makeCloudConfig(url);
+        const modules = createModules(
+          { config: serverConfig, store, cameras: createCameraRunner(), mailer: null },
+          () => 0,
+        );
+        const client = createCloudSidecarClient({ sidecarUrl: url, sidecarToken: TEST_TOKEN });
+        const jobs = createJobs({
+          ...modules.context,
+          ...modules.editing,
+          ...modules.mail,
+          ...modules.push,
+          ...modules.snapshots,
+          ...modules.webhooks,
+          cloudSidecar: client,
+          transportFor: (g) =>
+            createDkCloudOverlayTransport(g, makeDummyInner(pullFiles), {
+              config: cloudConfig,
+              store,
+              client,
+              decodeWorking: decodeS30,
+              vocab: CAPTURED_VOCAB,
+              pollIntervalMs: 5,
+            }),
+        });
+        try {
+          const prepared = await jobs.prepareGateSend(gate);
+          const sessionConfig = normalizeSessionConfig(gate, {}, GATE_DEFAULTS, CLOUD_CAPS);
+          const claim = await jobs.acquireAccount(gate, { send: true });
+          await jobs.startSend(
+            gate,
+            {
+              ...prepared,
+              connType: gate.connType,
+              preparedAt: new Date(),
+              sendBlockers: [],
+              counts: [0, 0],
+              changes: [],
+              sessionConfig,
+              diffHash: '0'.repeat(64),
+            },
+            claim,
+            { jobOrigin: 'web' },
+            { forceOverwrite },
+          );
+          await waitForAppIdle({ ...modules, jobs });
+          const pub = jobs.publicJobFor(gate);
+          assert.equal(pub.state, 'done', `${pub.error ?? ''} | ${pub.log.join(' ; ')}`);
+        } finally {
+          await waitForAppIdle({ ...modules, jobs });
+        }
+      });
+    };
+
+    // Enable Tracker 1 and send (first send with no prior verified Tracker needs forceOverwrite).
+    const onSwitch = await reconcileTrackerOnSwitch(
+      store,
+      GATE_PHONE,
+      { enabled: true, tracker1: true, tracker2: false },
+      CLOUD_CAPS,
+    );
+    await setPrefs(store, GATE_PHONE, { tracker: onSwitch.tracker });
+    await runSend(
+      portalWithRelay1(makeSynthPortal({ trackerEnabled: true, tracker1Enabled: false }), '05'),
+      portalWithRelay1(makeSynthPortal({ trackerEnabled: true, tracker1Enabled: true }), '00'),
+      zeroFiles,
+      true,
+    );
+    // Switch Tracker off and send (proven Tracker matches portal, no forceOverwrite needed).
+    const offSwitch = await reconcileTrackerOnSwitch(
+      store,
+      GATE_PHONE,
+      { enabled: false, tracker1: false, tracker2: false },
+      CLOUD_CAPS,
+    );
+    await setPrefs(store, GATE_PHONE, { tracker: offSwitch.tracker });
+    await runSend(
+      portalWithRelay1(makeSynthPortal({ trackerEnabled: true, tracker1Enabled: true }), '00'),
+      portalWithRelay1(makeSynthPortal({ trackerEnabled: false, tracker1Enabled: false }), '05'),
+      baseFiles,
+    );
+    // Later gate pull reading '0' leaves no unsent change.
+    const pullResult = await applyPull(store, GATE_PHONE, zeroFiles, 255);
+    assert.deepEqual(pullResult.conflicts, []);
+    const status = await cacheStatus(store, GATE_PHONE);
+    assert.equal(status.edited, false, JSON.stringify(status));
+  }),
+);
+
+test(
+  'M-3 Scenario 10: transmit_unknown after send 5 -> explicit save 0 -> recovery reads 5 keeps raw 0, clears markers, and leaves 5->0 unsent',
+  withStore(async (store) => {
+    const zeroFiles = synthFiles({ relay1Time: '0' });
+    const fiveFiles = synthFiles({ relay1Time: '5' });
+    await seedCloudGate(store, zeroFiles);
+    await setPrefs(store, GATE_PHONE, {
+      tracker: {
+        enabled: false,
+        tracker1: false,
+        tracker2: false,
+        prevTime1: '5',
+        zeroSent1: 'attempt-0',
+      },
+    });
+    const opId = crypto.randomUUID();
+    const fence = new Date(Date.now() + 60_000);
+    await createPreflightOperation(store, {
+      operationId: opId,
+      phone: GATE_PHONE,
+      accountLockKey: ACCOUNT_KEY,
+      entrySystemId: ENTRY_ID,
+      accountFenceUntil: fence,
+      actor: 'admin',
+      jobOrigin: 'web',
+      baseMode: 255,
+      workingMode: 255,
+      nonBinaryIntent: { enabled: false, tracker1: false, tracker2: false },
+    });
+    await beginApplying(store, {
+      operationId: opId,
+      transferMode: 'full',
+      accountFenceUntil: fence,
+      preparedAt: new Date(),
+      actor: 'admin',
+      jobOrigin: 'web',
+      baseMode: 255,
+      workingMode: 255,
+      nonBinaryIntent: { enabled: false, tracker1: false, tracker2: false },
+      stepPlan: [],
+      baseFiles: zeroFiles,
+      workingFiles: fiveFiles,
+      snapshot: {
+        reason: 'pre_apply',
+        projection: portalWithRelay1(makeSynthPortal(), '00'),
+      },
+    });
+    await markTransmitPending(store, opId, { accountFenceUntil: fence });
+    await markTransmitting(store, opId, { dataCommSessionId: 'sess-scen-10' });
+    await settleFromEvidence(store, {
+      operationId: opId,
+      expectedStatus: 'transmitting',
+      evidence: { kind: 'lost', reason: 'sidecar_lost' },
+    });
+    assert.equal((await getCloudOperation(store, opId))?.status, 'transmit_unknown');
+
+    // Explicit save of '0' changes no raw bytes, but drops prevTime1/zeroSent1.
+    await writeCacheFiles(store, GATE_PHONE, zeroFiles, 255, { explicitRelays: [1] });
+    const afterSaveTracker = (await getPrefs(store, GATE_PHONE)).tracker;
+    assert.equal(afterSaveTracker?.prevTime1, undefined);
+    assert.equal(afterSaveTracker?.zeroSent1, undefined);
+
+    // Recovery pull reads '5' and settles the transmit_unknown op.
+    const unknownOp = must(await getCloudOperation(store, opId));
+    await settleS30({
+      store,
+      operation: unknownOp,
+      expectedStatus: 'transmit_unknown',
+      pulledFiles: fiveFiles,
+      modeEvidence: (f) => series30Adapter.directory.modeEvidence?.(f) ?? null,
+      checkRoundTrip: (f, m) => series30Adapter.directory.checkRoundTrip(f, m),
+    });
+    const cached = await readCacheFiles(store, GATE_PHONE);
+    assert.equal(must(cached['names.bin']).data[0x04], 0);
+    const baseAfter = must(await readBaseFiles(store, GATE_PHONE));
+    assert.equal(must(baseAfter.files['names.bin'])[0x04], 5);
+    const trackerAfter = (await getPrefs(store, GATE_PHONE)).tracker;
+    assert.equal(trackerAfter?.prevTime1, undefined);
+    assert.equal(trackerAfter?.zeroSent1, undefined);
+    const prepared = await prepareSend(store, GATE_PHONE);
+    assert.equal(must(prepared.files['names.bin'])[0x04], 0);
+  }),
+);
+
+test(
+  'M-3 Scenario 8: starting from no Tracker pref, enable over 5 -> verified send -> revert hides tracker and resolves target source as proven',
+  withStore(async (store) => {
+    const baseFiles = synthFiles({ relay1Time: '5' });
+    const zeroFiles = synthFiles({ relay1Time: '0' });
+    const gate = await seedCloudGate(store, baseFiles);
+    assert.equal((await getPrefs(store, GATE_PHONE)).tracker, undefined);
+
+    const serverConfig = loadTestServerConfig('http://127.0.0.1:1');
+    const modules = createModules(
+      { config: serverConfig, store, cameras: createCameraRunner(), mailer: null },
+      () => 0,
+    );
+    const wcRoutes = workingCopyRoutes(modules);
+    const getPrefsRoute = must(
+      wcRoutes.find((r) => r.method === 'GET' && r.pattern === '/api/gates/:phone/prefs'),
+    );
+    const putPrefsRoute = must(
+      wcRoutes.find((r) => r.method === 'PUT' && r.pattern === '/api/gates/:phone/prefs'),
+    );
+    const revertRoute = must(
+      wcRoutes.find(
+        (r) => r.method === 'POST' && r.pattern === '/api/gates/:phone/history/:id/revert',
+      ),
+    );
+    const session = {
+      tokenHash: 't',
+      user: 'admin',
+      gate: GATE_PHONE,
+      mustChangePassword: false,
+      strongAt: Date.now(),
+      signedInAt: Date.now(),
+      authClass: 'full' as const,
+      oauthGrantId: null,
+      oauthClientType: null,
+      oauthOrigin: null,
+    };
+    const [putStatus] = (await putPrefsRoute.handler({
+      session,
+      gate,
+      body: { tracker: { enabled: true, tracker1: true, tracker2: false } },
+      params: { phone: GATE_PHONE },
+      req: { query: {}, headers: {} } as never,
+      reply: {} as never,
+    })) as [number, unknown];
+    assert.equal(putStatus, 200);
+    const prefsHistory = (await listHistory(store, GATE_PHONE, 10)).find((e) =>
+      e.summary.includes('Tracker'),
+    );
+    assert.ok(prefsHistory);
+
+    const portalBefore = portalWithRelay1(
+      makeSynthPortal({ trackerEnabled: true, tracker1Enabled: false }),
+      '05',
+    );
+    const portalAfter = portalWithRelay1(
+      makeSynthPortal({ trackerEnabled: true, tracker1Enabled: true }),
+      '00',
+    );
+    await withFakeSidecar(portalBefore, async (url, fake) => {
+      fake.appliedProjection = portalAfter;
+      const scConfig = loadTestServerConfig(url);
+      const cloudConfig = makeCloudConfig(url);
+      const scModules = createModules(
+        { config: scConfig, store, cameras: createCameraRunner(), mailer: null },
+        () => 0,
+      );
+      const client = createCloudSidecarClient({ sidecarUrl: url, sidecarToken: TEST_TOKEN });
+      const jobs = createJobs({
+        ...scModules.context,
+        ...scModules.editing,
+        ...scModules.mail,
+        ...scModules.push,
+        ...scModules.snapshots,
+        ...scModules.webhooks,
+        cloudSidecar: client,
+        transportFor: (g) =>
+          createDkCloudOverlayTransport(g, makeDummyInner(zeroFiles), {
+            config: cloudConfig,
+            store,
+            client,
+            decodeWorking: decodeS30,
+            vocab: CAPTURED_VOCAB,
+            pollIntervalMs: 5,
+          }),
+      });
+      try {
+        const prepared = await jobs.prepareGateSend(gate);
+        const sessionConfig = normalizeSessionConfig(gate, {}, GATE_DEFAULTS, CLOUD_CAPS);
+        const claim = await jobs.acquireAccount(gate, { send: true });
+        await jobs.startSend(
+          gate,
+          {
+            ...prepared,
+            connType: gate.connType,
+            preparedAt: new Date(),
+            sendBlockers: [],
+            counts: [0, 0],
+            changes: [],
+            sessionConfig,
+            diffHash: '0'.repeat(64),
+          },
+          claim,
+          { jobOrigin: 'web' },
+          { forceOverwrite: true },
+        );
+        await waitForAppIdle({ ...scModules, jobs });
+        assert.equal(jobs.publicJobFor(gate).state, 'done', jobs.publicJobFor(gate).error ?? '');
+      } finally {
+        await waitForAppIdle({ ...scModules, jobs });
+      }
+    });
+
+    const [revStatus] = (await revertRoute.handler({
+      session,
+      gate,
+      body: {},
+      params: { phone: GATE_PHONE, id: prefsHistory.id },
+      req: { query: {}, headers: {} } as never,
+      reply: {} as never,
+    })) as [number, unknown];
+    assert.equal(revStatus, 200);
+
+    const [getStatus, prefsBody] = (await getPrefsRoute.handler({
+      session,
+      gate,
+      body: {},
+      params: { phone: GATE_PHONE },
+      req: { query: {}, headers: {} } as never,
+      reply: {} as never,
+    })) as [number, Record<string, unknown>];
+    assert.equal(getStatus, 200);
+    assert.equal('tracker' in prefsBody, false, JSON.stringify(prefsBody));
+
+    const savedTracker = trackerIntentFromPrefs(await getPrefs(store, GATE_PHONE));
+    assert.equal(savedTracker, null);
+    const pending = await getCloudPendingSendState(store, GATE_PHONE, ENTRY_ID, {
+      overlayEnabled: true,
+      supportsTracker: true,
+      savedTracker,
+    });
+    const resolved = resolveTrackerTarget({
+      saved: savedTracker,
+      proven: pending.lastVerifiedTracker,
+      beforeChain: null,
+      live: { enabled: false, tracker1: false, tracker2: false },
+    });
+    assert.equal(resolved.source, 'proven');
+    assert.deepEqual(resolved.value, { enabled: true, tracker1: true, tracker2: false });
+    const baseAfter = must(await readBaseFiles(store, GATE_PHONE));
+    assert.equal(must(baseAfter.files['names.bin'])[0x04], 0);
+    const preparedAfter = await prepareSend(store, GATE_PHONE);
+    assert.equal(must(preparedAfter.files['names.bin'])[0x04], 5);
+    const status = await cacheStatus(store, GATE_PHONE);
+    assert.equal(status.edited, true, JSON.stringify(status));
+  }),
+);
+
+test(
+  'A-10: unlocked send of unrelated edit with mid-send save 8 + Tracker on/off clears markers and keeps 8 unsent',
+  withStore(async (store) => {
+    const zeroFiles = synthFiles({ relay1Time: '0' });
+    const eightFiles = synthFiles({ relay1Time: '8' });
+    const gate = await seedCloudGate(store, zeroFiles);
+    await editResidentName(store, GATE_PHONE, '101', 'ALICE A10');
+    const portalBefore = portalWithRelay1(
+      makeSynthPortal({ trackerEnabled: false, tracker1Enabled: false }),
+      '00',
+    );
+    const portalAfter = {
+      ...portalBefore,
+      residents: portalBefore.residents.map((r) =>
+        r.directoryCode === '101' ? { ...r, name: 'ALICE A10' } : r,
+      ),
+    };
+    const expectedFiles = {
+      ...zeroFiles,
+      ...series30Adapter.directory.buildFiles(zeroFiles, 255, {
+        ...decodeS30(zeroFiles, 255),
+        residents: decodeS30(zeroFiles, 255).residents.map((r) =>
+          r.directoryCode === '101' ? { ...r, name: 'ALICE A10' } : r,
+        ),
+      }),
+    };
+
+    await withFakeSidecar(portalBefore, async (url, fake) => {
+      fake.appliedProjection = portalAfter;
+      const serverConfig = loadTestServerConfig(url);
+      const cloudConfig = makeCloudConfig(url);
+      const modules = createModules(
+        { config: serverConfig, store, cameras: createCameraRunner(), mailer: null },
+        () => 0,
+      );
+      const client = createCloudSidecarClient({ sidecarUrl: url, sidecarToken: TEST_TOKEN });
+      const customJobs = createJobs({
+        ...modules.context,
+        ...modules.editing,
+        ...modules.mail,
+        ...modules.push,
+        ...modules.snapshots,
+        ...modules.webhooks,
+        cloudSidecar: client,
+        transportFor: (g) =>
+          createDkCloudOverlayTransport(g, makeDummyInner(expectedFiles), {
+            config: cloudConfig,
+            store,
+            client,
+            decodeWorking: decodeS30,
+            vocab: CAPTURED_VOCAB,
+            pollIntervalMs: 5,
+          }),
+      });
+      try {
+        const plan = await customJobs.prepareGateSend(gate, { preview: true });
+        const opId = crypto.randomUUID();
+        const fence = new Date(Date.now() + 60_000);
+        await createPreflightOperation(store, {
+          operationId: opId,
+          phone: GATE_PHONE,
+          accountLockKey: ACCOUNT_KEY,
+          entrySystemId: ENTRY_ID,
+          accountFenceUntil: fence,
+          actor: 'admin',
+          jobOrigin: 'web',
+          baseMode: 255,
+          workingMode: 255,
+          nonBinaryIntent: null,
+        });
+        await beginApplying(store, {
+          operationId: opId,
+          transferMode: 'full',
+          accountFenceUntil: fence,
+          preparedAt: new Date(),
+          actor: 'admin',
+          jobOrigin: 'web',
+          baseMode: 255,
+          workingMode: 255,
+          nonBinaryIntent: null,
+          stepPlan: [],
+          baseFiles: zeroFiles,
+          workingFiles: plan.storedFiles,
+          snapshot: { reason: 'pre_apply', projection: portalBefore },
+        });
+        await markTransmitPending(store, opId, { accountFenceUntil: fence });
+        await markTransmitting(store, opId, { dataCommSessionId: 'sess-a10' });
+        await settleFromEvidence(store, {
+          operationId: opId,
+          expectedStatus: 'transmitting',
+          evidence: {
+            kind: 'authoritative',
+            phase: 'transmit_complete',
+            appliedSteps: [],
+            sendTriggered: true,
+          },
+        });
+        assert.equal((await getCloudOperation(store, opId))?.status, 'verifying');
+
+        // Mid-send: save '8', switch Tracker on then off (creating zeroSent1: 'base').
+        await writeCacheFiles(store, GATE_PHONE, eightFiles, 255, { explicitRelays: [1] });
+        const switchedOn = await reconcileTrackerOnSwitch(
+          store,
+          GATE_PHONE,
+          { enabled: true, tracker1: true, tracker2: false },
+          CLOUD_CAPS,
+        );
+        await setPrefs(store, GATE_PHONE, { tracker: switchedOn.tracker });
+        const switchedOff = await reconcileTrackerOnSwitch(
+          store,
+          GATE_PHONE,
+          { enabled: false, tracker1: false, tracker2: false },
+          CLOUD_CAPS,
+        );
+        await setPrefs(store, GATE_PHONE, { tracker: switchedOff.tracker });
+        assert.equal((await getPrefs(store, GATE_PHONE)).tracker?.zeroSent1, 'base');
+        assert.equal((await getPrefs(store, GATE_PHONE)).tracker?.prevTime1, '8');
+
+        fake.ops.set(opId, {
+          state: makeSidecarOperationState({
+            operationId: opId,
+            phase: 'transmit_complete',
+            sendTriggered: true,
+          }),
+          preflight: portalBefore,
+          applied: portalAfter,
+          commands: {},
+        });
+        await customJobs.recoverCloudOperations();
+        await waitForAppIdle({ jobs: customJobs });
+
+        assert.equal((await getCloudOperation(store, opId))?.status, 'verified');
+        const afterTracker = (await getPrefs(store, GATE_PHONE)).tracker;
+        assert.equal(afterTracker?.prevTime1, undefined);
+        assert.equal(afterTracker?.zeroSent1, undefined);
+        const preparedAfter = await prepareSend(store, GATE_PHONE);
+        assert.equal(must(preparedAfter.files['names.bin'])[0x04], 8);
+      } finally {
+        await waitForAppIdle({ jobs: customJobs });
+      }
+    });
+  }),
+);
+
+for (const targetKind of ['saved_zero', 'proven_on'] as const) {
+  test(
+    `A-10 (${targetKind}): unmasked Tracker-On target with mid-send save 8 + on/off clears markers and resets to 0`,
+    withStore(async (store) => {
+      const zeroFiles = synthFiles({ relay1Time: '0' });
+      const eightFiles = synthFiles({ relay1Time: '8' });
+      const onIntent = { enabled: true, tracker1: true, tracker2: false } as const;
+      const gate = await seedCloudGate(store, zeroFiles);
+      if (targetKind === 'saved_zero') {
+        await setPrefs(store, GATE_PHONE, { tracker: { ...onIntent } });
+      }
+      if (targetKind === 'proven_on') {
+        const priorOpId = crypto.randomUUID();
+        const past = new Date(Date.now() - 60_000);
+        await createPreflightOperation(store, {
+          operationId: priorOpId,
+          phone: GATE_PHONE,
+          accountLockKey: ACCOUNT_KEY,
+          entrySystemId: ENTRY_ID,
+          accountFenceUntil: past,
+          actor: 'admin',
+          jobOrigin: 'web',
+          baseMode: 255,
+          workingMode: 255,
+          nonBinaryIntent: onIntent,
+        });
+        await run(
+          store,
+          "UPDATE gate_cloud_operations SET status = 'verified', transmit_completed = TRUE, evidence_complete = TRUE WHERE operation_id = $1",
+          [priorOpId],
+        );
+      }
+      await editResidentName(store, GATE_PHONE, '101', 'ALICE A10');
+      const portalBefore = portalWithRelay1(
+        makeSynthPortal({ trackerEnabled: true, tracker1Enabled: true }),
+        '00',
+      );
+      const portalAfter = {
+        ...portalBefore,
+        residents: portalBefore.residents.map((r) =>
+          r.directoryCode === '101' ? { ...r, name: 'ALICE A10' } : r,
+        ),
+      };
+      const expectedFiles = {
+        ...zeroFiles,
+        ...series30Adapter.directory.buildFiles(zeroFiles, 255, {
+          ...decodeS30(zeroFiles, 255),
+          residents: decodeS30(zeroFiles, 255).residents.map((r) =>
+            r.directoryCode === '101' ? { ...r, name: 'ALICE A10' } : r,
+          ),
+        }),
+      };
+
+      await withFakeSidecar(portalBefore, async (url, fake) => {
+        fake.appliedProjection = portalAfter;
+        const serverConfig = loadTestServerConfig(url);
+        const cloudConfig = makeCloudConfig(url);
+        const modules = createModules(
+          { config: serverConfig, store, cameras: createCameraRunner(), mailer: null },
+          () => 0,
+        );
+        const client = createCloudSidecarClient({ sidecarUrl: url, sidecarToken: TEST_TOKEN });
+        const customJobs = createJobs({
+          ...modules.context,
+          ...modules.editing,
+          ...modules.mail,
+          ...modules.push,
+          ...modules.snapshots,
+          ...modules.webhooks,
+          cloudSidecar: client,
+          transportFor: (g) =>
+            createDkCloudOverlayTransport(g, makeDummyInner(expectedFiles), {
+              config: cloudConfig,
+              store,
+              client,
+              decodeWorking: decodeS30,
+              vocab: CAPTURED_VOCAB,
+              pollIntervalMs: 5,
+            }),
+        });
+        try {
+          const plan = await customJobs.prepareGateSend(gate, { preview: true });
+          assert.deepEqual(plan.maskedRelays ?? [], []);
+          const opId = crypto.randomUUID();
+          const fence = new Date(Date.now() + 60_000);
+          await createPreflightOperation(store, {
+            operationId: opId,
+            phone: GATE_PHONE,
+            accountLockKey: ACCOUNT_KEY,
+            entrySystemId: ENTRY_ID,
+            accountFenceUntil: fence,
+            actor: 'admin',
+            jobOrigin: 'web',
+            baseMode: 255,
+            workingMode: 255,
+            nonBinaryIntent: onIntent,
+          });
+          await beginApplying(store, {
+            operationId: opId,
+            transferMode: 'full',
+            accountFenceUntil: fence,
+            preparedAt: new Date(),
+            actor: 'admin',
+            jobOrigin: 'web',
+            baseMode: 255,
+            workingMode: 255,
+            nonBinaryIntent: onIntent,
+            maskedRelays: plan.maskedRelays,
+            stepPlan: [],
+            baseFiles: zeroFiles,
+            workingFiles: plan.storedFiles,
+            snapshot: { reason: 'pre_apply', projection: portalBefore },
+          });
+          await markTransmitPending(store, opId, { accountFenceUntil: fence });
+          await markTransmitting(store, opId, { dataCommSessionId: `sess-a10-${targetKind}` });
+          await settleFromEvidence(store, {
+            operationId: opId,
+            expectedStatus: 'transmitting',
+            evidence: {
+              kind: 'authoritative',
+              phase: 'transmit_complete',
+              appliedSteps: [],
+              sendTriggered: true,
+            },
+          });
+          assert.equal((await getCloudOperation(store, opId))?.status, 'verifying');
+          assert.deepEqual((await getCloudOperation(store, opId))?.maskedRelays, []);
+
+          // Mid-send: (off for saved target ->) save '8' -> Tracker on -> Tracker off (zeroSent1: 'base').
+          if (targetKind === 'saved_zero') {
+            const offFirst = await reconcileTrackerOnSwitch(
+              store,
+              GATE_PHONE,
+              { enabled: false, tracker1: false, tracker2: false },
+              CLOUD_CAPS,
+            );
+            await setPrefs(store, GATE_PHONE, { tracker: offFirst.tracker });
+          }
+          await writeCacheFiles(store, GATE_PHONE, eightFiles, 255, { explicitRelays: [1] });
+          const switchedOn = await reconcileTrackerOnSwitch(
+            store,
+            GATE_PHONE,
+            { enabled: true, tracker1: true, tracker2: false },
+            CLOUD_CAPS,
+          );
+          await setPrefs(store, GATE_PHONE, { tracker: switchedOn.tracker });
+          const switchedOff = await reconcileTrackerOnSwitch(
+            store,
+            GATE_PHONE,
+            { enabled: false, tracker1: false, tracker2: false },
+            CLOUD_CAPS,
+          );
+          await setPrefs(store, GATE_PHONE, { tracker: switchedOff.tracker });
+          assert.equal((await getPrefs(store, GATE_PHONE)).tracker?.zeroSent1, 'base');
+          assert.equal((await getPrefs(store, GATE_PHONE)).tracker?.prevTime1, '8');
+
+          fake.ops.set(opId, {
+            state: makeSidecarOperationState({
+              operationId: opId,
+              phase: 'transmit_complete',
+              sendTriggered: true,
+            }),
+            preflight: portalBefore,
+            applied: portalAfter,
+            commands: {},
+          });
+          await customJobs.recoverCloudOperations();
+          await waitForAppIdle({ jobs: customJobs });
+
+          assert.equal((await getCloudOperation(store, opId))?.status, 'verified');
+          const afterTracker = (await getPrefs(store, GATE_PHONE)).tracker;
+          assert.equal(afterTracker?.prevTime1, undefined);
+          assert.equal(afterTracker?.zeroSent1, undefined);
+          await resetCache(store, GATE_PHONE);
+          assert.equal((await cacheStatus(store, GATE_PHONE)).edited, false);
+          const afterReset = await prepareSend(store, GATE_PHONE, undefined, {
+            allowUnedited: true,
+          });
+          assert.equal(must(afterReset.files['names.bin'])[0x04], 0);
+        } finally {
+          await waitForAppIdle({ jobs: customJobs });
+        }
+      });
+    }),
+  );
+}

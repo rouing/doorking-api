@@ -507,6 +507,30 @@ export function diffMultiset(
   return { toRemove: toRemove.sort(), toAdd: toAdd.sort() };
 }
 
+/**
+ * Projects only the three public Tracker switches from a stored `GateTracker` object.
+ * Returns `undefined` when none of `enabled`, `tracker1`, or `tracker2` is stored (for example,
+ * a marker-only `tracker` object retaining server-only `prevTime1/2` / `zeroSent1/2` after revert to unset).
+ */
+export function publicTrackerSwitches(
+  tracker:
+    Pick<NonNullable<GatePrefs['tracker']>, 'enabled' | 'tracker1' | 'tracker2'> | null | undefined,
+): TrackerIntent | undefined {
+  if (
+    !tracker ||
+    (tracker.enabled === undefined &&
+      tracker.tracker1 === undefined &&
+      tracker.tracker2 === undefined)
+  ) {
+    return undefined;
+  }
+  return {
+    enabled: tracker.enabled === true,
+    tracker1: tracker.tracker1 === true,
+    tracker2: tracker.tracker2 === true,
+  };
+}
+
 /** Canonicalizes a Tracker intent: with master `enabled` false, both child switches are false. */
 export function canonicalTrackerIntent(intent: TrackerIntent): TrackerIntent {
   return intent.enabled
@@ -514,20 +538,17 @@ export function canonicalTrackerIntent(intent: TrackerIntent): TrackerIntent {
     : { enabled: false, tracker1: false, tracker2: false };
 }
 
-/** Returns saved Tracker intent from `prefs.tracker` (never inferred), or `null` when absent. */
+/** Returns saved Tracker intent from `prefs.tracker` (never inferred), or `null` when absent or marker-only. */
 export function trackerIntentFromPrefs(prefs?: GatePrefs | null): TrackerIntent | null {
-  if (!prefs?.tracker) return null;
-  return canonicalTrackerIntent({
-    enabled: Boolean(prefs.tracker.enabled),
-    tracker1: Boolean(prefs.tracker.tracker1),
-    tracker2: Boolean(prefs.tracker.tracker2),
-  });
+  const switches = publicTrackerSwitches(prefs?.tracker);
+  if (!switches) return null;
+  return canonicalTrackerIntent(switches);
 }
 
 /**
  * Computes the `trackerUnsent` flag update for a save or undo:
  * sets `true` when canonical intent changes (including unset -> Off),
- * clears it when `tracker` is unset, and leaves any existing flag untouched for hidden-only edits.
+ * clears it when `tracker` is unset or marker-only, and leaves any existing flag untouched for hidden-only edits.
  */
 export function trackerUnsentPatch(
   wasTracker:
@@ -535,19 +556,11 @@ export function trackerUnsentPatch(
   nextTracker:
     Pick<NonNullable<GatePrefs['tracker']>, 'enabled' | 'tracker1' | 'tracker2'> | null | undefined,
 ): { trackerUnsent?: true | undefined } {
-  if (!nextTracker) return { trackerUnsent: undefined };
-  const wasCanonical = wasTracker
-    ? canonicalTrackerIntent({
-        enabled: wasTracker.enabled === true,
-        tracker1: wasTracker.tracker1 === true,
-        tracker2: wasTracker.tracker2 === true,
-      })
-    : null;
-  const nextCanonical = canonicalTrackerIntent({
-    enabled: nextTracker.enabled === true,
-    tracker1: nextTracker.tracker1 === true,
-    tracker2: nextTracker.tracker2 === true,
-  });
+  const nextSwitches = publicTrackerSwitches(nextTracker);
+  if (!nextSwitches) return { trackerUnsent: undefined };
+  const wasSwitches = publicTrackerSwitches(wasTracker);
+  const wasCanonical = wasSwitches ? canonicalTrackerIntent(wasSwitches) : null;
+  const nextCanonical = canonicalTrackerIntent(nextSwitches);
   if (wasCanonical === null || !sameTrackerIntent(wasCanonical, nextCanonical)) {
     return { trackerUnsent: true };
   }

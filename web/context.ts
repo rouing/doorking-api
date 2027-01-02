@@ -166,9 +166,10 @@ export interface LocalSyncLease {
   expiresAt: number;
   hardDeadline: number;
   completing?: boolean;
-  preparedSend?: Awaited<ReturnType<typeof dk.prepareSend>> & {
+  preparedSend?: dk.PreparedSendFiles & {
     counts: number[];
     preparedAt: Date;
+    notes?: dk.DormantNote[];
   };
   cutoff?: Date;
 }

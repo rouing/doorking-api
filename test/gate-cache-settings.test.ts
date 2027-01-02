@@ -21,11 +21,12 @@ import {
   mockProvider,
   provider,
   trackerGate,
+  endedJob,
   workingMode,
 } from './helpers/gate-cache-harness.ts';
 import { must, assertDefined } from './helpers/assert.ts';
 import { seedMcpOAuthSession } from './helpers/mcp-oauth.ts';
-import type { TransactionRow, ResidentRow } from '../src/types.ts';
+import type { GateTracker, TransactionRow, ResidentRow } from '../src/types.ts';
 
 interface ErrLike {
   status?: number;
@@ -3852,7 +3853,6 @@ test(
       enabled: false,
       tracker1: false,
       tracker2: true,
-      prevTime2: '1',
     });
 
     // Hidden-only child change while master is off does not set trackerUnsent.
@@ -3931,7 +3931,6 @@ test(
       enabled: false,
       tracker1: false,
       tracker2: true,
-      prevTime2: '1',
     });
 
     // Master on: toggle tracker1 and tracker2 without enabled; master stays on even when both children turn off.
@@ -3948,7 +3947,6 @@ test(
       tracker1: true,
       tracker2: false,
       prevTime1: '7',
-      prevTime2: '1',
     });
 
     const a2 = await put({ tracker2: true });
@@ -4145,45 +4143,51 @@ test(
 );
 
 test(
-  'Tracker: a strike time set while the switch is on is kept when it is switched off',
+  'Tracker: saving a strike time while the switch is on returns 409 and changes nothing; switching off restores it',
   withServer(async ({ store, call }) => {
-    const { relayTimes, put, settings, stored, events } = await trackerGate(store, call);
+    const { relayTimes, relayStoredTimes, put, settings, stored } = await trackerGate(store, call);
     assert.strictEqual((await settings({ relay1Time: '7' })).status, 200);
     assert.strictEqual((await put({ enabled: true, tracker1: true, tracker2: false })).status, 200);
-    assert.deepStrictEqual([(await relayTimes())[0], must(await stored()).prevTime1], ['0', '7']);
-    assert.strictEqual((await settings({ relay1Time: '15' })).status, 200);
+    assert.deepStrictEqual(
+      [(await relayTimes())[0], (await relayStoredTimes())[0], must(await stored()).prevTime1],
+      ['0', '7', '7'],
+    );
+    const refused = await settings({ relay1Time: '15' });
+    assert.strictEqual(refused.status, 409);
+    assert.deepStrictEqual([(await relayTimes())[0], (await relayStoredTimes())[0]], ['0', '7']);
     assert.strictEqual(
       (await put({ enabled: true, tracker1: false, tracker2: false })).status,
       200,
     );
-    assert.strictEqual((await relayTimes())[0], '15');
+    assert.strictEqual((await relayTimes())[0], '7');
     assert.deepStrictEqual(await stored(), { enabled: true, tracker1: false, tracker2: false });
-    const off = must((await events())[0]);
-    assert.strictEqual(off.summary, 'Changed Tracker');
-    assert.ok(
-      !(off.details as { fields?: { field: string }[] }[])
-        .flatMap((detail) => detail.fields ?? [])
-        .some((change) => /strike time/.test(change.field)),
-      JSON.stringify(off.details),
-    );
   }),
 );
 
 test(
   "Tracker: after Reset to gate drops a strike-time edit made before the switch went on, switching it off leaves the gate's time",
   withServer(async ({ store, call }) => {
-    const { cookie, G, relayTimes, put, settings, stored } = await trackerGate(store, call);
+    const { cookie, G, relayTimes, relayStoredTimes, put, settings, stored } = await trackerGate(
+      store,
+      call,
+    );
     assert.strictEqual((await settings({ relay1Time: '7' })).status, 200);
     assert.strictEqual((await put({ enabled: true, tracker1: true, tracker2: false })).status, 200);
     assert.strictEqual(must(await stored()).prevTime1, '7');
     assert.strictEqual((await call('DELETE', `${G}/working-copy`, { cookie })).status, 200);
-    assert.strictEqual((await relayTimes())[0], '255');
-    // The only unsent change left by the reset is the master code saved with the gate login.
+    assert.strictEqual((await relayTimes())[0], '0');
+    assert.strictEqual((await relayStoredTimes())[0], '255');
+    // While locked after Reset, the derived 0 is pending alongside the master code saved with the gate login.
     const pending = async () =>
       asArr<{ fields: { field: string }[] }>(
         (await call('GET', `${G}/send`, { cookie })).body.changes,
       ).flatMap((row) => row.fields.map((field) => field.field));
-    assert.deepStrictEqual(await pending(), ['Master code']);
+    const pendingLocked = await pending();
+    assert.ok(pendingLocked.includes('Master code'), JSON.stringify(pendingLocked));
+    assert.ok(
+      pendingLocked.some((field) => /^Relay 1 strike time/.test(field)),
+      JSON.stringify(pendingLocked),
+    );
     const names = (await working(store)).names;
     assert.strictEqual(
       (await put({ enabled: true, tracker1: false, tracker2: false })).status,
@@ -4199,7 +4203,10 @@ test(
 test(
   'Tracker: a strike time brought back by a pull-archive restore while the switch is on is kept when it is switched off',
   withServer(async ({ store, call }) => {
-    const { cookie, G, relayTimes, put, settings, stored } = await trackerGate(store, call);
+    const { cookie, G, relayTimes, relayStoredTimes, put, settings, stored } = await trackerGate(
+      store,
+      call,
+    );
     const gate = syntheticGate();
     const names = dk.applyGateSettings(gate.names, { relay1Time: '9' }).buffer;
     const archived = must(
@@ -4216,7 +4223,8 @@ test(
       (await call('POST', `${G}/pull-archive/${archived.id}/restore`, { cookie, body: {} })).status,
       200,
     );
-    assert.strictEqual((await relayTimes())[0], '9');
+    assert.strictEqual((await relayTimes())[0], '0');
+    assert.strictEqual((await relayStoredTimes())[0], '9');
     assert.strictEqual(
       (await put({ enabled: true, tracker1: false, tracker2: false })).status,
       200,
@@ -4227,14 +4235,14 @@ test(
 );
 
 test(
-  'Tracker: turned off at the gate level, a relay still at 0 gets its time back and one changed meanwhile keeps its own',
+  'Tracker: turned off at the gate level, locked strike-time saves return 409 and switch-off restores both times',
   withServer(async ({ store, call }) => {
     const { relayTimes, put, settings, stored } = await trackerGate(store, call);
     assert.strictEqual((await settings({ relay1Time: '7', relay2Time: '12' })).status, 200);
     assert.strictEqual((await put({ enabled: true, tracker1: true, tracker2: true })).status, 200);
-    assert.strictEqual((await settings({ relay2Time: '20' })).status, 200);
+    assert.strictEqual((await settings({ relay2Time: '20' })).status, 409);
     assert.strictEqual((await put({ enabled: false })).status, 200);
-    assert.deepStrictEqual(await relayTimes(), ['7', '20']);
+    assert.deepStrictEqual(await relayTimes(), ['7', '12']);
     assert.deepStrictEqual(await stored(), { enabled: false, tracker1: true, tracker2: true });
   }),
 );
@@ -5482,5 +5490,116 @@ test(
     });
     assert.strictEqual(badPick.status, 400);
     assert.strictEqual(badPick.body?.error, 'A 2-digit confirmation number is required');
+  }),
+);
+
+test(
+  'A-4: restoring a pull archive with relay1Time=0 clears unlocked prevTime1/zeroSent1 and logs a reversible 5->0 change',
+  withServer(async ({ store, call }) => {
+    const { cookie, G, relayTimes, stored, events } = await trackerGate(store, call, {
+      pull: false,
+    });
+    const base = syntheticGate();
+    const zeroNames = dk.applyGateSettings(
+      base.names,
+      { relay1Time: '0' },
+      { restore: true },
+    ).buffer;
+    const zeroGate = { ...base, names: zeroNames };
+    await pullInto(store, zeroGate);
+    await dk.ensureCache(store, GATE_A.phoneNumber);
+    await dk.setPrefs(store, GATE_A.phoneNumber, {
+      tracker: {
+        enabled: false,
+        tracker1: false,
+        tracker2: false,
+        prevTime1: '5',
+        zeroSent1: 'op-1',
+      } satisfies GateTracker,
+    });
+    assert.strictEqual((await relayTimes())[0], '5');
+    const archived = must(
+      await dk.archivePull(
+        store,
+        GATE_A.phoneNumber,
+        { 'names.bin': zeroNames, 'phone.bin': zeroGate.phone, 'cards.bin': zeroGate.cards },
+        { actor: 'admin', mode: 255 },
+      ),
+    );
+    const eventsBefore = (await events()).length;
+    const restored = await call('POST', `${G}/pull-archive/${archived.id}/restore`, {
+      cookie,
+      body: {},
+    });
+    assert.strictEqual(restored.status, 200, JSON.stringify(restored.body));
+    assert.strictEqual((await relayTimes())[0], '0');
+    const prepared = await dk.prepareSend(store, GATE_A.phoneNumber, undefined, {
+      allowUnedited: true,
+    });
+    assert.strictEqual(dk.readStrikeByte(prepared.files['names.bin'], 1), '0');
+    assert.strictEqual(dk.readStrikeByte(prepared.intendedFiles['names.bin'], 1), '0');
+    const afterTracker = await stored();
+    assert.strictEqual(afterTracker?.prevTime1, undefined);
+    assert.strictEqual(afterTracker?.zeroSent1, undefined);
+    const history = await events();
+    assert.strictEqual(history.length, eventsBefore + 1);
+    const restoreEvent = must(history[0]);
+    assert.strictEqual(restoreEvent.revertible, true);
+    const fields = (
+      restoreEvent.details as { fields?: { field: string; from?: string; to?: string }[] }[]
+    ).flatMap((detail) => detail.fields ?? []);
+    assert.ok(
+      fields.some(
+        (field) =>
+          /^Relay 1 strike time/.test(field.field) && field.from === '5' && field.to === '0',
+      ),
+      JSON.stringify(restoreEvent.details),
+    );
+  }),
+);
+
+test(
+  'M-3 Scenario 5: enabling Tracker before first pull captures 5, sends effective 0, and restores 5 as unsent when turned off',
+  withServer(async ({ store, call, dks }) => {
+    const { cookie, G, relayTimes, put, stored } = await trackerGate(store, call, { pull: false });
+    assert.strictEqual(await dk.readBaseFiles(store, GATE_A.phoneNumber), null);
+    assert.strictEqual((await put({ enabled: true, tracker1: true, tracker2: false })).status, 200);
+    assert.strictEqual((await stored())?.prevTime1, undefined);
+
+    const base = syntheticGate();
+    const names5 = dk.applyGateSettings(base.names, { relay1Time: '5' }, { restore: true }).buffer;
+    const gate5 = { ...base, names: names5 };
+    dks.setResidentFiles({
+      'names.bin': names5,
+      'phone.bin': gate5.phone,
+      'cards.bin': gate5.cards,
+    });
+    await pullInto(store, gate5);
+    assert.strictEqual((await relayTimes())[0], '0');
+
+    const preview = await dk.prepareSend(store, GATE_A.phoneNumber);
+    assert.strictEqual(dk.readStrikeByte(preview.files['names.bin'], 1), '0');
+    dks.setResidentFiles({
+      'names.bin': must(preview.files['names.bin']),
+      'phone.bin': must(preview.files['phone.bin']),
+      'cards.bin': must(preview.files['cards.bin']),
+    });
+    assert.strictEqual(
+      (await call('POST', '/api/me/step-up', { cookie, body: { ['pass' + 'word']: PW } })).status,
+      200,
+    );
+    const sendRes = await call('POST', `${G}/send`, { cookie, body: { confirm: true } });
+    assert.strictEqual(sendRes.status, 202, JSON.stringify(sendRes.body));
+    const job = await endedJob(call, cookie, G);
+    assert.strictEqual(job.state, 'done', JSON.stringify(job));
+
+    assert.strictEqual(
+      (await put({ enabled: true, tracker1: false, tracker2: false })).status,
+      200,
+    );
+    assert.strictEqual((await relayTimes())[0], '5');
+    assert.strictEqual((await dk.getPrefs(store, GATE_A.phoneNumber)).trackerUnsent, true);
+    const afterOff = await dk.prepareSend(store, GATE_A.phoneNumber);
+    assert.strictEqual(dk.readStrikeByte(afterOff.files['names.bin'], 1), '5');
   }),
 );

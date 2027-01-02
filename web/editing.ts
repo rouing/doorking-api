@@ -7,6 +7,7 @@ import type { FastifyReply } from 'fastify';
 import * as dk from '../index.ts';
 import {
   canonicalTrackerIntent,
+  publicTrackerSwitches,
   sameTrackerIntent,
   trackerIntentFromPrefs,
   trackerUnsentPatch,
@@ -33,6 +34,7 @@ import {
   checkExpectedRevision,
   computePrefsRevision,
   computeSettingsRevision,
+  projectDormancySettings,
 } from './jobs/helpers.ts';
 import type { ContextModule } from './context.ts';
 import { logger } from '../src/logging.ts';
@@ -295,6 +297,69 @@ function createWorkingCopy(deps: ContextModule) {
   const TX_PAGE_MAX = 10000;
   const isLockedCloudDisplay = (gate: Gate, caps: dk.GateCapabilities, key: string): boolean =>
     gate.dkCloudEnabled === true && caps.supportsDkCloud && /^displayLine[1-8]$/.test(key);
+  type RelayStrikeMeta = Record<
+    1 | 2,
+    { raw: string; intended: string; effective: string; locked: boolean }
+  >;
+  const deriveRelayStrikeMeta = (
+    settings: readonly dk.GateSetting[],
+    caps: Pick<dk.GateCapabilities, 'supportsTracker'>,
+    tracker: GateTracker | undefined,
+  ): RelayStrikeMeta => {
+    const raw1 = settings.find((s) => s.key === 'relay1Time')?.value ?? '0';
+    const raw2 = settings.find((s) => s.key === 'relay2Time')?.value ?? '0';
+    return {
+      1: {
+        raw: raw1,
+        intended: dk.intendedRelayStrikeTime(1, raw1, caps, tracker),
+        effective: dk.effectiveRelayStrikeTime(1, raw1, caps, tracker),
+        locked: dk.isTrackerRelayLocked(1, caps, tracker),
+      },
+      2: {
+        raw: raw2,
+        intended: dk.intendedRelayStrikeTime(2, raw2, caps, tracker),
+        effective: dk.effectiveRelayStrikeTime(2, raw2, caps, tracker),
+        locked: dk.isTrackerRelayLocked(2, caps, tracker),
+      },
+    };
+  };
+  const derivedSettingsOf = (
+    rawSettings: dk.GateSetting[],
+    triad: boolean,
+    relayMeta: RelayStrikeMeta | null,
+  ): dk.GateSetting[] =>
+    triad && relayMeta
+      ? rawSettings.map((setting) =>
+          setting.key === 'relay1Time'
+            ? { ...setting, value: relayMeta[1].effective }
+            : setting.key === 'relay2Time'
+              ? { ...setting, value: relayMeta[2].effective }
+              : setting,
+        )
+      : rawSettings;
+  // Covers derived setting values plus Series 30/4E Tracker lock state and intended strike times.
+  const settingsRevisionFor = (
+    systemFamily: SystemFamily,
+    triad: boolean,
+    derivedSettings: ReadonlyArray<Pick<dk.GateSetting, 'key' | 'value'>>,
+    relayMeta: RelayStrikeMeta | null,
+  ): string => {
+    const entries =
+      triad && relayMeta
+        ? [
+            ...derivedSettings,
+            {
+              key: '__trackerLock:1',
+              value: `${relayMeta[1].locked ? 1 : 0}:${relayMeta[1].intended}`,
+            },
+            {
+              key: '__trackerLock:2',
+              value: `${relayMeta[2].locked ? 1 : 0}:${relayMeta[2].intended}`,
+            },
+          ]
+        : derivedSettings;
+    return computeSettingsRevision(store.key, systemFamily, entries);
+  };
   /**
    * Gate settings are read from and saved to the working copy (see gate-cache.ts); the base copy stays as the
    * gate's values. Nothing is sent to the gate.
@@ -306,10 +371,12 @@ function createWorkingCopy(deps: ContextModule) {
     const { phoneNumber: phone, systemFamily } = gate;
     const boardInfo = gate.boardInfo ?? null;
     const adapter = dk.getFamilyAdapter(systemFamily);
+    const triad = adapter.layout === 'series30-triad';
     const settingsFile = adapter.cacheFiles[0];
     if (!settingsFile) throw dk.httpError('Missing settings file for gate family', 500);
     const status = await dk.ensureCache(store, phone);
     const file = await dk.readCacheFile(store, phone, settingsFile);
+    const prefs = await prefsOf(phone);
     const hide = (value: string) => '•'.repeat(value.length);
     const baseSettings = adapter.settings.decodeSettings({ [settingsFile]: file.base }, boardInfo);
     const caps = capsOf(gate);
@@ -321,8 +388,36 @@ function createWorkingCopy(deps: ContextModule) {
         : {};
     };
     const rawSettings = adapter.settings.decodeSettings({ [settingsFile]: file.data }, boardInfo);
+    const relayMeta = triad ? deriveRelayStrikeMeta(rawSettings, caps, prefs.tracker) : null;
+    const intendedMap = projectDormancySettings(adapter.layout, rawSettings, (setting) => {
+      if (triad && relayMeta && setting.key === 'relay1Time') return relayMeta[1].intended;
+      if (triad && relayMeta && setting.key === 'relay2Time') return relayMeta[2].intended;
+      return undefined;
+    });
+    const switches = publicTrackerSwitches(prefs.tracker);
+    const dormancyCtx: dk.SettingDormancyContext = {
+      systemFamily,
+      settings: intendedMap,
+      capabilities: caps,
+      prefs: {
+        ...(switches && { tracker: switches }),
+        ...(prefs.gateConfig && { gateConfig: prefs.gateConfig }),
+      },
+    };
+    const derivedForRev: Pick<dk.GateSetting, 'key' | 'value'>[] = [];
     const fields = rawSettings.map((setting, i) => {
-      const locked = isLockedCloudDisplay(gate, caps, setting.key) ? { editable: false } : {};
+      const relayNum =
+        triad && setting.key === 'relay1Time'
+          ? 1
+          : triad && setting.key === 'relay2Time'
+            ? 2
+            : null;
+      const rm = relayNum && relayMeta ? relayMeta[relayNum] : null;
+      const effectiveValue = rm ? rm.effective : setting.value;
+      derivedForRev.push({ key: setting.key, value: effectiveValue });
+      const locked =
+        isLockedCloudDisplay(gate, caps, setting.key) || rm?.locked ? { editable: false } : {};
+      const dormant = setting.secret ? null : dk.settingDormancy(setting.key, dormancyCtx);
       return setting.secret
         ? {
             ...setting,
@@ -331,7 +426,14 @@ function createWorkingCopy(deps: ContextModule) {
             value: hide(setting.value),
             gate: hide(baseSettings[i]?.value ?? ''),
           }
-        : { ...setting, ...requires(setting), ...locked, gate: baseSettings[i]?.value ?? '' };
+        : {
+            ...setting,
+            value: effectiveValue,
+            ...requires(setting),
+            ...locked,
+            ...(dormant && { dormant }),
+            gate: baseSettings[i]?.value ?? '',
+          };
     });
     return [
       200,
@@ -340,9 +442,10 @@ function createWorkingCopy(deps: ContextModule) {
         saved: file.savedTime,
         cache: status,
         fields,
+        notes: dk.collectSettingDormancyNotes(dormancyCtx),
         systemFamily,
         boardInfo: attachBoardNotices(boardInfo, systemFamily),
-        revision: computeSettingsRevision(store.key, systemFamily, rawSettings),
+        revision: settingsRevisionFor(systemFamily, triad, derivedForRev, relayMeta),
       },
     ];
   }
@@ -368,33 +471,92 @@ function createWorkingCopy(deps: ContextModule) {
       ]
     | [400 | 409, { error: string }]
   > {
-    await dk.one(db, 'SELECT 1 AS x FROM managed_gates WHERE phone = $1 FOR UPDATE', [
-      dk.phoneDigits(gate.phoneNumber),
-    ]);
+    const phoneKey = dk.phoneDigits(gate.phoneNumber);
+    await dk.one(db, 'SELECT 1 AS x FROM managed_gates WHERE phone = $1 FOR UPDATE', [phoneKey]);
     const lockedRec = await dk.getGate(db, gate.phoneNumber);
     if (!lockedRec) throw dk.httpError('Gate not found', 404);
     const liveGate = asGate(lockedRec, gate.role, gate.actor);
     const adapter = dk.getFamilyAdapter(liveGate.systemFamily);
+    const triad = adapter.layout === 'series30-triad';
     const settingsFile = adapter.cacheFiles[0];
     if (!settingsFile) throw dk.httpError('Missing settings file for gate family', 500);
+    const prefsRow = await dk.one<{ data: GatePrefs }>(
+      db,
+      'SELECT data FROM prefs WHERE phone = $1 FOR UPDATE',
+      [phoneKey],
+    );
+    const prefs: GatePrefs = prefsRow ? prefsRow.data : {};
+    const caps = capsOf(liveGate);
     const file = await dk.readCacheFile(db, liveGate.phoneNumber, settingsFile);
+    const rawSettings = adapter.settings.decodeSettings({ [settingsFile]: file.data }, null);
+    const relayMeta = triad ? deriveRelayStrikeMeta(rawSettings, caps, prefs.tracker) : null;
+    const derivedSettings = derivedSettingsOf(rawSettings, triad, relayMeta);
     checkExpectedRevision(
       opts?.expectedRevision,
-      computeSettingsRevision(
-        store.key,
-        liveGate.systemFamily,
-        adapter.settings.decodeSettings({ [settingsFile]: file.data }, null),
-      ),
+      settingsRevisionFor(liveGate.systemFamily, triad, derivedSettings, relayMeta),
     );
-    const { files: updatedFiles, changed } = adapter.settings.applySettingEdits(
+    const rawChanges: Body = { ...changes };
+    const explicitRelays: (1 | 2)[] = [];
+    const syntheticChanged: FamilyApplySettingsResult['changed'] = [];
+    if (triad && relayMeta) {
+      for (const relay of [1, 2] as const) {
+        const key = relay === 1 ? 'relay1Time' : 'relay2Time';
+        if (!Object.hasOwn(changes, key) || changes[key] === undefined) continue;
+        const rawSubmitted = changes[key];
+        if (
+          rawSubmitted !== null &&
+          typeof rawSubmitted !== 'string' &&
+          typeof rawSubmitted !== 'number'
+        ) {
+          continue;
+        }
+        const submitted = String(rawSubmitted ?? '');
+        const meta = relayMeta[relay];
+        if (meta.locked) {
+          if (submitted === '0') {
+            delete rawChanges[key];
+            continue;
+          }
+          return [
+            409,
+            {
+              error: `Relay ${relay} strike time is locked to 0s while Tracker ${relay} is on. Turn Tracker ${relay} off first.`,
+            },
+          ];
+        }
+        if (submitted === meta.intended) {
+          delete rawChanges[key];
+          continue;
+        }
+        explicitRelays.push(relay);
+        if (submitted === '0' && meta.raw === '0') {
+          delete rawChanges[key];
+          const fieldName =
+            rawSettings.find((s) => s.key === key)?.name ?? `Relay ${relay} strike time (seconds)`;
+          syntheticChanged.push({ key, name: fieldName, from: meta.intended, to: '0' });
+        }
+      }
+    }
+    const { files: updatedFiles, changed: appliedChanged } = adapter.settings.applySettingEdits(
       { [settingsFile]: file.data },
-      changes,
+      rawChanges,
       liveGate.boardInfo ?? null,
     );
+    const changed = [
+      ...appliedChanged.map((item) => {
+        if (triad && relayMeta && item.key === 'relay1Time' && relayMeta[1].raw === '0') {
+          return { ...item, from: relayMeta[1].intended };
+        }
+        if (triad && relayMeta && item.key === 'relay2Time' && relayMeta[2].raw === '0') {
+          return { ...item, from: relayMeta[2].intended };
+        }
+        return item;
+      }),
+      ...syntheticChanged,
+    ];
     const buffer = updatedFiles[settingsFile];
     if (!changed.length) return [400, { error: 'No changes to save' }];
     if (!buffer) throw dk.httpError('Updated settings buffer missing', 500);
-    const caps = capsOf(liveGate);
     for (const { key } of changed) {
       if (isLockedCloudDisplay(liveGate, caps, key)) {
         return [
@@ -410,13 +572,7 @@ function createWorkingCopy(deps: ContextModule) {
         meta && dk.settingRequires(key, meta.grp).find((capability) => caps[capability] === false);
       if (lacking) return [409, { error: dk.profileUnsupportedMessage(liveGate, lacking) }];
     }
-    const liveCmd =
-      cmd ??
-      adapter.relays.commandRelays(
-        db === store
-          ? await prefsOf(liveGate.phoneNumber)
-          : await dk.getPrefs(db, liveGate.phoneNumber),
-      );
+    const liveCmd = cmd ?? adapter.relays.commandRelays(prefs);
     adapter.settings.validateToneEdits(
       updatedFiles,
       changed.map((item) => item.key),
@@ -432,22 +588,29 @@ function createWorkingCopy(deps: ContextModule) {
         if (maskChanged) dk.keepUnusedMasks(buffer, baseNames);
       }
     }
-    const { changedBlocks } = await dk.writeCacheFile(
-      db,
-      liveGate.phoneNumber,
-      settingsFile,
-      buffer,
-      file.mode,
-    );
+    const changedBlocks =
+      (
+        await dk.writeCacheFiles(db, liveGate.phoneNumber, { [settingsFile]: buffer }, file.mode, {
+          explicitRelays,
+        })
+      )[settingsFile] ?? [];
+    const nextPrefs =
+      triad && explicitRelays.length > 0 ? await dk.getPrefs(db, liveGate.phoneNumber) : prefs;
+    const nextRawSettings = adapter.settings.decodeSettings({ [settingsFile]: buffer }, null);
+    const nextRelayMeta = triad
+      ? deriveRelayStrikeMeta(nextRawSettings, caps, nextPrefs.tracker)
+      : null;
+    const nextDerivedSettings = derivedSettingsOf(nextRawSettings, triad, nextRelayMeta);
     return [
       200,
       {
         changed,
         changedBlocks,
-        revision: computeSettingsRevision(
-          store.key,
+        revision: settingsRevisionFor(
           liveGate.systemFamily,
-          adapter.settings.decodeSettings({ [settingsFile]: buffer }, null),
+          triad,
+          nextDerivedSettings,
+          nextRelayMeta,
         ),
       },
     ];
@@ -802,34 +965,94 @@ function createHistoryLog(deps: ContextModule, working: WorkingCopy) {
     prefs: PrefsChange | null = null,
     known?: ModedFiles,
     db: dk.Store = store,
-    opts?: { deferLog?: (fn: () => void) => void },
+    opts?: {
+      deferLog?: (fn: () => void) => void;
+      beforePrefs?: GatePrefs;
+      afterPrefs?: GatePrefs;
+    },
   ) {
     const adapter = dk.getFamilyAdapter(gate.systemFamily);
+    const triad = adapter.layout === 'series30-triad';
+    const caps = capsOf(gate);
     const now = known || (await workingFiles(gate.phoneNumber, gate.systemFamily, db));
+    const afterPrefs = triad
+      ? (opts?.afterPrefs ?? (await dk.getPrefs(db, gate.phoneNumber)))
+      : null;
+    const beforePrefs = triad ? (opts?.beforePrefs ?? afterPrefs) : null;
+    // Diff the intended board view so saving unlocked '0' over a remembered time logs a normal reversible change
+    // without private prefs deltas, while switching Tracker creates no fake intended strike-time delta.
+    const intendedBeforeFiles =
+      triad && before
+        ? dk.deriveIntendedBoardFiles(before.files, caps, beforePrefs?.tracker).files
+        : before?.files;
+    const intendedNowFiles =
+      triad && now
+        ? dk.deriveIntendedBoardFiles(now.files, caps, afterPrefs?.tracker).files
+        : now?.files;
     // A change of area-code mode alone (a blank-table conversion) changes no byte and is still a change.
     const changed = Boolean(
       before &&
       now &&
+      intendedBeforeFiles &&
+      intendedNowFiles &&
       (before.mode !== now.mode ||
         adapter.cacheFiles.some((file) => {
-          const b = before.files[file];
-          const n = now.files[file];
+          const b = intendedBeforeFiles[file];
+          const n = intendedNowFiles[file];
           return !b || !n || !b.equals(n);
         })),
     );
     const values =
-      changed && before && now
+      changed && before && now && intendedBeforeFiles && intendedNowFiles
         ? dk.diffStates(
-            adapter.directory.decodeWorking(before.files, before.mode),
-            adapter.directory.decodeWorking(now.files, now.mode),
+            adapter.directory.decodeWorking(intendedBeforeFiles, before.mode),
+            adapter.directory.decodeWorking(intendedNowFiles, now.mode),
           )
         : null;
-    if (!changed && !prefs) return null;
+    const effectiveStrikeFields: { field: string; from: string; to: string }[] = [];
+    if (
+      triad &&
+      before &&
+      now &&
+      prefs &&
+      (Object.hasOwn(prefs.before, 'tracker') || Object.hasOwn(prefs.after, 'tracker'))
+    ) {
+      for (const relay of [1, 2] as const) {
+        const rawBefore = dk.readStrikeByte(before.files['names.bin'], relay);
+        const rawAfter = dk.readStrikeByte(now.files['names.bin'], relay);
+        if (rawBefore === undefined || rawAfter === undefined) continue;
+        const effBefore = dk.effectiveRelayStrikeTime(relay, rawBefore, caps, beforePrefs?.tracker);
+        const effAfter = dk.effectiveRelayStrikeTime(relay, rawAfter, caps, afterPrefs?.tracker);
+        if (effBefore !== effAfter) {
+          effectiveStrikeFields.push({
+            field: `Relay ${relay} strike time (seconds)`,
+            from: effBefore,
+            to: effAfter,
+          });
+        }
+      }
+    }
+    if (!changed && !prefs && !effectiveStrikeFields.length) return null;
     const details = [
-      ...(changed && before && now
-        ? adapter.directory.changeDetails(before.files, before.mode, now.files, now.mode)
+      ...(changed && before && now && intendedBeforeFiles && intendedNowFiles
+        ? adapter.directory.changeDetails(
+            intendedBeforeFiles,
+            before.mode,
+            intendedNowFiles,
+            now.mode,
+          )
         : []),
       ...(prefs ? prefsDetails(prefs) : []),
+      ...(effectiveStrikeFields.length
+        ? [
+            {
+              key: 'settings',
+              label: 'Gate settings',
+              change: 'changed' as const,
+              fields: effectiveStrikeFields,
+            },
+          ]
+        : []),
     ];
     const event = await dk.addEvent(db, gate.phoneNumber, {
       user: session.user,
@@ -893,6 +1116,7 @@ function createHistoryLog(deps: ContextModule, working: WorkingCopy) {
       const afterCommit: (() => void)[] = [];
       try {
         const result = await dk.transaction(store, async (tx) => {
+          const beforePrefs = await dk.getPrefs(tx, gate.phoneNumber);
           const working = await workingFiles(gate.phoneNumber, gate.systemFamily, tx);
           const ctx: EditContext = {
             systemFamily: gate.systemFamily,
@@ -908,6 +1132,7 @@ function createHistoryLog(deps: ContextModule, working: WorkingCopy) {
             const was = ctx.beforeFiles ? { files: ctx.beforeFiles, mode: ctx.beforeMode } : null;
             await logChange(session, gate, entry, was, null, known, tx, {
               deferLog: (fn) => afterCommit.push(fn),
+              beforePrefs,
             });
           }
           return out;
@@ -941,18 +1166,48 @@ function createHistoryLog(deps: ContextModule, working: WorkingCopy) {
     gate: Gate,
     before: ModedFiles,
     values: ValuesPatch,
-  ): Promise<{ files: BoardFiles; mode: AreaCodeMode }> {
+    curPrefs: GatePrefs,
+    tx: dk.Store = store,
+  ): Promise<{ files: BoardFiles; mode: AreaCodeMode; revertedUnlockedRelays: (1 | 2)[] }> {
     const adapter = dk.getFamilyAdapter(gate.systemFamily);
-    const undone = dk.undoValues(
-      adapter.directory.decodeWorking(before.files, before.mode),
-      values,
-    );
+    const triad = adapter.layout === 'series30-triad';
+    const caps = capsOf(gate);
+    const currentFiles = triad
+      ? dk.deriveIntendedBoardFiles(before.files, caps, curPrefs.tracker).files
+      : before.files;
+    const currentState = adapter.directory.decodeWorking(currentFiles, before.mode);
+    const undone = dk.undoValues(currentState, values);
     if (!undone) throw dk.httpError(`Cannot revert: ${LATER_CHANGE}`, 409);
-    const work = await dk.readCacheFiles(store, gate.phoneNumber);
+    const revertedUnlockedRelays: (1 | 2)[] = [];
+    const preservedRawRelays: (1 | 2)[] = [];
+    if (triad) {
+      for (const relay of [1, 2] as const) {
+        const key = relay === 1 ? 'relay1Time' : 'relay2Time';
+        const curIntended = currentState.settings[key] ?? '0';
+        const targetIntended = undone.settings[key] ?? '0';
+        const isReverted =
+          values.settings && Object.hasOwn(values.settings, key) && targetIntended !== curIntended;
+        if (!isReverted) {
+          preservedRawRelays.push(relay);
+          continue;
+        }
+        if (!dk.isTrackerRelayLocked(relay, caps, curPrefs.tracker)) {
+          revertedUnlockedRelays.push(relay);
+          continue;
+        }
+        if (targetIntended === '0' && curIntended !== '0') {
+          throw dk.httpError(
+            `Relay ${relay} strike time is locked to 0s while Tracker ${relay} is on. Turn Tracker ${relay} off first.`,
+            409,
+          );
+        }
+      }
+    }
+    const work = await dk.readCacheFiles(tx, gate.phoneNumber);
     const baseFiles = dk.extractFiles(adapter, work, 'base');
     const baseMode = dk.extractMode(adapter, work, 'base');
     const workingSecrets = adapter.directory.extractWorkingSecrets
-      ? (await dk.loadWorkingSecrets(store, gate.phoneNumber)).secrets
+      ? (await dk.loadWorkingSecrets(tx, gate.phoneNumber)).secrets
       : null;
     let built: BoardFiles;
     try {
@@ -963,32 +1218,50 @@ function createHistoryLog(deps: ContextModule, working: WorkingCopy) {
     } catch (err) {
       throw dk.httpError(`Cannot revert: ${(err as Error).message}`, 409);
     }
+    // Preserve raw strike-time bytes for relays whose intended time was not reverted (so reverting unrelated fields
+    // never clobbers raw '0' under a remembered time).
+    if (triad && preservedRawRelays.length > 0 && built['names.bin'] && before.files['names.bin']) {
+      const nextNames = Buffer.from(built['names.bin']);
+      const prevNames = before.files['names.bin'];
+      for (const relay of preservedRawRelays) {
+        const offset = dk.TRACKER_STRIKE_OFFSETS[relay];
+        if (offset < nextNames.length && offset < prevNames.length) {
+          nextNames[offset] = prevNames[offset] ?? 0;
+        }
+      }
+      built = { ...built, 'names.bin': nextNames };
+    }
     const files: BoardFiles = {};
     for (const name of adapter.cacheFiles) {
       const next = built[name];
       const prev = before.files[name];
       if (next && (!prev || !next.equals(prev))) files[name] = next;
     }
-    return { files, mode: undone.areaCodeMode };
+    return { files, mode: undone.areaCodeMode, revertedUnlockedRelays };
   }
   /**
-   * The prefs change that undoes change (refused when a later change touched the same prefs).
-   *
-   * @param gate - Resolved managed gate record with role and DKS credentials.
-   * @param change - Preference change `{ before, after }` to undo.
-   * @returns Promise resolving to `PrefsChange`.
-   * @throws HTTP 400 error on invalid input or conflict.
+   * The prefs change that undoes `change` (refused when a later change touched the same prefs).
+   * Compares and restores only public Tracker switches, ignoring server-only marker fields.
    */
-  async function prefsUndo(gate: Gate, change: PrefsChange): Promise<PrefsChange> {
-    const now: Record<string, unknown> = { ...(await prefsOf(gate.phoneNumber)) };
+  function prefsUndoFrom(curPrefs: GatePrefs, change: PrefsChange): PrefsChange {
+    const project = (obj: Record<string, unknown>): Record<string, unknown> => {
+      if (!Object.hasOwn(obj, 'tracker')) return obj;
+      const switches = publicTrackerSwitches(
+        obj.tracker as Partial<GateTracker> | null | undefined,
+      );
+      return { ...obj, tracker: switches ?? null };
+    };
+    const nowProjected = project({ ...curPrefs });
+    const afterProjected = project(change.after);
+    const beforeProjected = project(change.before);
     const keys = Object.keys(change.after);
-    if (keys.some((key) => !same(now[key], change.after[key]))) {
+    if (keys.some((key) => !same(nowProjected[key], afterProjected[key]))) {
       throw dk.httpError(
         `Cannot revert ${keys.map((key) => PREF_LABELS[key] || key).join(', ')}: ${LATER_CHANGE}`,
         409,
       );
     }
-    return { before: change.after, after: change.before };
+    return { before: afterProjected, after: beforeProjected };
   }
   /**
    * Undoes one history entry in the working copy (and prefs) only; the gate changes on the next Send.
@@ -1018,17 +1291,17 @@ function createHistoryLog(deps: ContextModule, working: WorkingCopy) {
         409,
         { error: `Already reverted by ${typeof done.user === 'string' ? done.user : ''}` },
       ];
-    const before = await workingFiles(gate.phoneNumber, gate.systemFamily);
-    const valued = entry.values
-      ? await filesWithValuesUndone(gate, workingCopyOf(before), entry.values)
+    const phoneKey = dk.phoneDigits(gate.phoneNumber);
+    const adapter = dk.getFamilyAdapter(gate.systemFamily);
+    const triad = adapter.layout === 'series30-triad';
+    const rawValues = entry.values as ValuesPatch | undefined;
+    const rawPrefsChange = entry.prefs as PrefsChange | undefined;
+    const prelimPrefs = rawPrefsChange
+      ? prefsUndoFrom(await prefsOf(gate.phoneNumber), rawPrefsChange)
       : null;
-    const restored: BoardFiles = { ...valued?.files };
-    const restoredMode = valued ? valued.mode : (before?.mode ?? null);
-    const modeChanged = Boolean(before && restoredMode !== before.mode);
-    const prefs = entry.prefs ? await prefsUndo(gate, entry.prefs as PrefsChange) : null;
-    if (gate.role !== 'admin' && prefs) {
+    if (gate.role !== 'admin' && prelimPrefs) {
       const touchesAdminOnly = (['requireStrongAdmin', 'residentPortal', 'alerts'] as const).some(
-        (key) => !same(prefs.before[key], prefs.after[key]),
+        (key) => !same(prelimPrefs.before[key], prelimPrefs.after[key]),
       );
       if (touchesAdminOnly) {
         throw dk.httpError(
@@ -1037,9 +1310,14 @@ function createHistoryLog(deps: ContextModule, working: WorkingCopy) {
         );
       }
     }
+    const prelimBefore = await workingFiles(gate.phoneNumber, gate.systemFamily);
     const wholeCopy =
-      modeChanged ||
-      Boolean((entry.values as ValuesPatch | undefined)?.layout?.dirDigits) ||
+      Boolean(rawValues?.layout?.dirDigits) ||
+      Boolean(
+        rawValues?.layout?.areaCodeMode &&
+        prelimBefore &&
+        rawValues.layout.areaCodeMode[0] !== prelimBefore.mode,
+      ) ||
       entry.what === 'reset' ||
       entry.what === 'restore';
     const held = wholeCopy ? claim?.() : undefined;
@@ -1047,16 +1325,83 @@ function createHistoryLog(deps: ContextModule, working: WorkingCopy) {
     const afterCommit: (() => void)[] = [];
     try {
       const { event, cache } = await dk.transaction(store, async (tx) => {
-        if (Object.keys(restored).length || modeChanged)
-          await dk.writeCacheFiles(tx, gate.phoneNumber, restored, restoredMode);
+        await dk.one(tx, 'SELECT 1 AS x FROM managed_gates WHERE phone = $1 FOR UPDATE', [
+          phoneKey,
+        ]);
+        const curRow = await dk.one<{ data: GatePrefs }>(
+          tx,
+          'SELECT data FROM prefs WHERE phone = $1 FOR UPDATE',
+          [phoneKey],
+        );
+        const curPrefs: GatePrefs = curRow ? curRow.data : {};
+        const caps = capsOf(gate);
+        const before = await workingFiles(gate.phoneNumber, gate.systemFamily, tx);
+        const prefs = rawPrefsChange ? prefsUndoFrom(curPrefs, rawPrefsChange) : null;
+        // For pre-Stage-3 entries that changed a Tracker switch and its strike time together, ignore the stored
+        // strike-time pair and let the switch rule handle it.
+        let effectiveValues: ValuesPatch | null = rawValues ?? null;
+        if (
+          triad &&
+          effectiveValues?.settings &&
+          prefs &&
+          (Object.hasOwn(prefs.before, 'tracker') || Object.hasOwn(prefs.after, 'tracker'))
+        ) {
+          const swBefore = publicTrackerSwitches(
+            prefs.before.tracker as Partial<GateTracker> | null | undefined,
+          );
+          const swAfter = publicTrackerSwitches(
+            prefs.after.tracker as Partial<GateTracker> | null | undefined,
+          );
+          const nextSettings = { ...effectiveValues.settings };
+          for (const relay of [1, 2] as const) {
+            const key = relay === 1 ? 'relay1Time' : 'relay2Time';
+            const swKey = relay === 1 ? 'tracker1' : 'tracker2';
+            const activeBefore = Boolean(swBefore?.enabled && swBefore[swKey]);
+            const activeAfter = Boolean(swAfter?.enabled && swAfter[swKey]);
+            if (activeBefore !== activeAfter && Object.hasOwn(nextSettings, key)) {
+              delete nextSettings[key];
+            }
+          }
+          const copy: ValuesPatch = { ...effectiveValues };
+          if (Object.keys(nextSettings).length > 0) copy.settings = nextSettings;
+          else delete copy.settings;
+          effectiveValues = Object.keys(copy).length > 0 ? copy : null;
+        }
+        const valued = effectiveValues
+          ? await filesWithValuesUndone(gate, workingCopyOf(before), effectiveValues, curPrefs, tx)
+          : null;
+        const restored: BoardFiles = { ...valued?.files };
+        const restoredMode = valued ? valued.mode : (before?.mode ?? null);
+        const modeChanged = Boolean(before && restoredMode !== before.mode);
+        const revertedUnlockedRelays =
+          triad && valued?.revertedUnlockedRelays.length
+            ? valued.revertedUnlockedRelays
+            : undefined;
+        if (Object.keys(restored).length || modeChanged || revertedUnlockedRelays) {
+          await dk.writeCacheFiles(
+            tx,
+            gate.phoneNumber,
+            restored,
+            restoredMode,
+            revertedUnlockedRelays ? { explicitRelays: revertedUnlockedRelays } : undefined,
+          );
+        }
         if (prefs) {
           const patch: Record<string, unknown> = Object.fromEntries(
             Object.entries(prefs.after).map(([k, v]) => [k, v ?? undefined]),
           );
           if (Object.hasOwn(prefs.after, 'tracker')) {
-            const cur = await dk.getPrefs(tx, gate.phoneNumber);
-            const restored = prefs.after.tracker as Partial<GateTracker> | null | undefined;
-            Object.assign(patch, trackerUnsentPatch(cur.tracker, restored));
+            const targetSwitches = publicTrackerSwitches(
+              prefs.after.tracker as Partial<GateTracker> | null | undefined,
+            );
+            const reconciled = await dk.reconcileTrackerOnSwitch(
+              tx,
+              gate.phoneNumber,
+              targetSwitches,
+              caps,
+            );
+            patch.tracker = reconciled.tracker;
+            Object.assign(patch, trackerUnsentPatch(curPrefs.tracker, reconciled.tracker));
           }
           await dk.setPrefs(tx, gate.phoneNumber, patch);
         }
@@ -1073,7 +1418,7 @@ function createHistoryLog(deps: ContextModule, working: WorkingCopy) {
           prefs,
           undefined,
           tx,
-          { deferLog: (fn) => afterCommit.push(fn) },
+          { deferLog: (fn) => afterCommit.push(fn), beforePrefs: curPrefs },
         );
         return { event: ev, cache: await dk.cacheStatus(tx, gate.phoneNumber) };
       });
@@ -1199,81 +1544,6 @@ function createPrefsEditor(deps: ContextModule, working: WorkingCopy) {
     store,
   } = deps;
   const { applyToCache, WORK_FILES, workingBuffers } = working;
-  const storedTrackerFlags = (raw: Partial<GateTracker> | Body | undefined): GateTracker => ({
-    enabled: raw?.enabled === true,
-    tracker1: raw?.tracker1 === true,
-    tracker2: raw?.tracker2 === true,
-  });
-  const strikeTime = (names: Buffer, key: string) =>
-    dk.decodeGateSettings(names).find((field) => field.key === key)?.value;
-  /**
-   * Writes the Tracker command relays' strike times for a change of active switches and returns what to store. A relay
-   * switched on is set to 0 and its time remembered (the base copy's when the working copy already holds 0); one
-   * switched off gets the remembered time back, above the 0-99 of a user's edit too, only while its time still reads 0
-   * (a time set meanwhile is kept; one a user set to 0 is restored too). Hidden switches and remembered times on
-   * already-inactive relays are preserved as stored.
-   *
-   * @param gate - Resolved managed gate record with role and DKS credentials.
-   * @param stored - The saved Tracker prefs.
-   * @param next - The requested switches (preserving hidden child flags when untouched).
-   * @returns The Tracker prefs to save, and the working copy before the write (null when nothing was written).
-   */
-  async function trackerStrikeTimes(
-    gate: Gate,
-    stored: Partial<GateTracker> | undefined,
-    next: GateTracker,
-    tx: dk.Store = store,
-  ): Promise<{ tracker: GateTracker; before: BoardBuffers | null }> {
-    const was = canonicalTrackerIntent(storedTrackerFlags(stored));
-    const nextActive = canonicalTrackerIntent(next);
-    const triad = dk.getFamilyAdapter(gate.systemFamily).layout === 'series30-triad';
-    const before = triad ? await workingBuffers(gate.phoneNumber, tx) : null;
-    const kept: Pick<GateTracker, 'prevTime1' | 'prevTime2'> = {};
-    const writes: Record<string, string> = {};
-    let baseNames: Buffer | null | undefined;
-    for (const relay of [1, 2] as const) {
-      const on = `tracker${relay}` as const;
-      const prev = `prevTime${relay}` as const;
-      const key = `relay${relay}Time`;
-      const remembered = stored?.[prev];
-      if (was[on] && nextActive[on]) {
-        if (remembered !== undefined) kept[prev] = remembered;
-      } else if (was[on]) {
-        if (before && remembered !== undefined && strikeTime(before.names, key) === '0')
-          writes[key] = String(remembered);
-      } else if (nextActive[on] && before) {
-        let time = strikeTime(before.names, key);
-        if (time === '0') {
-          if (baseNames === undefined)
-            baseNames = (await dk.readBaseFiles(tx, gate.phoneNumber))?.files['names.bin'] ?? null;
-          time = baseNames ? strikeTime(baseNames, key) : undefined;
-        }
-        if (time && time !== '0') kept[prev] = time;
-        writes[key] = '0';
-      } else if (remembered !== undefined) {
-        kept[prev] = remembered;
-      }
-    }
-    let written: BoardBuffers | null = null;
-    if (before && Object.keys(writes).length) {
-      const ctx: EditContext = {
-        beforeFiles: dk.fromBoardBuffers(before),
-        beforeMode: before.areaCodeMode,
-        tx,
-      };
-      await applyToCache(
-        gate.phoneNumber,
-        (bufs) => ({
-          ...bufs,
-          names: dk.applyGateSettings(bufs.names, writes, { restore: true }).buffer,
-        }),
-        ctx,
-      );
-      if (ctx.afterFiles?.['names.bin'] && !ctx.afterFiles['names.bin'].equals(before.names))
-        written = before;
-    }
-    return { tracker: { ...next, ...kept }, before: written };
-  }
   /**
    * Validates and saves gate-scoped prefs. was: the saved prefs. Returns [status, merged prefs].
    *
@@ -1359,13 +1629,17 @@ function createPrefsEditor(deps: ContextModule, working: WorkingCopy) {
     const tracker = objectField(body, 'tracker');
     const mergedTracker = tracker
       ? (() => {
-          const wasTracker = storedTrackerFlags(was.tracker);
+          const wasSwitches = publicTrackerSwitches(was.tracker) ?? {
+            enabled: false,
+            tracker1: false,
+            tracker2: false,
+          };
           const tracker1 =
-            tracker.tracker1 !== undefined ? tracker.tracker1 === true : wasTracker.tracker1;
+            tracker.tracker1 !== undefined ? tracker.tracker1 === true : wasSwitches.tracker1;
           const tracker2 =
-            tracker.tracker2 !== undefined ? tracker.tracker2 === true : wasTracker.tracker2;
+            tracker.tracker2 !== undefined ? tracker.tracker2 === true : wasSwitches.tracker2;
           const enabled =
-            tracker.enabled !== undefined ? tracker.enabled === true : wasTracker.enabled;
+            tracker.enabled !== undefined ? tracker.enabled === true : wasSwitches.enabled;
           return { enabled, tracker1, tracker2 };
         })()
       : null;
@@ -1373,7 +1647,9 @@ function createPrefsEditor(deps: ContextModule, working: WorkingCopy) {
     // Tracker, and any other is refused.
     let trackerChange = Boolean(mergedTracker);
     if (!caps.supportsTracker && body.tracker !== undefined) {
-      const incoming = canonicalTrackerIntent(storedTrackerFlags(mergedTracker ?? undefined));
+      const incoming = canonicalTrackerIntent(
+        mergedTracker ?? { enabled: false, tracker1: false, tracker2: false },
+      );
       if (sameTrackerIntent(incoming, trackerIntentFromPrefs(was))) trackerChange = false;
       else if (incoming.enabled)
         throw dk.httpError(dk.profileUnsupportedMessage(gate, 'supportsTracker'), 409);
@@ -1483,9 +1759,16 @@ function createPrefsEditor(deps: ContextModule, working: WorkingCopy) {
         await applyAreaCodeSetting(gate.phoneNumber, setting, db);
       }
       if (trackerSwitches) {
-        const strike = await trackerStrikeTimes(gate, was.tracker, trackerSwitches, db);
-        prefs.tracker = strike.tracker;
-        Object.assign(prefs, trackerUnsentPatch(was.tracker, strike.tracker));
+        const reconciled = await dk.reconcileTrackerOnSwitch(
+          db,
+          gate.phoneNumber,
+          trackerSwitches,
+          caps,
+        );
+        prefs.tracker = reconciled.tracker;
+        Object.assign(prefs, trackerUnsentPatch(was.tracker, reconciled.tracker));
+      } else if (was.tracker) {
+        prefs.tracker = dk.normalizeTracker(was.tracker);
       }
       const saved = await dk.setPrefs(db, gate.phoneNumber, prefs);
       return [200, saved];

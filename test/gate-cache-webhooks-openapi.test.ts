@@ -1252,7 +1252,7 @@ test('relayHoldRefusal: one sentence per hold, then what to do', () => {
 });
 
 test(
-  'server: the default Buzz relay is the first openable one, and a present list is kept as filtered',
+  'server: the default Buzz relay is the first openable one, and a present list preserves saved relays (M-5)',
   withServer(async ({ store, call }) => {
     await dk.createUser(store, {
       username: 'alice',
@@ -1270,12 +1270,15 @@ test(
       call('PUT', `/api/gates/${GATE_A.phoneNumber}/prefs`, { cookie, body: { residentPortal } });
     const stored = async () =>
       (await dk.getPrefs(store, GATE_A.phoneNumber)).residentPortal?.buzzRelays;
-    // The 1818 has no Relay 0: a stored [0] becomes [] on a pulse-seconds save, and Buzz offers no relay.
+    // The 1818 has no Relay 0: a stored [0] is preserved on a pulse-seconds save (M-5) and noted as dormant.
     await dk.setPrefs(store, GATE_A.phoneNumber, {
       residentPortal: { enabled: true, buzzRelays: [0] },
     });
-    assert.strictEqual((await save({ pulseSeconds: 5 })).status, 200);
-    assert.deepStrictEqual(await stored(), []);
+    const pulseReply = await save({ pulseSeconds: 5 });
+    assert.strictEqual(pulseReply.status, 200);
+    assert.deepStrictEqual(await stored(), [0]);
+    const notes = (pulseReply.body.notes ?? []) as Array<{ code?: string; key?: string }>;
+    assert.ok(notes.some((n) => n.code === 'RELAY_NOT_OPENABLE' && n.key === 'buzzRelays'));
     // An empty list stays empty when read without the openable list.
     assert.deepStrictEqual(
       dk.normalizeResidentPortalPrefs({ buzzRelays: [] }, 'series4e').buzzRelays,
@@ -1285,9 +1288,9 @@ test(
     await dk.setPrefs(store, GATE_A.phoneNumber, { residentPortal: { enabled: true } });
     assert.strictEqual((await save({ pulseSeconds: 5 })).status, 200);
     assert.deepStrictEqual(await stored(), [1]);
-    // A submitted relay that is not openable is dropped.
+    // A submitted relay that is not openable is preserved in storage (filtered at use time).
     assert.strictEqual((await save({ buzzRelays: [0, 2] })).status, 200);
-    assert.deepStrictEqual(await stored(), [2]);
+    assert.deepStrictEqual(await stored(), [0, 2]);
   }),
 );
 
